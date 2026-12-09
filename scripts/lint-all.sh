@@ -59,8 +59,8 @@ lint_rust() {
   (
     cd -- "${root_dir}"
     cargo fmt --all -- --check
+    cargo build --release -p archive-org --target wasm32-unknown-unknown
     cargo check --workspace --all-targets
-    cargo check --target wasm32-unknown-unknown -p plugin-wasm-pdk -p archive-org
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy --target wasm32-unknown-unknown -p plugin-wasm-pdk -p archive-org -- -D warnings
   )

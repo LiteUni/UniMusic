@@ -79,6 +79,7 @@ in {
     build-plugins.exec = "cargo build --release -p archive-org --target wasm32-unknown-unknown";
     build-app.exec = ''bash "$DEVENV_ROOT/scripts/build-app.sh" "$@"'';
     build-dmg.exec = ''
+      set -euo pipefail
       build-app
       bash "$DEVENV_ROOT/scripts/dmg.sh"
     '';
