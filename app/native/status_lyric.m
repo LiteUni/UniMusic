@@ -8,6 +8,7 @@
 
 static const CGFloat kStatusLyricPadX = 8.0;
 static const NSTimeInterval kStatusLyricRollDuration = 0.24;
+static const NSTimeInterval kStatusLyricTickDuration = 0.11;
 
 @interface UniFlippedStatusView : NSView
 @end
@@ -55,8 +56,39 @@ static void AnimateRollTransform(CALayer *layer, CGFloat fromY, CGFloat toY, NSS
       toY == 0.0 ? CATransform3DIdentity : CATransform3DMakeTranslation(0.0, toY, 0.0);
 }
 
+static void AddLinearTickAnimation(CALayer *layer, NSString *keyPath, id fromValue, id toValue,
+                                   NSString *key) {
+  CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:keyPath];
+  anim.fromValue = fromValue;
+  anim.toValue = toValue;
+  anim.duration = kStatusLyricTickDuration;
+  anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+  [layer addAnimation:anim forKey:key];
+}
+
+static void AnimateLinearPosition(CALayer *layer, CGPoint fromPos, CGPoint toPos, NSString *key) {
+  [layer removeAnimationForKey:key];
+  if (fabs(fromPos.x - toPos.x) <= 0.01 && fabs(fromPos.y - toPos.y) <= 0.01) {
+    return;
+  }
+  AddLinearTickAnimation(layer, @"position", [NSValue valueWithPoint:NSPointFromCGPoint(fromPos)],
+                         [NSValue valueWithPoint:NSPointFromCGPoint(toPos)], key);
+}
+
+static void AnimateLinearBounds(CALayer *layer, CGRect fromBounds, CGRect toBounds, NSString *key) {
+  [layer removeAnimationForKey:key];
+  if (fabs(CGRectGetWidth(fromBounds) - CGRectGetWidth(toBounds)) <= 0.01 &&
+      fabs(CGRectGetHeight(fromBounds) - CGRectGetHeight(toBounds)) <= 0.01) {
+    return;
+  }
+  AddLinearTickAnimation(layer, @"bounds", [NSValue valueWithRect:NSRectFromCGRect(fromBounds)],
+                         [NSValue valueWithRect:NSRectFromCGRect(toBounds)], key);
+}
+
 @interface UniStatusLyricView : NSView
 @property(nonatomic, strong) UniFlippedStatusView *contentLayerHost;
+// Shared panning host keeps dimLabel and litClipView locked horizontally
+@property(nonatomic, strong) UniFlippedStatusView *lineHost;
 @property(nonatomic, strong) NSTextField *dimLabel;
 @property(nonatomic, strong) NSView *litClipView;
 @property(nonatomic, strong) NSTextField *litLabel;
@@ -83,13 +115,16 @@ static void AnimateRollTransform(CALayer *layer, CGFloat fromY, CGFloat toY, NSS
     [self addSubview:_contentLayerHost];
 
     _dimLabel = MakeStatusLyricLabel([NSColor tertiaryLabelColor]);
+    _lineHost = [[UniFlippedStatusView alloc] initWithFrame:NSZeroRect];
+    _lineHost.wantsLayer = YES;
     _litClipView = [[UniFlippedStatusView alloc] initWithFrame:NSZeroRect];
     _litClipView.wantsLayer = YES;
     _litClipView.layer.masksToBounds = YES;
     _litLabel = MakeStatusLyricLabel([NSColor labelColor]);
 
-    [_contentLayerHost addSubview:_dimLabel];
-    [_contentLayerHost addSubview:_litClipView];
+    [_contentLayerHost addSubview:_lineHost];
+    [_lineHost addSubview:_dimLabel];
+    [_lineHost addSubview:_litClipView];
     [_litClipView addSubview:_litLabel];
   }
   return self;
@@ -144,61 +179,77 @@ static void AnimateRollTransform(CALayer *layer, CGFloat fromY, CGFloat toY, NSS
     } else if (panFrac > 1.0) {
       panFrac = 1.0;
     }
-    offsetX = kStatusLyricPadX - floor((CGFloat)panFrac * overflow);
+    offsetX = round((kStatusLyricPadX - ((CGFloat)panFrac * overflow)) * scale) / scale;
   } else {
-    offsetX = floor((viewW - labelW) * 0.5);
+    offsetX = round(((viewW - labelW) * 0.5) * scale) / scale;
     if (offsetX < kStatusLyricPadX) {
       offsetX = kStatusLyricPadX;
     }
   }
 
-  CGRect labelRect = NSMakeRect(offsetX, labelY, fmax(labelW, 1.0), labelH);
-  CGFloat clipW = floor(labelW * (CGFloat)self.visualProgress);
+  CGFloat lineW = fmax(labelW, 1.0);
+  CGRect lineRect = NSMakeRect(offsetX, labelY, lineW, labelH);
+  CGRect localLabelRect = NSMakeRect(0.0, 0.0, lineW, labelH);
+  CGFloat clipW = round(labelW * (CGFloat)self.visualProgress * scale) / scale;
   if (clipW < 0.0) {
     clipW = 0.0;
   } else if (clipW > labelW) {
     clipW = labelW;
   }
-  CGRect clipRect = NSMakeRect(offsetX, labelY, clipW, labelH);
-  CGRect litLocalRect = NSMakeRect(0.0, 0.0, fmax(labelW, 1.0), labelH);
+  CGRect clipRect = NSMakeRect(0.0, 0.0, clipW, labelH);
 
-  if (animated && !ReduceMotionEnabled()) {
-    [NSAnimationContext
-        runAnimationGroup:^(NSAnimationContext *ctx) {
-          ctx.duration = 0.11;
-          ctx.timingFunction =
-              [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-          ctx.allowsImplicitAnimation = YES;
-          self.dimLabel.frame = labelRect;
-          self.litClipView.frame = clipRect;
-          self.litLabel.frame = litLocalRect;
-        }
-        completionHandler:nil];
-  } else {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.dimLabel.frame = labelRect;
-    self.litClipView.frame = clipRect;
-    self.litLabel.frame = litLocalRect;
-    [CATransaction commit];
+  BOOL shouldAnimate = animated && !ReduceMotionEnabled();
+  CGPoint fromLinePos = CGPointZero;
+  CGPoint fromClipPos = CGPointZero;
+  CGRect fromClipBounds = CGRectZero;
+  if (shouldAnimate) {
+    CALayer *linePres = self.lineHost.layer.presentationLayer != nil
+                            ? self.lineHost.layer.presentationLayer
+                            : self.lineHost.layer;
+    CALayer *clipPres = self.litClipView.layer.presentationLayer != nil
+                            ? self.litClipView.layer.presentationLayer
+                            : self.litClipView.layer;
+    fromLinePos = linePres.position;
+    fromClipPos = clipPres.position;
+    fromClipBounds = clipPres.bounds;
+  }
+
+  [self.lineHost.layer removeAnimationForKey:@"statusLyricPan"];
+  [self.litClipView.layer removeAnimationForKey:@"statusLyricClipPos"];
+  [self.litClipView.layer removeAnimationForKey:@"statusLyricClipBounds"];
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.lineHost.frame = lineRect;
+  self.dimLabel.frame = localLabelRect;
+  self.litClipView.frame = clipRect;
+  self.litLabel.frame = localLabelRect;
+  [CATransaction commit];
+
+  if (shouldAnimate) {
+    AnimateLinearPosition(self.lineHost.layer, fromLinePos, self.lineHost.layer.position,
+                          @"statusLyricPan");
+    AnimateLinearPosition(self.litClipView.layer, fromClipPos, self.litClipView.layer.position,
+                          @"statusLyricClipPos");
+    AnimateLinearBounds(self.litClipView.layer, fromClipBounds, self.litClipView.layer.bounds,
+                        @"statusLyricClipBounds");
   }
 }
 
-- (void)rollFromSnapshot:(NSData *)snapshotData viewHeight:(CGFloat)viewH {
+- (void)rollFromSnapshot:(NSImage *)snapshotImage viewHeight:(CGFloat)viewH {
   if (self.ghostView != nil) {
     [self.ghostView removeFromSuperview];
     self.ghostView = nil;
   }
-  if (snapshotData == nil || ReduceMotionEnabled()) {
-    return;
-  }
-  NSImage *snapImg = [[NSImage alloc] initWithData:snapshotData];
-  if (snapImg == nil) {
+  if (snapshotImage == nil || ReduceMotionEnabled()) {
+    [self.contentLayerHost.layer removeAllAnimations];
+    self.contentLayerHost.layer.transform = CATransform3DIdentity;
+    self.contentLayerHost.alphaValue = 1.0;
     return;
   }
 
   NSImageView *ghost = [[NSImageView alloc] initWithFrame:self.bounds];
-  ghost.image = snapImg;
+  ghost.image = snapshotImage;
   ghost.wantsLayer = YES;
   self.ghostView = ghost;
   [self addSubview:ghost positioned:NSWindowBelow relativeTo:self.contentLayerHost];
@@ -229,14 +280,15 @@ static void AnimateRollTransform(CALayer *layer, CGFloat fromY, CGFloat toY, NSS
   BOOL lineChanged =
       (lineIndex != self.currentLineIndex) || ![safeText isEqualToString:self.currentText];
 
-  NSData *oldSnapshot = nil;
+  NSImage *oldSnapshot = nil;
   if (lineChanged && self.currentText.length > 0 && NSWidth(self.bounds) > 1.0 &&
       NSHeight(self.bounds) > 1.0 && !ReduceMotionEnabled()) {
     NSBitmapImageRep *rep =
         [self.contentLayerHost bitmapImageRepForCachingDisplayInRect:self.bounds];
     if (rep != nil) {
       [self.contentLayerHost cacheDisplayInRect:self.bounds toBitmapImageRep:rep];
-      oldSnapshot = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+      oldSnapshot = [[NSImage alloc] initWithSize:self.bounds.size];
+      [oldSnapshot addRepresentation:rep];
     }
   }
 
@@ -247,9 +299,10 @@ static void AnimateRollTransform(CALayer *layer, CGFloat fromY, CGFloat toY, NSS
   if (lineChanged) {
     self.dimLabel.stringValue = safeText;
     self.litLabel.stringValue = safeText;
-    NSFont *font = self.dimLabel.font;
     self.textWidth =
-        font != nil ? ceil([safeText sizeWithAttributes:@{NSFontAttributeName : font}].width) : 0.0;
+        safeText.length > 0
+            ? ceil([self.dimLabel sizeThatFits:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)].width)
+            : 0.0;
     self.visualProgress = clamped;
     [self applyFramesAnimated:NO];
     [self rollFromSnapshot:oldSnapshot viewHeight:NSHeight(self.bounds)];
