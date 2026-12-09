@@ -1,12 +1,14 @@
 # UniMusic
 
-A macOS menu-bar music player with status-bar lyrics, a Spotlight-style floating search bar, and dynamic audio source plugins.
+A macOS menu-bar music player with status-bar lyrics, a Spotlight-style floating panel, and MusicFree / BakaMusic `.js` and Extism `.wasm` audio plugins.
 
-Requires macOS 26.0 or later on Apple Silicon and Xcode.
+Requires macOS 26.0 or later on Apple Silicon.
 
 ## Usage
 
-Enter the development shell and build the app and example WASM plugin:
+Download the `.dmg` from [GitHub Releases](https://github.com/LiteUni/UniMusic/releases) and drag `UniMusic.app` to `/Applications`. Run `xattr -cr /Applications/UniMusic.app` if macOS blocks the ad-hoc-signed app.
+
+To build from source (requires Xcode and [devenv](https://devenv.sh)):
 
 ```sh
 devenv shell
@@ -15,18 +17,14 @@ build-app
 open build/UniMusic.app
 ```
 
-Run all checks and tests:
+Other `devenv shell` commands: `build-dmg`, `test-all`, `lint-all`.
 
-```sh
-test-all
-```
-
-Press the global hotkey (`⌥Space` by default, changeable in Settings) or choose Browse in the menu bar (`⌘F`) to open the floating panel across Search, Charts, Library (local files, favorites, recent), and custom Playlists. Click to select a track for quick actions (favorite, play next, append to queue, add to playlist, or download), press `↵` or double-click to play immediately, and drag rows in the queue or playlists to reorder. Open Settings (`⌘S`) to manage subscriptions, local folders, download directory, or install MusicFree / BakaMusic-compatible `.js` scripts and `.wasm` plugins (such as `target/wasm32-unknown-unknown/release/archive_org.wasm` from [archive-org](plugins/archive-org/Cargo.toml)).
+Press `⌥Space` to toggle the floating panel, and open Settings (`⌘,`) to add local folders, subscriptions, or `.js` / `.wasm` plugins (such as [`plugins/archive-org`](plugins/archive-org/Cargo.toml)).
 
 ## Credits
 
 - Inspired by MacMusicPlayer, bakaMusic, and MusicFree.
-- Powered by [Narra](https://github.com/lxsmnsyc/narra), [quickjs-oxide](https://github.com/quickjs-oxide/quickjs-oxide), and [Extism](https://extism.org).
+- Built with [Sapling](sapling/README.md), [Narra](https://github.com/lxsmnsyc/narra), [quickjs-oxide](https://github.com/quickjs-oxide/quickjs-oxide), and [Extism](https://extism.org).
 
 ## License
 
