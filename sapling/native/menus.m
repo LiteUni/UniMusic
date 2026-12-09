@@ -1,0 +1,224 @@
+#import "sapling_internal.h"
+
+#include <math.h>
+
+#import <objc/runtime.h>
+
+static const void *const kMenuTargetKey = (const void *)&kMenuTargetKey;
+static const void *const kStatusCustomViewKey = (const void *)&kStatusCustomViewKey;
+
+// Modifier bitflags from Narra: 1=Cmd, 2=Opt, 4=Ctrl, 8=Shift
+static NSEventModifierFlags MenuModifiers(int32_t modifiers) {
+  NSEventModifierFlags flags = 0;
+  if ((modifiers & 1) != 0) {
+    flags |= NSEventModifierFlagCommand;
+  }
+  if ((modifiers & 2) != 0) {
+    flags |= NSEventModifierFlagOption;
+  }
+  if ((modifiers & 4) != 0) {
+    flags |= NSEventModifierFlagControl;
+  }
+  if ((modifiers & 8) != 0) {
+    flags |= NSEventModifierFlagShift;
+  }
+  return flags;
+}
+
+static void DetachStatusCustomView(NSStatusItem *item) {
+  NSView *existing = objc_getAssociatedObject(item, kStatusCustomViewKey);
+  if (existing != nil) {
+    [existing removeFromSuperview];
+    objc_setAssociatedObject(item, kStatusCustomViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+  if (item.button != nil) {
+    [item.button setContentHuggingPriority:NSLayoutPriorityDefaultLow
+                            forOrientation:NSLayoutConstraintOrientationVertical];
+  }
+}
+
+int64_t SPLStatusItemCreate(void) {
+  NSStatusItem *item =
+      [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+  return SPLPutHandle(item);
+}
+
+void SPLStatusItemSetTitle(int64_t handle, const char *title) {
+  id obj = SPLGetHandle(handle);
+  if (![obj isKindOfClass:[NSStatusItem class]]) {
+    return;
+  }
+  NSStatusItem *item = (NSStatusItem *)obj;
+  DetachStatusCustomView(item);
+  item.length = NSVariableStatusItemLength;
+  if (item.button != nil) {
+    item.button.image = nil;
+    item.button.title = SPLStringFromUTF8(title);
+  }
+}
+
+void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName, const char *tooltip) {
+  id obj = SPLGetHandle(handle);
+  if (![obj isKindOfClass:[NSStatusItem class]]) {
+    return;
+  }
+  NSStatusItem *item = (NSStatusItem *)obj;
+  DetachStatusCustomView(item);
+  item.length = NSVariableStatusItemLength;
+  if (item.button == nil) {
+    return;
+  }
+  NSString *name = SPLStringFromUTF8(symbolName);
+  NSString *tipStr = SPLStringFromUTF8(tooltip);
+  NSString *tip = tipStr.length > 0 ? tipStr : nil;
+  item.button.title = @"";
+  if (name.length > 0) {
+    NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:tip];
+    [img setTemplate:YES];
+    item.button.image = img;
+  } else {
+    item.button.image = nil;
+  }
+  item.button.toolTip = tip;
+}
+
+void SPLStatusItemSetCustomView(int64_t statusHandle, int64_t viewHandle, double fixedWidth) {
+  id obj = SPLGetHandle(statusHandle);
+  if (![obj isKindOfClass:[NSStatusItem class]]) {
+    return;
+  }
+  NSStatusItem *item = (NSStatusItem *)obj;
+  if (item.button == nil) {
+    return;
+  }
+  NSView *customView = SPLResolveView(viewHandle);
+  if (customView == nil || fixedWidth <= 0.0) {
+    DetachStatusCustomView(item);
+    item.length = NSVariableStatusItemLength;
+    return;
+  }
+  if (fabs(item.length - (CGFloat)fixedWidth) > 0.25) {
+    item.length = (CGFloat)fixedWidth;
+  }
+  item.button.title = @"";
+  item.button.image = nil;
+  // Keep vertical hugging below the status bar wrapper's 250-priority height constraint
+  [item.button setContentHuggingPriority:1.0F forOrientation:NSLayoutConstraintOrientationVertical];
+  NSView *prev = objc_getAssociatedObject(item, kStatusCustomViewKey);
+  if (prev != customView) {
+    if (prev != nil) {
+      [prev removeFromSuperview];
+    }
+    customView.translatesAutoresizingMaskIntoConstraints = NO;
+    [item.button addSubview:customView];
+    [NSLayoutConstraint activateConstraints:@[
+      [customView.leadingAnchor constraintEqualToAnchor:item.button.leadingAnchor],
+      [customView.trailingAnchor constraintEqualToAnchor:item.button.trailingAnchor],
+      [customView.topAnchor constraintEqualToAnchor:item.button.topAnchor],
+      [customView.bottomAnchor constraintEqualToAnchor:item.button.bottomAnchor],
+    ]];
+    [item.button layoutSubtreeIfNeeded];
+    objc_setAssociatedObject(item, kStatusCustomViewKey, customView,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+}
+
+void SPLStatusItemSetMenu(int64_t handle, int64_t menuHandle) {
+  id obj = SPLGetHandle(handle);
+  id menuObj = SPLGetHandle(menuHandle);
+  if ([obj isKindOfClass:[NSStatusItem class]]) {
+    ((NSStatusItem *)obj).menu = [menuObj isKindOfClass:[NSMenu class]] ? (NSMenu *)menuObj : nil;
+  }
+}
+
+int64_t SPLMenuCreate(void) {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+  menu.autoenablesItems = NO;
+  return SPLPutHandle(menu);
+}
+
+void SPLMenuSetItems(int64_t menuHandle, const int64_t *itemHandles, int64_t count) {
+  id obj = SPLGetHandle(menuHandle);
+  if (![obj isKindOfClass:[NSMenu class]]) {
+    return;
+  }
+  NSMenu *menu = (NSMenu *)obj;
+  [menu removeAllItems];
+  if (count <= 0 || itemHandles == NULL) {
+    return;
+  }
+  for (int64_t i = 0; i < count; i++) {
+    id itemObj = SPLGetHandle(itemHandles[i]);
+    if ([itemObj isKindOfClass:[NSMenuItem class]]) {
+      [menu addItem:(NSMenuItem *)itemObj];
+    }
+  }
+}
+
+int64_t SPLMenuItemCreate(const char *title, const char *keyEquiv, int32_t modifiers,
+                          uint64_t handler) {
+  NSString *str = SPLStringFromUTF8(title);
+  NSString *key = SPLStringFromUTF8(keyEquiv);
+  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:str action:nil keyEquivalent:key];
+  if (key.length > 0 && modifiers != 0) {
+    item.keyEquivalentModifierMask = MenuModifiers(modifiers);
+  }
+  if (handler != 0) {
+    SaplingTarget *target = [[SaplingTarget alloc] initWithHandler:handler];
+    item.target = target;
+    item.action = @selector(fire:);
+    objc_setAssociatedObject(item, kMenuTargetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  } else {
+    item.enabled = NO;
+  }
+  return SPLPutHandle(item);
+}
+
+void SPLMenuItemSetTitle(int64_t handle, const char *title) {
+  id obj = SPLGetHandle(handle);
+  if ([obj isKindOfClass:[NSMenuItem class]]) {
+    ((NSMenuItem *)obj).title = SPLStringFromUTF8(title);
+  }
+}
+
+void SPLMenuItemSetEnabled(int64_t handle, bool enabled) {
+  id obj = SPLGetHandle(handle);
+  if ([obj isKindOfClass:[NSMenuItem class]]) {
+    ((NSMenuItem *)obj).enabled = enabled ? YES : NO;
+  }
+}
+
+void SPLMenuItemSetState(int64_t handle, int32_t state) {
+  id obj = SPLGetHandle(handle);
+  if (![obj isKindOfClass:[NSMenuItem class]]) {
+    return;
+  }
+  NSMenuItem *item = (NSMenuItem *)obj;
+  if (state > 0) {
+    item.state = NSControlStateValueOn;
+  } else if (state < 0) {
+    item.state = NSControlStateValueMixed;
+  } else {
+    item.state = NSControlStateValueOff;
+  }
+}
+
+void SPLMenuItemSetSubmenu(int64_t handle, int64_t submenuHandle) {
+  id obj = SPLGetHandle(handle);
+  id subObj = SPLGetHandle(submenuHandle);
+  if (![obj isKindOfClass:[NSMenuItem class]]) {
+    return;
+  }
+  NSMenuItem *item = (NSMenuItem *)obj;
+  NSMenu *sub = [subObj isKindOfClass:[NSMenu class]] ? (NSMenu *)subObj : nil;
+  item.submenu = sub;
+  if (sub != nil) {
+    item.enabled = YES;
+  }
+}
+
+int64_t SPLMenuHeaderCreate(const char *title) {
+  return SPLPutHandle([NSMenuItem sectionHeaderWithTitle:SPLStringFromUTF8(title)]);
+}
+
+int64_t SPLMenuSeparatorCreate(void) { return SPLPutHandle([NSMenuItem separatorItem]); }

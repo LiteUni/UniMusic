@@ -1,0 +1,12 @@
+allowBuilds:
+  core-js-pure: false
+ignoreWorkspaceRootCheck: true
+shellEmulator: true
+strictPeerDependencies: false
+trustPolicy: no-downgrade
+
+catalog:
+  typescript: npm:typescript-native-bridge@^6.0.3-bridge.18.tsgo.7.0.2
+
+overrides:
+  typescript: 'catalog:'

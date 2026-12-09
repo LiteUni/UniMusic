@@ -1,0 +1,304 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Str from "std/string"
+import * as Unicode from "std/unicode"
+import * as Model from "sapling_gallery/model"
+import { GalleryState } from "sapling_gallery/model"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import {
+  Alignment,
+  ColorRole,
+  FontStyle,
+  Insets,
+  RowState,
+  SearchCommand,
+  View,
+} from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+import * as Windows from "sapling/windows"
+
+const PALETTE_WIDTH = 620.0
+const TOP_CAPSULE_WIDTH = 446.0
+const TOP_ROW_HEIGHT = 48.0
+const BODY_GAP = 10.0
+const COMMAND_ROW_HEIGHT = 42.0
+const BODY_PAD_V = 20.0
+
+struct PaletteAction derives Equatable {
+  id: string
+  title: string
+  subtitle: string
+  symbol: string
+}
+
+const PALETTE_ACTIONS = [
+  PaletteAction {
+    id: "tab_virtual",
+    title: "Switch to Virtual List (10k)",
+    subtitle: "Inspect 10,000 virtualized AppKit rows and drag reorder",
+    symbol: "list.bullet.rectangle",
+  },
+  PaletteAction {
+    id: "tab_motion",
+    title: "Switch to Glass & Motion",
+    subtitle: "Explore Liquid Glass orbs, scrubber, and spring transitions",
+    symbol: "sparkles",
+  },
+  PaletteAction {
+    id: "tab_reactive",
+    title: "Switch to Reactivity & Native",
+    subtitle: "Test debounced Ui.resource, Ui.batch, and macOS dialogs",
+    symbol: "bolt.horizontal",
+  },
+  PaletteAction {
+    id: "jump_mid",
+    title: "Jump to Catalog Row 5,000",
+    subtitle: "Scroll virtual list viewport straight to the midpoint",
+    symbol: "arrow.down.to.line",
+  },
+  PaletteAction {
+    id: "toggle_play",
+    title: "Toggle Timeline Playback",
+    subtitle: "Start or pause the Liquid Glass timeline scrubber",
+    symbol: "playpause",
+  },
+  PaletteAction {
+    id: "prefs",
+    title: "Open Preferences Window",
+    subtitle: "Configure a global hotkey with Controls.shortcutRecorder",
+    symbol: "slider.horizontal.3",
+  },
+  PaletteAction {
+    id: "reset",
+    title: "Reset 10,000 Catalog Items",
+    subtitle: "Restore default item order and pinned state",
+    symbol: "arrow.counterclockwise",
+  },
+]
+
+function executeAction(state: GalleryState, actionId: string) uses io, alloc {
+  (state.setPaletteOpen)(false)
+  if (actionId == "tab_virtual") {
+    (state.switchTab)(0)
+  } else if (actionId == "tab_motion") {
+    (state.switchTab)(1)
+  } else if (actionId == "tab_reactive") {
+    (state.switchTab)(2)
+  } else if (actionId == "jump_mid") {
+    Model.jumpToRow(state, 4999)
+  } else if (actionId == "toggle_play") {
+    (state.setTimelinePlaying)(!(state.timelinePlaying)())
+    (state.switchTab)(1)
+  } else if (actionId == "prefs") {
+    Model.openPreferences(state)
+  } else if (actionId == "reset") {
+    Model.resetCatalog(state)
+  }
+}
+
+function makePaletteOrb(
+  ui: Scope,
+  state: GalleryState,
+  tabIdx: int,
+  escaping isActiveTab: (idx: int) => bool uses alloc,
+  symbol: string,
+  tip: string,
+  order: int,
+): View uses io, alloc {
+  const st = copy(state)
+  const orb = Glass.glassOrb(
+    ui,
+    symbol: () => symbol,
+    active: () => isActiveTab(tabIdx),
+    onClick: () => {
+      (st.switchTab)(tabIdx)
+      (st.setPaletteOpen)(false)
+    },
+    size: 48.0,
+  )
+  Modifiers.setTooltip(orb, tip)
+  Modifiers.setPanelEntranceOrder(orb, order)
+  return orb
+}
+
+export function buildPalette(ui: Scope, state: GalleryState) uses io, alloc {
+  const st = copy(state)
+  const #[query, setQuery] = Ui.signal(ui, "")
+  const #[selectedIdx, setSelectedIdx] = Ui.signal(ui, 0)
+
+  const filtered: Accessor<Array<PaletteAction>> = Ui.memo(ui, () => {
+    const q = Unicode.toLowerCase(query())
+    let out: Array<PaletteAction> = []
+    for (const act of PALETTE_ACTIONS) {
+      if (q == "") {
+        Arrays.push(mutable out, act)
+      } else {
+        const hay = Unicode.toLowerCase(`${act.title} ${act.subtitle}`)
+        if (Str.contains(hay, q)) {
+          Arrays.push(mutable out, act)
+        }
+      }
+    }
+    return out
+  })
+
+  Ui.effect(ui, filtered, (list) => {
+    const count = Arrays.length(list)
+    if (count == 0) {
+      setSelectedIdx(0)
+    } else if (Ui.untrack(ui, selectedIdx) >= count) {
+      setSelectedIdx(count - 1)
+    }
+  })
+
+  const searchInput = Controls.searchField(
+    ui,
+    placeholder: "Run a Sapling gallery command…",
+    fontSize: 18.0,
+    onChange: (txt) => {
+      setQuery(txt)
+      setSelectedIdx(0)
+    },
+    onCommand: (cmd) => {
+      const list = filtered()
+      const count = Arrays.length(list)
+      match (cmd) {
+        SearchCommand.Escape => (st.setPaletteOpen)(false)
+        SearchCommand.Up => {
+          if (count > 0) {
+            const next = selectedIdx() - 1
+            setSelectedIdx(next < 0 ? count - 1 : next)
+          }
+        }
+        SearchCommand.Down => {
+          if (count > 0) {
+            const next = selectedIdx() + 1
+            setSelectedIdx(next >= count ? 0 : next)
+          }
+        }
+        SearchCommand.Enter => {
+          const idx = selectedIdx()
+          if (idx >= 0 && idx < count) {
+            executeAction(st, list[idx].id)
+          }
+        }
+        _ => {}
+      }
+    },
+  )
+  Controls.bindSearchText(ui, searchInput, query)
+
+  const capsuleInner = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 16.0 }),
+    children: [Controls.imageSymbol(ui, () => "magnifyingglass", size: 17.0), searchInput],
+  )
+  const searchCapsule = Glass.glass(ui, capsuleInner, cornerRadius: 24.0)
+  Modifiers.setSize(searchCapsule, width: TOP_CAPSULE_WIDTH, height: TOP_ROW_HEIGHT)
+
+  const isActiveTab = Ui.selector(ui, st.activeTab)
+  const topRow = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    children: [
+      searchCapsule,
+      makePaletteOrb(ui, st, 0, isActiveTab, "list.bullet.rectangle", "Virtual List (10k)", 0),
+      makePaletteOrb(ui, st, 1, isActiveTab, "sparkles", "Glass & Motion", 1),
+      makePaletteOrb(ui, st, 2, isActiveTab, "bolt.horizontal", "Reactivity & Native", 2),
+    ],
+  )
+
+  const isPaletteRowSelected = Ui.selector(ui, selectedIdx)
+  const rowsView = Flow.each(
+    ui,
+    items: filtered,
+    key: (act) => act.id,
+    render: (rowScope, actAcc, idxAcc) => {
+      const row = Layout.hstack(
+        rowScope,
+        spacing: 10.0,
+        alignment: Alignment.Center,
+        insets: Some(Insets { top: 6.0, right: 12.0, bottom: 6.0, left: 12.0 }),
+        children: [
+          Controls.imageSymbol(rowScope, () => actAcc().symbol, size: 15.0),
+          Layout.vstack(
+            rowScope,
+            spacing: 1.0,
+            alignment: Alignment.Leading,
+            children: [
+              Controls.text(
+                rowScope,
+                () => actAcc().title,
+                font: FontStyle.Medium,
+                size: 13.0,
+                maxLines: 1,
+              ),
+              Controls.text(
+                rowScope,
+                () => actAcc().subtitle,
+                size: 11.5,
+                color: ColorRole.Secondary,
+                maxLines: 1,
+              ),
+            ],
+          ),
+          Layout.spacer(rowScope),
+        ],
+      )
+      Modifiers.setSize(row, height: COMMAND_ROW_HEIGHT)
+      Modifiers.setRowState(
+        rowScope,
+        row,
+        () => isPaletteRowSelected(idxAcc()) ? RowState.Selected : RowState.Idle,
+        cornerRadius: 10.0,
+      )
+      Modifiers.onPress(rowScope, row, () => executeAction(st, actAcc().id))
+      return row
+    },
+  )
+
+  const hasMatches = Ui.memo(ui, () => Arrays.length(filtered()) > 0)
+  const bodyStack = Layout.vstack(
+    ui,
+    spacing: 0.0,
+    insets: Some(Insets { top: 10.0, right: 10.0, bottom: 10.0, left: 10.0 }),
+    children: [rowsView],
+  )
+  const bodySheet = Glass.glass(ui, bodyStack, cornerRadius: 22.0)
+  Modifiers.setExpanded(ui, bodySheet, hasMatches)
+
+  const root = Layout.vstack(ui, spacing: BODY_GAP, children: [topRow, bodySheet])
+  const panelHeight = Ui.memo(ui, (): f64 => {
+    const count = Arrays.length(filtered())
+    if (count == 0) {
+      return TOP_ROW_HEIGHT
+    }
+    return TOP_ROW_HEIGHT + BODY_GAP + BODY_PAD_V + Float.fromInt(count) * COMMAND_ROW_HEIGHT
+  })
+
+  const panel = Windows.panel(
+    ui,
+    content: root,
+    visible: st.paletteOpen,
+    onDismiss: () => (st.setPaletteOpen)(false),
+    width: PALETTE_WIDTH,
+  )
+  Windows.bindPanelHeight(ui, panel, panelHeight, animated: true)
+
+  const focusInput = copy(searchInput)
+  Ui.effect(ui, st.paletteOpen, (isOpen) => {
+    if (isOpen) {
+      setQuery("")
+      setSelectedIdx(0)
+      Modifiers.focus(focusInput)
+    }
+  })
+}

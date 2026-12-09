@@ -1,0 +1,332 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Format from "app/format"
+import * as Queue from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import * as Quality from "app/quality"
+import { LOCAL_PLATFORM, PlayMode } from "app/types"
+import * as TrackActions from "app/ui/components/track_actions"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+import { Alignment, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as ViewsComponents from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export const MINI_BAR_HEIGHT = 80.0
+const SIDE_ZONE_WIDTH = 248.0
+
+function volumeSymbol(muted: bool, vol: f64): string {
+  if (muted || vol <= 0.01) {
+    return "speaker.slash.fill"
+  }
+  if (vol < 0.45) {
+    return "speaker.wave.1.fill"
+  }
+  return "speaker.wave.2.fill"
+}
+
+export function buildMiniBar(
+  ui: Scope,
+  state: AppState,
+  queueOpen: Accessor<bool>,
+  setQueueOpen: Setter<bool>,
+): View uses io, alloc {
+  const st = copy(state)
+  return Flow.show(
+    ui,
+    when: () => st.playback.currentTrack() is Some,
+    child: (barScope) => {
+      const elapsedText = Controls.text(
+        barScope,
+        value: () => Format.formatTime(st.playback.positionSec()),
+        font: FontStyle.Monospaced,
+        size: 11.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      )
+      const scrubber = Glass.scrubber(
+        barScope,
+        value: () => {
+          const dur = st.playback.durationSec()
+          return dur > 0.0 ? st.playback.positionSec() / dur : 0.0
+        },
+        onChange: (frac) => {
+          const dur = st.playback.durationSec()
+          if (dur > 0.0) {
+            Transport.seek(st, frac * dur)
+          }
+        },
+      )
+      const durationText = Controls.text(
+        barScope,
+        value: () => Format.formatTime(st.playback.durationSec()),
+        font: FontStyle.Monospaced,
+        size: 11.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      )
+      const progressRow = Layout.hstack(
+        barScope,
+        spacing: 8.0,
+        alignment: Alignment.Center,
+        children: [elapsedText, scrubber, durationText],
+      )
+
+      const cover = Controls.imageUrl(
+        barScope,
+        url: () => match (st.playback.currentTrack()) { Some(t) => t.artwork, None => "" },
+        size: 44.0,
+        cornerRadius: 8.0,
+        placeholderSymbol: "music.note",
+      )
+      const titleLabel = Controls.text(
+        barScope,
+        value: () => match (st.playback.currentTrack()) { Some(t) => t.title, None => "" },
+        font: FontStyle.Semibold,
+        size: 13.5,
+        maxLines: 1,
+      )
+      const subLine = Controls.text(
+        barScope,
+        value: () => {
+          if (st.playback.currentTrack() is Some(track)) {
+            const fb = st.playback.fallbackPlatform()
+            return fb != "" ? `换源 ${fb} · ${track.artist}` : track.artist
+          }
+          return ""
+        },
+        size: 11.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      )
+      const infoCol = Layout.vstack(
+        barScope,
+        spacing: 2.0,
+        alignment: Alignment.Leading,
+        children: [titleLabel, subLine],
+      )
+
+      const favBtn = TrackActions.favoriteIconButton(barScope, st, st.playback.currentTrack)
+      const dlBtn = TrackActions.downloadIconButton(
+        barScope,
+        st,
+        st.playback.currentTrack,
+        tooltipText: "下载当前歌曲",
+      )
+      const trackActions = Layout.hstack(
+        barScope,
+        spacing: 4.0,
+        alignment: Alignment.Center,
+        children: [favBtn, dlBtn],
+      )
+
+      const leftZone = Layout.hstack(
+        barScope,
+        spacing: 8.0,
+        alignment: Alignment.Center,
+        children: [cover, infoCol, trackActions, Layout.spacer(barScope)],
+      )
+      Modifiers.setSize(leftZone, width: SIDE_ZONE_WIDTH)
+
+      const prevBtn = Glass.glassIconButton(
+        barScope,
+        symbol: () => "backward.end.fill",
+        onClick: () => Transport.prev(st),
+        size: 32.0,
+      )
+      Modifiers.setTooltip(prevBtn, "上一首")
+
+      const playBtn = Glass.glassIconButton(
+        barScope,
+        symbol: () => st.playback.isPlaying() ? "pause.fill" : "play.fill",
+        onClick: () => Transport.togglePause(st),
+        size: 40.0,
+        prominent: true,
+        glyphOffsetX: 1.0,
+      )
+      Glass.setGlassButtonGlyphOffset(barScope, playBtn, () => (
+        st.playback.isPlaying()
+          ? 0.0
+          : 1.0
+      ))
+      Modifiers.setTooltip(playBtn, "播放 / 暂停")
+
+      const nextBtn = Glass.glassIconButton(
+        barScope,
+        symbol: () => "forward.end.fill",
+        onClick: () => Transport.next(st, true),
+        size: 32.0,
+      )
+      Modifiers.setTooltip(nextBtn, "下一首")
+
+      const centerZone = Layout.vstack(
+        barScope,
+        spacing: 0.0,
+        alignment: Alignment.Center,
+        children: [
+          Layout.hstack(
+            barScope,
+            spacing: 12.0,
+            alignment: Alignment.Center,
+            children: [prevBtn, playBtn, nextBtn],
+          ),
+        ],
+      )
+
+      const activePlatform = Ui.memo(barScope, (): string => {
+        if (st.playback.fallbackPlatform() != "") {
+          return st.playback.fallbackPlatform()
+        }
+        return match (st.playback.currentTrack()) { Some(t) => t.platform, None => "" }
+      })
+
+      const qualityMenuTrigger = Modifiers.menuTrigger(barScope, (idx) => {
+        const plat = activePlatform()
+        if (plat == "" || plat == LOCAL_PLATFORM) {
+          return
+        }
+        const avail = Quality.pluginSupportedQualities(st.plugins.list(), plat)
+        if (idx == 0) {
+          Transport.setTempQuality(st, None)
+        } else if (idx >= 2 && idx - 2 < Arrays.length(avail)) {
+          Transport.setTempQuality(st, Some(avail[idx - 2]))
+        }
+      })
+
+      const qualityPillRef: Cell<Option<View>> = Cells.create(None)
+      const qualityPill = Glass.glassPill(
+        barScope,
+        title: () => {
+          if (activePlatform() == LOCAL_PLATFORM) {
+            return "本地"
+          }
+          if (st.playback.tempQualityOverride() is Some(overQ)) {
+            return Quality.shortQualityLabel(overQ)
+          }
+          if (st.playback.activeQuality() != "") {
+            return Quality.shortQualityLabel(st.playback.activeQuality())
+          }
+          return "音质"
+        },
+        active: () => st.playback.tempQualityOverride() is Some,
+        onClick: () => {
+          const plat = activePlatform()
+          if (plat == "" || plat == LOCAL_PLATFORM) {
+            return
+          }
+          const avail = Quality.pluginSupportedQualities(st.plugins.list(), plat)
+          if (Arrays.length(avail) == 0) {
+            State.showNotice(st, "该音源未声明可选音质档位")
+            return
+          }
+          const defaultQ = Quality.resolveTrackQuality(
+            st.library.settings(),
+            st.plugins.list(),
+            plat,
+          )
+          let items = [`跟随音源设置 (${Quality.qualityLabel(defaultQ)})`, "-"]
+          let checked = 0
+          const curOverride = st.playback.tempQualityOverride()
+          for (const #[i, q] of Arrays.entries(avail)) {
+            Arrays.push(mutable items, Quality.qualityLabel(q))
+            if (curOverride is Some(overQ)) {
+              if (Quality.normalizeQuality(overQ) == q) {
+                checked = i + 2
+              }
+            }
+          }
+          if (Cells.get(qualityPillRef) is Some(anchor)) {
+            Modifiers.popMenu(qualityMenuTrigger, anchor, items, checkedIndex: checked)
+          }
+        },
+      )
+      Cells.set(qualityPillRef, Some(copy(qualityPill)))
+      Modifiers.setTooltip(qualityPill, "临时切换当前歌曲音质")
+
+      const modeBtn = ViewsComponents.glassMenuIconButton(
+        barScope,
+        symbol: () => TrackActions.playModeSymbol(st.playback.queue().mode),
+        items: () => TrackActions.playModeMenuItems(),
+        checkedIndex: Some(() => Queue.modeMenuIndex(st.playback.queue().mode)),
+        onSelect: (idx) => TrackActions.selectPlayModeAt(st, idx),
+        size: 28.0,
+      )
+      Glass.setGlassButtonGlyphOffset(barScope, modeBtn, () => 0.0)
+      Glass.setGlassButtonTint(barScope, modeBtn, () => (
+        st.playback.queue().mode is PlayMode.Sequential
+          ? ColorRole.Secondary
+          : ColorRole.Accent
+      ))
+      Modifiers.setTooltip(modeBtn, "选择播放模式")
+
+      const muteBtn = Glass.glassIconButton(
+        barScope,
+        symbol: () => volumeSymbol(st.library.settings().muted, st.library.settings().volume),
+        onClick: () => Transport.toggleMute(st),
+        size: 28.0,
+      )
+      Modifiers.setTooltip(muteBtn, "静音 / 取消静音")
+
+      const volumeScrubber = Glass.scrubber(
+        barScope,
+        value: () => st.library.settings().muted ? 0.0 : st.library.settings().volume,
+        onChange: (frac) => Transport.setVolume(st, frac),
+      )
+      Modifiers.setSize(volumeScrubber, width: 54.0)
+      Modifiers.setTooltip(volumeScrubber, "调节音量")
+
+      const volumeGroup = Layout.hstack(
+        barScope,
+        spacing: 4.0,
+        alignment: Alignment.Center,
+        children: [muteBtn, volumeScrubber],
+      )
+
+      const queueBtn = Glass.glassIconButton(
+        barScope,
+        symbol: () => "music.note.list",
+        onClick: () => setQueueOpen(!queueOpen()),
+        size: 28.0,
+      )
+      Glass.setGlassButtonTint(barScope, queueBtn, () => (
+        queueOpen()
+          ? ColorRole.Accent
+          : ColorRole.Secondary
+      ))
+      Modifiers.setTooltip(queueBtn, "展开 / 收起播放列表")
+
+      const rightZone = Layout.hstack(
+        barScope,
+        spacing: 6.0,
+        alignment: Alignment.Center,
+        children: [Layout.spacer(barScope), qualityPill, modeBtn, volumeGroup, queueBtn],
+      )
+      Modifiers.setSize(rightZone, width: SIDE_ZONE_WIDTH)
+
+      const barContent = Layout.vstack(
+        barScope,
+        spacing: 4.0,
+        alignment: Alignment.Fill,
+        insets: Some(Insets { top: 4.0, right: 4.0, bottom: 6.0, left: 4.0 }),
+        children: [
+          progressRow,
+          Layout.hstack(
+            barScope,
+            spacing: 0.0,
+            alignment: Alignment.Fill,
+            children: [leftZone, centerZone, rightZone],
+          ),
+        ],
+      )
+      Modifiers.setSize(barContent, height: MINI_BAR_HEIGHT)
+      return barContent
+    },
+  )
+}

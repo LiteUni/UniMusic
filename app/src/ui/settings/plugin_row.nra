@@ -1,0 +1,274 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Errors from "app/errors"
+import * as Format from "app/format"
+import * as PluginActions from "app/player/plugin_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import { PluginInfo, VarEntry } from "app/types"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+function findVarValue(vars: Array<VarEntry>, key: string): string {
+  for (const item of vars) {
+    if (item.key == key) {
+      return item.value
+    }
+  }
+  return ""
+}
+
+function withUpdatedVar(
+  vars: Array<VarEntry>,
+  key: string,
+  value: string,
+): Array<VarEntry> uses alloc {
+  let next: Array<VarEntry> = []
+  let replaced = false
+  for (const item of vars) {
+    if (item.key == key) {
+      Arrays.push(mutable next, VarEntry { key, value })
+      replaced = true
+    } else {
+      Arrays.push(mutable next, copy(item))
+    }
+  }
+  if (!replaced) {
+    Arrays.push(mutable next, VarEntry { key, value })
+  }
+  return next
+}
+
+export function renderPluginRow(
+  rowScope: Scope,
+  state: AppState,
+  escaping pluginAcc: () => PluginInfo uses alloc,
+  escaping indexAcc: () => int uses alloc,
+  escaping commonAcc: () => Array<string> uses alloc,
+): View uses io, alloc {
+  const st = copy(state)
+  const initialPlatform = Ui.untrack(rowScope, () => pluginAcc().platform)
+
+  const nameText = Controls.text(
+    rowScope,
+    value: () => pluginAcc().platform,
+    font: FontStyle.Semibold,
+    size: 13.0,
+  )
+  const metaText = Controls.text(
+    rowScope,
+    value: () => {
+      const p = pluginAcc()
+      const kindBadge = p.kind == "wasm" ? "WASM" : "JS"
+      const ver = Format.formatVersion(p.version)
+      return ver != "" ? `${ver} · ${kindBadge}` : kindBadge
+    },
+    size: 11.0,
+    color: ColorRole.Secondary,
+  )
+
+  const upBtn = Controls.iconButton(
+    rowScope,
+    symbol: () => "chevron.up",
+    onClick: () => {
+      const cur = indexAcc()
+      if (cur > 0) {
+        PluginActions.movePlugin(st, initialPlatform, cur - 1)
+      }
+    },
+  )
+  Controls.setButtonEnabled(rowScope, upBtn, () => indexAcc() > 0 && st.plugins.busy() == "")
+
+  const downBtn = Controls.iconButton(
+    rowScope,
+    symbol: () => "chevron.down",
+    onClick: () => {
+      const cur = indexAcc()
+      if (cur + 1 < Arrays.length(st.plugins.list())) {
+        PluginActions.movePlugin(st, initialPlatform, cur + 1)
+      }
+    },
+  )
+  Controls.setButtonEnabled(
+    rowScope,
+    downBtn,
+    () => indexAcc() + 1 < Arrays.length(st.plugins.list()) && st.plugins.busy() == "",
+  )
+
+  const updateBtn = Controls.button(
+    rowScope,
+    title: () => "更新",
+    style: ButtonStyle.Borderless,
+    onClick: () => PluginActions.updatePlugin(st, initialPlatform),
+  )
+  Modifiers.setHidden(rowScope, updateBtn, () => !pluginAcc().updatable)
+  Controls.setButtonEnabled(rowScope, updateBtn, () => st.plugins.busy() == "")
+
+  const enableSwitch = Controls.toggle(
+    rowScope,
+    checked: () => pluginAcc().enabled,
+    onChange: (on) => PluginActions.setPluginEnabled(st, initialPlatform, on),
+  )
+  const removeBtn = Controls.button(
+    rowScope,
+    title: () => "删除",
+    style: ButtonStyle.Borderless,
+    onClick: () => PluginActions.removePlugin(st, initialPlatform),
+  )
+
+  const headerRow = Layout.hstack(
+    rowScope,
+    spacing: 6.0,
+    alignment: Alignment.Center,
+    children: [
+      nameText,
+      metaText,
+      Layout.spacer(rowScope),
+      upBtn,
+      downBtn,
+      updateBtn,
+      enableSwitch,
+      removeBtn,
+    ],
+  )
+
+  const errView = Flow.show(
+    rowScope,
+    when: () => pluginAcc().error is Some,
+    child: (errScope) => {
+      const label = Controls.text(
+        errScope,
+        value: () => match (pluginAcc().error) {
+          Some(err) => Errors.formatUserError(err)
+          None => ""
+        },
+        size: 11.0,
+        color: ColorRole.Danger,
+        maxLines: 2,
+      )
+      Modifiers.bindTooltip(errScope, label, () => match (pluginAcc().error) {
+        Some(err) => Errors.summarizeRawError(err)
+        None => ""
+      })
+      return label
+    },
+  )
+
+  const qualitySection = Flow.show(
+    rowScope,
+    when: () => Arrays.length(pluginAcc().supportedQualities) > 0,
+    child: (qScope) => {
+      const sortedQualities = Ui.memo(qScope, () => Quality.sortQualities(
+        pluginAcc().supportedQualities,
+      ))
+      const qPopup = Controls.popup(
+        qScope,
+        items: () => {
+          const common = commonAcc()
+          const effectiveDefault = Quality.resolveEffectiveDefault(
+            st.library.settings().defaultQuality,
+            common,
+          )
+          let labels = [`跟随默认 (${Quality.qualityLabel(effectiveDefault)})`]
+          for (const q of sortedQualities()) {
+            Arrays.push(mutable labels, Quality.qualityLabel(q))
+          }
+          return labels
+        },
+        selected: () => {
+          if (pluginAcc().preferredQuality is Some(pq)) {
+            if (pq != "") {
+              const norm = Quality.normalizeQuality(pq)
+              for (const #[idx, q] of Arrays.entries(sortedQualities())) {
+                if (q == norm) {
+                  return idx + 1
+                }
+              }
+            }
+          }
+          return 0
+        },
+        onSelect: (idx) => {
+          const sorted = sortedQualities()
+          if (idx <= 0) {
+            PluginActions.setPluginQuality(st, initialPlatform, "")
+          } else if (idx - 1 < Arrays.length(sorted)) {
+            PluginActions.setPluginQuality(st, initialPlatform, sorted[idx - 1])
+          }
+        },
+      )
+      return Layout.hstack(
+        qScope,
+        spacing: 8.0,
+        alignment: Alignment.Center,
+        children: [
+          Controls.text(qScope, value: () => "音源音质", size: 12.0, color: ColorRole.Secondary),
+          Layout.spacer(qScope),
+          qPopup,
+        ],
+      )
+    },
+  )
+
+  const varsSection = Flow.each(
+    rowScope,
+    items: () => pluginAcc().userVariables,
+    key: (def) => def.key,
+    render: (varScope, defAcc, _idx) => {
+      const def = Ui.untrack(varScope, () => defAcc())
+      const initialVal = Ui.untrack(varScope, () => findVarValue(pluginAcc().variables, def.key))
+      const draft: Cell<string> = Cells.create(initialVal)
+      const saveDraft = (val: string) => {
+        const nextVars = withUpdatedVar(pluginAcc().variables, def.key, val)
+        PluginActions.setPluginVariables(st, initialPlatform, nextVars)
+      }
+      const label = Controls.text(
+        varScope,
+        value: () => {
+          const d = defAcc()
+          return match (d.name) { Some(n) => n, None => d.key }
+        },
+        size: 12.0,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      )
+      Modifiers.setSize(label, width: 100.0)
+      const ph = match (def.hint) { Some(h) => h, None => def.key }
+      const field = Controls.textField(
+        varScope,
+        placeholder: ph,
+        initial: initialVal,
+        onChange: (text) => Cells.set(draft, text),
+        onCommit: (text) => {
+          Cells.set(draft, text)
+          saveDraft(text)
+        },
+      )
+      const saveBtn = Controls.button(
+        varScope,
+        title: () => "保存",
+        style: ButtonStyle.Accessory,
+        onClick: () => saveDraft(Cells.get(draft)),
+      )
+      return Layout.hstack(
+        varScope,
+        spacing: 8.0,
+        alignment: Alignment.Center,
+        children: [label, field, saveBtn],
+      )
+    },
+  )
+
+  return Layout.vstack(
+    rowScope,
+    spacing: 6.0,
+    insets: Some(Insets { top: 8.0, right: 4.0, bottom: 8.0, left: 4.0 }),
+    children: [headerRow, errView, qualitySection, varsSection, Layout.divider(rowScope)],
+  )
+}

@@ -1,0 +1,70 @@
+import * as Arrays from "std/array"
+import { Scope } from "sapling/ui"
+import { Alignment, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export function buildMediaRow(
+  rowScope: Scope,
+  artworkUrl: Option<() => string uses alloc>,
+  placeholderSymbol: string,
+  escaping title: () => string uses alloc,
+  escaping subtitle: () => string uses alloc,
+  symbolSize: f64 = 42.0,
+  cornerRadius: f64 = 8.0,
+  trailing: Array<View> = [],
+  rowHeight: f64 = 56.0,
+  spacing: f64 = 10.0,
+  insets: Option<Insets> = None,
+): View uses io, alloc {
+  const leading = match (artworkUrl) {
+    Some(urlAcc) => Controls.imageUrl(
+      rowScope,
+      url: urlAcc,
+      size: symbolSize,
+      cornerRadius: cornerRadius,
+      placeholderSymbol: placeholderSymbol,
+    )
+    None => Controls.imageSymbol(rowScope, () => placeholderSymbol, size: symbolSize)
+  }
+  const titleLabel = Controls.text(
+    rowScope,
+    value: title,
+    font: FontStyle.Medium,
+    size: 14.0,
+    color: ColorRole.Primary,
+    maxLines: 1,
+  )
+  const subtitleLabel = Controls.text(
+    rowScope,
+    value: subtitle,
+    font: FontStyle.Regular,
+    size: 12.0,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+  const textCol = Layout.vstack(
+    rowScope,
+    spacing: 2.0,
+    alignment: Alignment.Leading,
+    children: [titleLabel, subtitleLabel],
+  )
+  let children: Array<View> = [leading, textCol, Layout.spacer(rowScope)]
+  for (const item of trailing) {
+    Arrays.push(mutable children, copy(item))
+  }
+  const rowInsets = match (insets) {
+    Some(pad) => pad
+    None => Insets { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }
+  }
+  const row = Layout.hstack(
+    rowScope,
+    spacing: spacing,
+    alignment: Alignment.Center,
+    insets: Some(rowInsets),
+    children: children,
+  )
+  Modifiers.setSize(row, height: rowHeight)
+  return row
+}

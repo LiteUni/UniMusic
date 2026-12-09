@@ -1,0 +1,319 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Float from "std/float"
+import * as NativeSurfaces from "sapling/native/surfaces"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+import { View } from "sapling/views"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+import {
+  SlotReuse,
+  VirtualRange,
+  clampScrollHeight,
+  computeVirtualRange,
+  globalReorderIndices,
+  planVirtualSlots,
+} from "sapling/flow/virtual_plan"
+
+export struct VirtualList {
+  view: View
+  sliceStack: View
+  range: Accessor<VirtualRange>
+  setViewport: (offsetY: f64, viewportHeight: f64) => void uses (io, alloc)
+}
+
+export struct VirtualScrollList {
+  view: View
+  scroll: View
+  list: VirtualList
+  revealIndex: (index: int) => void
+}
+
+struct VirtualSlot<T: Equatable, K: Equatable & Hashable> {
+  scope: Scope
+  view: View
+  key: K
+  itemIndex: int
+  active: bool
+  setItem: Setter<T>
+  setIndex: Setter<int>
+  setHovered: Setter<bool>
+}
+
+export function virtualEach<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  rowHeight: f64,
+  escaping render: (
+    scope: Scope,
+    item: Accessor<T>,
+    index: Accessor<int>,
+    hovered: Accessor<bool>,
+  ) => View uses (io, alloc),
+  overscanBehind: int = 8,
+  overscanAhead: int = 14,
+  initialViewportHeight: f64 = 340.0,
+  hoverRadius: f64 = 10.0,
+): VirtualList uses io, alloc {
+  const #[offsetY, setOffsetY] = Ui.signal(ui, 0.0)
+  const #[viewportH, setViewportH] = Ui.signal(ui, initialViewportHeight)
+  const emptyCached: Array<T> = []
+  const cachedItems: Cell<Array<T>> = Cells.create(emptyCached)
+  const #[itemCount, setItemCount] = Ui.signal(ui, 0)
+  const #[itemsVersion, setItemsVersion] = Ui.signal(ui, 0)
+
+  Ui.effect(ui, items, (nextItems) => {
+    const nextCount = Arrays.length(nextItems)
+    Cells.set(cachedItems, nextItems)
+    Ui.batch(ui, () => {
+      setItemCount(nextCount)
+      setItemsVersion(Ui.untrack(ui, itemsVersion) + 1)
+    })
+  })
+
+  const range = Ui.memo(ui, (): VirtualRange => {
+    return computeVirtualRange(
+      itemCount(),
+      rowHeight,
+      offsetY(),
+      viewportH(),
+      overscanBehind,
+      overscanAhead,
+    )
+  })
+
+  const emptyPool: Array<VirtualSlot<T, K>> = []
+  const pool: Cell<Array<VirtualSlot<T, K>>> = Cells.create(emptyPool)
+  const hoveredGlobalIdx: Cell<int> = Cells.create(-1)
+  const lastSyncedVer: Cell<int> = Cells.create(-1)
+  const parentScope = copy(ui)
+
+  Ui.onCleanup(ui, () => {
+    for (const slot of Cells.get(pool)) {
+      Ui.dispose(slot.scope)
+    }
+    const empty: Array<VirtualSlot<T, K>> = []
+    Cells.set(pool, empty)
+  })
+
+  const canvas = Layout.virtualCanvas(ui, hoverRadius, (nextHoverIdx) => {
+    const prevHoverIdx = Cells.get(hoveredGlobalIdx)
+    if (prevHoverIdx == nextHoverIdx) {
+      return
+    }
+    Cells.set(hoveredGlobalIdx, nextHoverIdx)
+    for (const slot of Cells.get(pool)) {
+      if (slot.active) {
+        if (slot.itemIndex == prevHoverIdx) {
+          (slot.setHovered)(false)
+        } else if (slot.itemIndex == nextHoverIdx) {
+          (slot.setHovered)(true)
+        }
+      }
+    }
+  })
+
+  Ui.effect(
+    ui,
+    () => #[range(), itemsVersion()],
+    (pair) => {
+      const #[r, ver] = pair
+      const dataChanged = ver != Cells.get(lastSyncedVer)
+      const list = Cells.get(cachedItems)
+      const total = Arrays.length(list)
+      const winStart = r.start
+      const winCount = r.end > r.start ? r.end - r.start : 0
+
+      let newKeys: Array<K> = []
+      if (dataChanged) {
+        let idx = winStart
+        while (idx < r.end) {
+          Arrays.push(mutable newKeys, key(list[idx]))
+          idx = idx + 1
+        }
+      }
+
+      let slotActive: Array<bool> = []
+      let slotIndices: Array<int> = []
+      let slotKeys: Array<K> = []
+      for (const s of Cells.get(pool)) {
+        Arrays.push(mutable slotActive, s.active)
+        Arrays.push(mutable slotIndices, s.itemIndex)
+        Arrays.push(mutable slotKeys, copy(s.key))
+      }
+
+      const plan = planVirtualSlots(
+        slotActive,
+        slotIndices,
+        slotKeys,
+        winStart,
+        winCount,
+        newKeys,
+        dataChanged,
+      )
+
+      const curHover = Cells.get(hoveredGlobalIdx)
+      let nextPool = copy(Cells.get(pool))
+      let orderedViews: Array<View> = []
+
+      Ui.batch(ui, () => {
+        for (const deactIdx of plan.deactivatedSlots) {
+          nextPool[deactIdx].active = false
+          nextPool[deactIdx].itemIndex = -1
+          (nextPool[deactIdx].setHovered)(false)
+        }
+
+        for (const #[wPos, action] of Arrays.entries(plan.assignments)) {
+          const itemIdx = winStart + wPos
+          const isHov = itemIdx == curHover
+          match (action) {
+            SlotReuse.KeepSame(slotIdx) => {
+              if (dataChanged) {
+                (nextPool[slotIdx].setItem)(copy(list[itemIdx]))
+                (nextPool[slotIdx].setIndex)(itemIdx)
+                nextPool[slotIdx].itemIndex = itemIdx
+              }
+              (nextPool[slotIdx].setHovered)(isHov)
+              Arrays.push(mutable orderedViews, copy(nextPool[slotIdx].view))
+            }
+            SlotReuse.Reuse(slotIdx) => {
+              // Hide before updating signals so recycled controls suppress swap/fade transitions
+              NativeSurfaces.viewSetHidden(nextPool[slotIdx].view.handle, true)
+              const nextItem = copy(list[itemIdx])
+              const nextKey = dataChanged ? copy(newKeys[wPos]) : key(nextItem)
+              (nextPool[slotIdx].setItem)(nextItem)
+              (nextPool[slotIdx].setIndex)(itemIdx)
+              (nextPool[slotIdx].setHovered)(isHov)
+              nextPool[slotIdx].key = nextKey
+              nextPool[slotIdx].itemIndex = itemIdx
+              nextPool[slotIdx].active = true
+              Arrays.push(mutable orderedViews, copy(nextPool[slotIdx].view))
+            }
+            SlotReuse.CreateNew => {
+              const slotScope = Ui.createChild(parentScope)
+              const nextItem = copy(list[itemIdx])
+              const nextKey = dataChanged ? copy(newKeys[wPos]) : key(nextItem)
+              const #[readItem, setItem] = Ui.signal(slotScope, nextItem)
+              const #[readIndex, setIndex] = Ui.signal(slotScope, itemIdx)
+              const #[readHovered, setHovered] = Ui.signal(slotScope, isHov)
+              const view = render(copy(slotScope), readItem, readIndex, readHovered)
+              NativeSurfaces.viewSetHidden(view.handle, true)
+              Arrays.push(mutable nextPool, VirtualSlot {
+                scope: slotScope,
+                view: copy(view),
+                key: nextKey,
+                itemIndex: itemIdx,
+                active: true,
+                setItem,
+                setIndex,
+                setHovered,
+              })
+              Arrays.push(mutable orderedViews, view)
+            }
+          }
+        }
+      })
+
+      Cells.set(pool, nextPool)
+      Cells.set(lastSyncedVer, ver)
+      Layout.syncVirtualCanvas(
+        canvas,
+        Float.fromInt(total) * rowHeight,
+        rowHeight,
+        winStart,
+        orderedViews,
+      )
+    },
+  )
+
+  const setViewport = (nextY: f64, nextH: f64) => {
+    Ui.batch(ui, () => {
+      setOffsetY(nextY)
+      if (nextH > 0.0) {
+        setViewportH(nextH)
+      }
+    })
+  }
+
+  return VirtualList { view: copy(canvas), sliceStack: canvas, range, setViewport }
+}
+
+export function virtualScrollList<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  rowHeight: f64,
+  escaping render: (
+    scope: Scope,
+    item: Accessor<T>,
+    index: Accessor<int>,
+    hovered: Accessor<bool>,
+  ) => View uses (io, alloc),
+  maxHeight: f64 = 340.0,
+  hoverRadius: f64 = 10.0,
+  overscanBehind: int = 8,
+  overscanAhead: int = 14,
+  onBottom: Option<() => void uses (io, alloc)> = None,
+  onReorder: Option<(fromIndex: int, toIndex: int) => void uses (io, alloc)> = None,
+  scrollResetKey: Option<() => int uses alloc> = None,
+): VirtualScrollList uses io, alloc {
+  const list = virtualEach(
+    ui,
+    items,
+    key,
+    rowHeight,
+    render,
+    overscanBehind: overscanBehind,
+    overscanAhead: overscanAhead,
+    initialViewportHeight: maxHeight,
+    hoverRadius: hoverRadius,
+  )
+  const clampedHeight = Ui.memo(ui, () => clampScrollHeight(
+    Arrays.length(items()),
+    rowHeight,
+    maxHeight,
+  ))
+  const scrollView = Layout.scroll(ui, copy(list.view), maxHeight)
+  Layout.bindScrollHeight(ui, scrollView, clampedHeight)
+  Layout.onScrollViewport(ui, scrollView, (offsetY, viewportHeight) => (list.setViewport)(
+    offsetY,
+    viewportHeight,
+  ))
+
+  if (onBottom is Some(cb)) {
+    Layout.onScrollBottom(ui, scrollView, cb)
+  }
+  if (onReorder is Some(moveCb)) {
+    const rangeReader = list.range
+    Modifiers.onReorder(ui, copy(list.sliceStack), (localFrom, localTo) => {
+      const #[fromIdx, toIdx] = globalReorderIndices(rangeReader().start, localFrom, localTo)
+      moveCb(fromIdx, toIdx)
+    })
+  }
+  if (scrollResetKey is Some(keyAcc)) {
+    const lastKey: Cell<Option<int>> = Cells.create(None)
+    const setViewport = list.setViewport
+    Ui.effect(ui, keyAcc, (nextKey) => {
+      const prev = Cells.get(lastKey)
+      Cells.set(lastKey, Some(nextKey))
+      if (prev is Some(oldKey)) {
+        if (oldKey != nextKey) {
+          Layout.setScrollOffset(scrollView, 0.0)
+          setViewport(0.0, maxHeight)
+        }
+      }
+    })
+  }
+
+  const revealScroll = copy(scrollView)
+  const revealIndex = (index: int) => {
+    if (index >= 0) {
+      Layout.scrollRangeToVisible(revealScroll, Float.fromInt(index) * rowHeight, rowHeight)
+    }
+  }
+
+  return VirtualScrollList { view: copy(scrollView), scroll: scrollView, list, revealIndex }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "plugin-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+description = "Extism WebAssembly plugin host runtime for UniMusic"
+publish = false
+
+[dependencies]
+extism.workspace = true
+plugin-http.workspace = true
+plugin-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tiny_http.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,62 @@
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as App from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Cleanup, Scope, ScopeSlot } from "sapling/ui"
+
+export struct HotkeyBinding {
+  slot: ScopeSlot
+  handle: Cell<int>
+  onPress: Cleanup
+}
+
+export function formatHotkey(modifiers: int, label: string): string uses alloc {
+  const sb = Str.builder()
+  if ((modifiers & App.MOD_CTRL) != 0) {
+    Str.append(mutable sb, "⌃")
+  }
+  if ((modifiers & App.MOD_OPT) != 0) {
+    Str.append(mutable sb, "⌥")
+  }
+  if ((modifiers & App.MOD_SHIFT) != 0) {
+    Str.append(mutable sb, "⇧")
+  }
+  if ((modifiers & App.MOD_CMD) != 0) {
+    Str.append(mutable sb, "⌘")
+  }
+  Str.append(mutable sb, label)
+  return Str.build(sb)
+}
+
+export function binding(
+  ui: Scope,
+  escaping onPress: () => void uses (io, alloc),
+): HotkeyBinding uses alloc {
+  return HotkeyBinding { slot: Ui.createSlot(ui), handle: Cells.create(0), onPress }
+}
+
+export function register(target: HotkeyBinding, keyCode: int, modifiers: int): bool uses io, alloc {
+  const cb = target.onPress
+  const registered = Ui.replaceSlot(target.slot, (child) => {
+    const h = App.hotkey(child, keyCode, modifiers, () => cb())
+    if (h == 0) {
+      return 0
+    }
+    return h
+  })
+  if (registered == 0) {
+    Ui.resetSlot(target.slot)
+    Cells.set(target.handle, 0)
+    return false
+  }
+  Cells.set(target.handle, registered)
+  return true
+}
+
+test "formatHotkey orders modifier symbols per macOS convention" {
+  Test.eq(formatHotkey(2, "Space"), "⌥Space")
+  Test.eq(formatHotkey(9, "K"), "⇧⌘K")
+  Test.eq(formatHotkey(15, "F1"), "⌃⌥⇧⌘F1")
+}

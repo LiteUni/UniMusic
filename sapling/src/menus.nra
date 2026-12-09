@@ -1,0 +1,175 @@
+import * as Arrays from "std/array"
+import * as Native from "sapling/native/menus"
+import * as NativeApp from "sapling/native/app"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import { View } from "sapling/views"
+
+export const MOD_CMD = 1
+export const MOD_OPT = 2
+export const MOD_CTRL = 4
+export const MOD_SHIFT = 8
+
+export struct Menu derives Equatable {
+  handle: int
+}
+
+export struct MenuItem derives Equatable {
+  handle: int
+}
+
+export struct StatusItem derives Equatable {
+  handle: int
+}
+
+export function header(ui: Scope, title: string): MenuItem uses alloc {
+  const handle = Native.menuHeaderCreate(title)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return MenuItem { handle }
+}
+
+export function separator(ui: Scope): MenuItem uses alloc {
+  const handle = Native.menuSeparatorCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return MenuItem { handle }
+}
+
+export function item(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+  key: string = "",
+  modifiers: int = 0,
+): MenuItem uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = Native.menuItemCreate("", key, modifiers, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
+  return MenuItem { handle }
+}
+
+export function staticLabel(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+): MenuItem uses io, alloc {
+  const handle = Native.menuItemCreate("", "", 0, 0)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
+  return MenuItem { handle }
+}
+
+export function bindItemEnabled(
+  ui: Scope,
+  menuItem: MenuItem,
+  escaping enabled: () => bool uses alloc,
+) uses io, alloc {
+  const handle = menuItem.handle
+  Ui.effect(ui, enabled, (isEnabled) => Native.menuItemSetEnabled(handle, isEnabled))
+}
+
+export function bindItemState(
+  ui: Scope,
+  menuItem: MenuItem,
+  escaping state: () => int uses alloc,
+) uses io, alloc {
+  const handle = menuItem.handle
+  Ui.effect(ui, state, (nextState) => Native.menuItemSetState(handle, nextState))
+}
+
+export function submenu(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  sub: Menu,
+): MenuItem uses io, alloc {
+  const handle = Native.menuItemCreate("", "", 0, 0)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Native.menuItemSetSubmenu(handle, sub.handle)
+  Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
+  return MenuItem { handle }
+}
+
+export function setItems(target: Menu, items: Array<MenuItem>) uses alloc {
+  let handles: Array<int> = []
+  for (const menuItem of items) {
+    Arrays.push(mutable handles, menuItem.handle)
+  }
+  Native.menuSetItems(target.handle, handles)
+}
+
+export function menu(ui: Scope, items: Array<MenuItem>): Menu uses alloc {
+  const handle = Native.menuCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  const target = Menu { handle }
+  setItems(target, items)
+  return target
+}
+
+export function dynamicMenu<T: Equatable>(
+  ui: Scope,
+  escaping source: () => T uses alloc,
+  escaping build: (scope: Scope, value: T) => Array<MenuItem> uses (io, alloc),
+): Menu uses io, alloc {
+  const handle = Native.menuCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  const target = Menu { handle }
+  const slot = Ui.createSlot(ui)
+
+  Ui.effect(ui, source, (value) => {
+    const items = Ui.replaceSlot(slot, (nextScope) => build(nextScope, copy(value)))
+    setItems(target, items)
+  })
+  return target
+}
+
+export function setStatusCustomView(item: StatusItem, view: Option<View>, fixedWidth: f64) {
+  const viewHandle = match (view) { Some(v) => v.handle, None => 0 }
+  Native.statusItemSetCustomView(item.handle, viewHandle, fixedWidth)
+}
+
+export function bindStatusCustomView(
+  ui: Scope,
+  item: StatusItem,
+  view: Option<View>,
+  escaping width: () => f64 uses alloc,
+) uses io, alloc {
+  Ui.effect(ui, width, (nextWidth) => setStatusCustomView(item, view, nextWidth))
+}
+
+export function statusItem(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  escaping symbol: () => string uses alloc,
+  attachedMenu: Menu,
+  tooltip: Option<() => string uses alloc> = None,
+  customView: Option<View> = None,
+  customWidth: Option<() => f64 uses alloc> = None,
+): StatusItem uses io, alloc {
+  const handle = Native.statusItemCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Native.statusItemSetMenu(handle, attachedMenu.handle)
+  Ui.effect(
+    ui,
+    () => {
+      const nextTitle = title()
+      const nextSym = symbol()
+      const nextTip = match (tooltip) { Some(tipAcc) => tipAcc(), None => "" }
+      const nextWidth = match (customWidth) { Some(widthAcc) => widthAcc(), None => 0.0 }
+      return #[nextTitle, nextSym, nextTip, nextWidth]
+    },
+    (state) => {
+      const #[text, sym, tip, width] = state
+      if (customView is Some(view)) {
+        if (width > 0.0) {
+          Native.statusItemSetCustomView(handle, view.handle, width)
+          return
+        }
+      }
+      if (text != "") {
+        Native.statusItemSetTitle(handle, text)
+      } else {
+        Native.statusItemSetSymbol(handle, sym, tip)
+      }
+    },
+  )
+  return StatusItem { handle }
+}

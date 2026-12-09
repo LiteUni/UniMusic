@@ -1,0 +1,378 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import * as Float from "std/float"
+import * as Fs from "std/fs"
+import * as Random from "std/random"
+import * as Catalog from "app/core/catalog"
+import * as Errors from "app/errors"
+import * as Library from "app/library/tracks"
+import * as Parser from "app/lyrics/parser"
+import * as Native from "app/native"
+import * as Fallback from "app/player/fallback"
+import * as LibraryActions from "app/player/library_actions"
+import * as Queue from "app/player/queue"
+import { QueueState } from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
+import * as Ui from "sapling/ui"
+
+function nextRandomSeed(): int uses io {
+  let rng = Random.fromSystem()
+  return match (Random.nextInt(mutable rng, 0, 1000000)) { Some(n) => n, None => 1 }
+}
+
+function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, alloc {
+  const q = state.playback.queue()
+  if (index < 0 || index >= Arrays.length(q.tracks)) {
+    return
+  }
+  const track = copy(q.tracks[index])
+  const failedCount = resetFailed ? 0 : q.failedCount
+  Cells.set(state.playback.pendingSeekSec, None)
+  Cells.set(state.playback.pendingStartPaused, false)
+  Cells.set(state.playback.fallbackAttempted, false)
+  Ui.resetSlot(state.playback.fallbackSearchSlot)
+  state.playback.setTempQualityOverride(None)
+  state.playback.setFallbackPlatform("")
+  state.playback.setQueue(QueueState {
+    tracks: copy(q.tracks),
+    currentIndex: index,
+    mode: q.mode,
+    failedCount,
+  })
+  state.playback.setPositionSec(0.0)
+  state.playback.setDurationSec(Float.fromInt(track.duration))
+  state.playback.setLyricLines([])
+  state.playback.setPlaying(true)
+  State.syncNowPlaying(state)
+  LibraryActions.recordTrackRecent(state, copy(track))
+
+  const mySeq = State.bumpRequestSeq(state.playback.requestSeq)
+
+  if (track.platform == LOCAL_PLATFORM) {
+    if (!Fs.exists(track.id)) {
+      handleTrackFailure(state, false, "本地文件不存在或已被移动")
+      return
+    }
+    state.playback.setActiveQuality("本地")
+    Native.playerPlayUrl(track.id, "", "")
+    if (track.raw == "unhydrated") {
+      LibraryActions.preloadLocalRange(state, [copy(track)], 0, 1)
+    }
+    const stLocal = copy(state)
+    Native.readLocalLyricAsync(state.scope, track.id, (localLrc) => {
+      if (Cells.get(stLocal.playback.requestSeq) == mySeq && localLrc != "") {
+        stLocal.playback.setLyricLines(Parser.parseLrc(localLrc, ""))
+      }
+    })
+    return
+  }
+
+  Fallback.loadOnlineLyricsForTrack(state, copy(track), mySeq)
+
+  const stMedia = copy(state)
+  const quality = Quality.resolveTrackQuality(
+    state.library.settings(),
+    state.plugins.list(),
+    track.platform,
+  )
+  state.playback.setActiveQuality(quality)
+  Catalog.getMediaSource(
+    state.scope,
+    copy(track),
+    quality,
+    (res) => {
+      if (Cells.get(stMedia.playback.requestSeq) != mySeq) {
+        return
+      }
+      if (res is Ok(Some(source))) {
+        const ua = match (source.userAgent) { Some(text) => text, None => "" }
+        if (source.quality is Some(actualQ)) {
+          stMedia.playback.setActiveQuality(actualQ)
+        }
+        Native.playerPlayUrl(source.url, source.headersJson, ua)
+      } else {
+        const reason = match (res) { Err(msg) => Errors.formatUserError(msg), _ => "" }
+        if (!Cells.get(stMedia.playback.fallbackAttempted)) {
+          const stExhaust = copy(stMedia)
+          Fallback.tryCrossSourceFallback(stMedia, track, mySeq, reason, (
+            exhaustReason,
+          ) => handleTrackFailure(stExhaust, false, exhaustReason))
+        } else {
+          handleTrackFailure(stMedia, false, reason)
+        }
+      }
+    },
+  )
+}
+
+export function handleTrackFailure(
+  state: AppState,
+  allowFallback: bool,
+  reason: string = "",
+) uses io, alloc {
+  if (allowFallback && !Cells.get(state.playback.fallbackAttempted)) {
+    if (state.playback.currentTrack() is Some(cur)) {
+      if (cur.platform != LOCAL_PLATFORM && state.playback.positionSec() < 2.0) {
+        const stExhaust = copy(state)
+        Fallback.tryCrossSourceFallback(
+          state,
+          cur,
+          Cells.get(state.playback.requestSeq),
+          reason,
+          (exhaustReason) => handleTrackFailure(stExhaust, false, exhaustReason),
+        )
+        return
+      }
+    }
+  }
+  const failedTitle = match (state.playback.currentTrack()) { Some(cur) => cur.title, None => "" }
+  const q = state.playback.queue()
+  const total = Arrays.length(q.tracks)
+  const nextFailed = q.failedCount + 1
+  state.playback.setQueue(QueueState {
+    tracks: copy(q.tracks),
+    currentIndex: q.currentIndex,
+    mode: q.mode,
+    failedCount: nextFailed,
+  })
+  const stopNotice = reason != "" ? `「${failedTitle}」无法播放：${reason}` : `「${failedTitle}」音源暂不可用`
+  if (nextFailed >= total) {
+    Native.playerStop()
+    state.playback.setPlaying(false)
+    State.syncNowPlaying(state)
+    State.showNotice(state, (total == 1 && failedTitle != "") ? stopNotice : "当前列表中的歌曲均暂时无法播放")
+    return
+  }
+  if (nextFailed == 1 && failedTitle != "") {
+    const advancesNext =
+      !(q.mode is PlayMode.Sequential && q.currentIndex + 1 >= total) &&
+        !(q.mode is PlayMode.RepeatOne)
+    if (advancesNext) {
+      State.showNotice(
+        state,
+        reason != "" ? `「${failedTitle}」${reason}，已跳至下一首` : `「${failedTitle}」音源不可用，已跳至下一首`,
+      )
+    } else {
+      State.showNotice(state, stopNotice)
+    }
+  }
+  next(state, false)
+}
+
+export function playTrack(state: AppState, track: Track, list: Array<Track>) uses io, alloc {
+  let tracks = copy(list)
+  let startIndex = 0
+  let found = false
+  const targetKey = Library.trackKey(track)
+  for (const #[idx, item] of Arrays.entries(tracks)) {
+    if (Library.trackKey(item) == targetKey) {
+      startIndex = idx
+      found = true
+      break
+    }
+  }
+  if (!found) {
+    tracks = [track]
+    startIndex = 0
+  }
+  const currentMode = state.playback.queue().mode
+  state.playback.setQueue(QueueState {
+    tracks,
+    currentIndex: startIndex,
+    mode: currentMode,
+    failedCount: 0,
+  })
+  playAtIndex(state, startIndex, true)
+}
+
+export function playTrackAtQueueIndex(state: AppState, index: int) uses io, alloc {
+  playAtIndex(state, index, true)
+}
+
+export function playNext(state: AppState, track: Track) uses io, alloc {
+  const q = state.playback.queue()
+  if (Arrays.length(q.tracks) == 0 || q.currentIndex < 0) {
+    playTrack(state, track, [track])
+    return
+  }
+  let nextTracks = copy(q.tracks)
+  const nextCur = Queue.insertNext(mutable nextTracks, q.currentIndex, track)
+  state.playback.setQueue(QueueState {
+    tracks: nextTracks,
+    currentIndex: nextCur,
+    mode: q.mode,
+    failedCount: q.failedCount,
+  })
+  State.showNotice(state, `下一首播放：${track.title}`)
+}
+
+export function appendToQueue(state: AppState, track: Track) uses io, alloc {
+  const q = state.playback.queue()
+  if (Arrays.length(q.tracks) == 0 || q.currentIndex < 0) {
+    playTrack(state, track, [track])
+    return
+  }
+  state.playback.setQueue(Queue.appendTrack(q, track))
+  State.showNotice(state, `已加入播放列表：${track.title}`)
+}
+
+export function removeFromQueue(state: AppState, index: int) uses io, alloc {
+  const q = state.playback.queue()
+  const wasCurrent = index == q.currentIndex
+  const nextQ = Queue.removeAt(q, index)
+  state.playback.setQueue(copy(nextQ))
+  if (Arrays.length(nextQ.tracks) == 0) {
+    clearQueue(state)
+    return
+  }
+  if (wasCurrent && nextQ.currentIndex >= 0) {
+    playAtIndex(state, nextQ.currentIndex, true)
+  }
+}
+
+export function moveInQueue(state: AppState, fromIndex: int, toIndex: int) uses io, alloc {
+  state.playback.setQueue(Queue.moveTrack(state.playback.queue(), fromIndex, toIndex))
+}
+
+export function clearQueue(state: AppState) uses io, alloc {
+  const _seq = State.bumpRequestSeq(state.playback.requestSeq)
+  Ui.resetSlot(state.playback.fallbackSearchSlot)
+  Native.playerStop()
+  state.playback.setPlaying(false)
+  state.playback.setPositionSec(0.0)
+  state.playback.setDurationSec(0.0)
+  state.playback.setLyricLines([])
+  state.playback.setFallbackPlatform("")
+  state.playback.setActiveQuality("")
+  state.playback.setTempQualityOverride(None)
+  const curMode = state.playback.queue().mode
+  state.playback.setQueue(QueueState {
+    tracks: [],
+    currentIndex: -1,
+    mode: curMode,
+    failedCount: 0,
+  })
+  State.syncNowPlaying(state)
+}
+
+export function togglePause(state: AppState) uses io, alloc {
+  if (state.playback.currentTrack() is None) {
+    const q = state.playback.queue()
+    if (Arrays.length(q.tracks) > 0) {
+      playAtIndex(state, 0, true)
+    }
+    return
+  }
+  const nextPlaying = !state.playback.isPlaying()
+  state.playback.setPlaying(nextPlaying)
+  Native.playerSetPaused(!nextPlaying)
+  State.syncNowPlaying(state)
+}
+
+export function next(state: AppState, userInitiated: bool) uses io, alloc {
+  const seed = nextRandomSeed()
+  if (Queue.nextIndex(state.playback.queue(), seed, userInitiated) is Some(idx)) {
+    playAtIndex(state, idx, userInitiated)
+  } else {
+    Native.playerStop()
+    state.playback.setPlaying(false)
+    state.playback.setPositionSec(0.0)
+    State.syncNowPlaying(state)
+  }
+}
+
+export function prev(state: AppState) uses io, alloc {
+  const seed = nextRandomSeed()
+  if (Queue.prevIndex(state.playback.queue(), seed) is Some(idx)) {
+    playAtIndex(state, idx, true)
+  }
+}
+
+export function seek(state: AppState, seconds: f64) uses io, alloc {
+  const clamped = seconds < 0.0 ? 0.0 : seconds
+  state.playback.setPositionSec(clamped)
+  Native.playerSeek(clamped)
+  State.syncNowPlaying(state)
+}
+
+export function setVolume(state: AppState, volume: f64) uses io, alloc {
+  const clamped = volume < 0.0 ? 0.0 : (volume > 1.0 ? 1.0 : volume)
+  let nextSettings = copy(state.library.settings())
+  nextSettings.volume = clamped
+  if (clamped > 0.0) {
+    nextSettings.muted = false
+  }
+  State.updateSettings(state, nextSettings)
+  Native.playerSetVolume(nextSettings.muted ? 0.0 : clamped)
+}
+
+export function toggleMute(state: AppState) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.muted = !nextSettings.muted
+  State.updateSettings(state, nextSettings)
+  Native.playerSetVolume(nextSettings.muted ? 0.0 : nextSettings.volume)
+}
+
+export function setMode(state: AppState, mode: PlayMode) uses io, alloc {
+  const q = state.playback.queue()
+  state.playback.setQueue(QueueState {
+    tracks: copy(q.tracks),
+    currentIndex: q.currentIndex,
+    mode,
+    failedCount: q.failedCount,
+  })
+  let nextSettings = copy(state.library.settings())
+  nextSettings.playMode = mode
+  State.updateSettings(state, nextSettings)
+}
+
+export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses io, alloc {
+  const curOpt = state.playback.currentTrack()
+  if (curOpt is None) {
+    return
+  }
+  const track = curOpt.value
+  if (track.platform == LOCAL_PLATFORM) {
+    return
+  }
+  const targetQuality = match (qualityOpt) {
+    Some(q) => q
+    None => Quality.resolveTrackQuality(
+      state.library.settings(),
+      state.plugins.list(),
+      track.platform,
+    )
+  }
+  const resumeSec = state.playback.positionSec()
+  const wasPaused = !state.playback.isPlaying()
+  const mySeq = State.bumpRequestSeq(state.playback.requestSeq)
+  const st = copy(state)
+  Catalog.getMediaSource(
+    state.scope,
+    copy(track),
+    targetQuality,
+    (res) => {
+      if (Cells.get(st.playback.requestSeq) != mySeq) {
+        return
+      }
+      match (res) {
+        Ok(Some(source)) => {
+          st.playback.setTempQualityOverride(qualityOpt)
+          st.playback.setFallbackPlatform("")
+          const actualQ = match (source.quality) { Some(q) => q, None => targetQuality }
+          st.playback.setActiveQuality(actualQ)
+          Cells.set(st.playback.pendingSeekSec, resumeSec > 0.5 ? Some(resumeSec) : None)
+          Cells.set(st.playback.pendingStartPaused, wasPaused)
+          const ua = match (source.userAgent) { Some(text) => text, None => "" }
+          Native.playerPlayUrl(source.url, source.headersJson, ua)
+          State.showNotice(st, `当前音质：${Quality.qualityLabel(actualQ)}`)
+        }
+        Ok(None) => State.showNotice(st, "该歌曲暂不支持所选音质")
+        Err(msg) => State.showNotice(st, `音质切换失败：${Errors.formatUserError(msg)}`)
+      }
+    },
+  )
+}

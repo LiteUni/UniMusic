@@ -1,0 +1,33 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+.mcp.json
+.agents/plugins/devenv
+
+# Nix
+/result
+/result-*
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Rust
+/target
+
+# Node
+node_modules/
+
+# Build & Narra cache
+/build
+/.narra
+*.app
+*.dmg
+
+# Agents
+.agents/plugins/
+.agents/skills/*
+!.agents/skills/unimusic-wasm-plugin/
+.claude/
+
+.DS_Store

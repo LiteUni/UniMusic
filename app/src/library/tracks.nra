@@ -1,0 +1,244 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+import { LibraryData, Track } from "app/types"
+
+const MAX_RECENT = 100
+
+export function trackKey(track: Track): string uses alloc {
+  return `${track.platform}:${track.id}`
+}
+
+export function matchesTextFilter(haystack: string, rawQuery: string): bool uses alloc {
+  const needle = Unicode.toLowerCase(Str.trim(rawQuery))
+  if (needle == "") {
+    return true
+  }
+  return Str.contains(Unicode.toLowerCase(haystack), needle)
+}
+
+function trackMatchesNeedle(track: Track, needle: string): bool uses alloc {
+  return Str.contains(Unicode.toLowerCase(track.title), needle) ||
+    Str.contains(Unicode.toLowerCase(track.artist), needle) ||
+    Str.contains(Unicode.toLowerCase(track.album), needle)
+}
+
+export function filterTracks(tracks: Array<Track>, rawQuery: string): Array<Track> uses alloc {
+  const needle = Unicode.toLowerCase(Str.trim(rawQuery))
+  if (needle == "") {
+    return copy(tracks)
+  }
+  let out: Array<Track> = []
+  for (const track of tracks) {
+    if (trackMatchesNeedle(track, needle)) {
+      Arrays.push(mutable out, copy(track))
+    }
+  }
+  return out
+}
+
+export function removeTrackAt(mutable tracks: Array<Track>, index: int): bool uses alloc {
+  const len = Arrays.length(tracks)
+  if (index < 0 || index >= len) {
+    return false
+  }
+  let i = index
+  while (i + 1 < len) {
+    tracks[i] = copy(tracks[i + 1])
+    i = i + 1
+  }
+  const _dropped = Arrays.pop(mutable tracks)
+  return true
+}
+
+export function reorderTracks(mutable tracks: Array<Track>, fromIndex: int, toIndex: int): bool {
+  const len = Arrays.length(tracks)
+  if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex == toIndex) {
+    return false
+  }
+  const moving = copy(tracks[fromIndex])
+  if (fromIndex < toIndex) {
+    let i = fromIndex
+    while (i < toIndex) {
+      tracks[i] = copy(tracks[i + 1])
+      i = i + 1
+    }
+  } else {
+    let i = fromIndex
+    while (i > toIndex) {
+      tracks[i] = copy(tracks[i - 1])
+      i = i - 1
+    }
+  }
+  tracks[toIndex] = moving
+  return true
+}
+
+export function appendUniqueTracks(
+  mutable existing: Array<Track>,
+  incoming: Array<Track>,
+): int uses alloc {
+  let seen: Map<string, bool> = Map {}
+  for (const item of existing) {
+    seen[trackKey(item)] = true
+  }
+  let added = 0
+  for (const track of incoming) {
+    const key = trackKey(track)
+    if (seen[key] is None) {
+      seen[key] = true
+      Arrays.push(mutable existing, copy(track))
+      added = added + 1
+    }
+  }
+  return added
+}
+
+export function withoutString(items: Array<string>, target: string): #[
+  Array<string>,
+  bool,
+] uses alloc {
+  let kept: Array<string> = []
+  let removed = false
+  for (const item of items) {
+    if (item == target) {
+      removed = true
+    } else {
+      Arrays.push(mutable kept, item)
+    }
+  }
+  return #[kept, removed]
+}
+
+export function isFavorite(lib: LibraryData, track: Track): bool uses alloc {
+  const target = trackKey(track)
+  for (const fav of lib.favorites) {
+    if (trackKey(fav) == target) {
+      return true
+    }
+  }
+  return false
+}
+
+export function toggleFavorite(mutable lib: LibraryData, track: Track): bool uses alloc {
+  const target = trackKey(track)
+  let next: Array<Track> = []
+  let removed = false
+  for (const fav of lib.favorites) {
+    if (trackKey(fav) == target) {
+      removed = true
+    } else {
+      Arrays.push(mutable next, fav)
+    }
+  }
+  if (!removed) {
+    let prepended: Array<Track> = [track]
+    for (const item of next) {
+      Arrays.push(mutable prepended, item)
+    }
+    lib.favorites = prepended
+    return true
+  }
+  lib.favorites = next
+  return false
+}
+
+export function recordRecent(mutable lib: LibraryData, track: Track) uses alloc {
+  const target = trackKey(track)
+  let next: Array<Track> = [track]
+  for (const existing of lib.recent) {
+    if (trackKey(existing) != target && Arrays.length(next) < MAX_RECENT) {
+      Arrays.push(mutable next, existing)
+    }
+  }
+  lib.recent = next
+}
+
+test "toggleFavorite adds and removes without duplicates" {
+  const t1 = Track { platform: "A", id: "1", title: "One", artist: "X" }
+  const t2 = Track { platform: "A", id: "2", title: "Two", artist: "Y" }
+  let lib = LibraryData { favorites: [], recent: [] }
+  assert(toggleFavorite(mutable lib, t1))
+  assert(isFavorite(lib, t1))
+  assert(toggleFavorite(mutable lib, t2))
+  Test.eq(Arrays.length(lib.favorites), 2)
+  Test.eq(lib.favorites[0].id, "2")
+  assert(!toggleFavorite(mutable lib, t1))
+  assert(!isFavorite(lib, t1))
+  Test.eq(Arrays.length(lib.favorites), 1)
+}
+
+test "recordRecent deduplicates and caps at 100" {
+  let lib = LibraryData { favorites: [], recent: [] }
+  let i = 0
+  while (i < 110) {
+    const idText = Int.toString(i)
+    recordRecent(mutable lib, Track {
+      platform: "A",
+      id: idText,
+      title: `Track ${idText}`,
+      artist: "X",
+    })
+    i = i + 1
+  }
+  Test.eq(Arrays.length(lib.recent), 100)
+  Test.eq(lib.recent[0].id, "109")
+  recordRecent(mutable lib, Track { platform: "A", id: "50", title: "Track 50", artist: "X" })
+  Test.eq(Arrays.length(lib.recent), 100)
+  Test.eq(lib.recent[0].id, "50")
+}
+
+test "reorderTracks and removeTrackAt preserve list order cleanly" {
+  let list = [
+    Track { platform: "A", id: "0", title: "Zero", artist: "X" },
+    Track { platform: "A", id: "1", title: "One", artist: "X" },
+    Track { platform: "A", id: "2", title: "Two", artist: "X" },
+  ]
+  assert(reorderTracks(mutable list, 2, 0))
+  Test.eq(list[0].id, "2")
+  Test.eq(list[1].id, "0")
+  Test.eq(list[2].id, "1")
+  assert(removeTrackAt(mutable list, 1))
+  Test.eq(Arrays.length(list), 2)
+  Test.eq(list[0].id, "2")
+  Test.eq(list[1].id, "1")
+}
+
+test "matchesTextFilter and filterTracks perform case-insensitive trimmed matching" {
+  assert(matchesTextFilter("周杰伦 精选集", ""))
+  assert(matchesTextFilter("Weekly Top 50", "  top "))
+  assert(!matchesTextFilter("Weekly Top 50", "jazz"))
+  const t1 = Track {
+    platform: "wy",
+    id: "1",
+    title: "晴天",
+    artist: "Jay Chou",
+    album: "叶惠美",
+  }
+  const t2 = Track {
+    platform: "wy",
+    id: "2",
+    title: "七里香",
+    artist: "周杰伦",
+    album: "七里香",
+  }
+  Test.eq(Arrays.length(filterTracks([t1, t2], "")), 2)
+  const byArtist = filterTracks([t1, t2], "  JAY ")
+  Test.eq(Arrays.length(byArtist), 1)
+  Test.eq(byArtist[0].id, "1")
+  const byAlbum = filterTracks([t1, t2], "叶惠美")
+  Test.eq(Arrays.length(byAlbum), 1)
+  Test.eq(byAlbum[0].id, "1")
+  Test.eq(Arrays.length(filterTracks([t1, t2], "不存在")), 0)
+}
+
+test "withoutString removes matching entries and preserves order" {
+  const #[kept, removed] = withoutString(["/a", "/b", "/a", "/c"], "/a")
+  assert(removed)
+  Test.eq(kept, ["/b", "/c"])
+  const #[untouched, notRemoved] = withoutString(["/b", "/c"], "/z")
+  assert(!notRemoved)
+  Test.eq(untouched, ["/b", "/c"])
+}

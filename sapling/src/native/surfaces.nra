@@ -1,0 +1,373 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLGlassCreate")
+  function spl_glass_create(corner_radius: f64, content_handle: int): int
+  @extern("SPLSurfaceCreate")
+  function spl_surface_create(content_handle: int, corner_radius: f64): int
+  @extern("SPLCollapseCreate")
+  function spl_collapse_create(content_handle: int): int
+  @extern("SPLCollapseSetState")
+  function spl_collapse_set_state(handle: int, expanded: bool, target_height: f64)
+  @extern("SPLFadeCreate")
+  function spl_fade_create(content_handle: int): int
+  @extern("SPLFadeSetVisible")
+  function spl_fade_set_visible(handle: int, visible: bool)
+  @extern("SPLTransitionBoxCreate")
+  function spl_transition_box_create(content_handle: int): int
+  @extern("SPLTransitionBoxPrepare")
+  function spl_transition_box_prepare(handle: int, direction: i32)
+  @extern("SPLTransitionBoxCommit")
+  function spl_transition_box_commit(handle: int)
+  @extern("SPLGlassOrbCreate")
+  function spl_glass_orb_create(symbol: Ptr<u8>, size_pt: f64, handler: u64): int
+  @extern("SPLGlassOrbSetSymbol")
+  function spl_glass_orb_set_symbol(handle: int, symbol: Ptr<u8>)
+  @extern("SPLGlassOrbSetActive")
+  function spl_glass_orb_set_active(handle: int, active: bool)
+  @extern("SPLGlassButtonCreate")
+  function spl_glass_button_create(
+    symbol: Ptr<u8>,
+    size_pt: f64,
+    prominent: bool,
+    glyph_offset_x: f64,
+    handler: u64,
+  ): int
+  @extern("SPLGlassButtonSetSymbol")
+  function spl_glass_button_set_symbol(handle: int, symbol: Ptr<u8>)
+  @extern("SPLGlassButtonSetTint")
+  function spl_glass_button_set_tint(handle: int, color_role: i32)
+  @extern("SPLGlassButtonSetGlyphOffset")
+  function spl_glass_button_set_glyph_offset(handle: int, offset_x: f64)
+  @extern("SPLGlassPillCreate")
+  function spl_glass_pill_create(title: Ptr<u8>, handler: u64): int
+  @extern("SPLGlassPillSetTitle")
+  function spl_glass_pill_set_title(handle: int, title: Ptr<u8>)
+  @extern("SPLGlassPillSetActive")
+  function spl_glass_pill_set_active(handle: int, active: bool)
+  @extern("SPLScrubberCreate")
+  function spl_scrubber_create(change_handler: u64): int
+  @extern("SPLScrubberSetProgress")
+  function spl_scrubber_set_progress(handle: int, fraction: f64)
+  @extern("SPLViewSetHidden")
+  function spl_view_set_hidden(handle: int, hidden: bool)
+  @extern("SPLViewSetRevealed")
+  function spl_view_set_revealed(handle: int, visible: bool, style: i32)
+  @extern("SPLViewSetSize")
+  function spl_view_set_size(handle: int, width: f64, height: f64)
+  @extern("SPLViewSetTooltip")
+  function spl_view_set_tooltip(handle: int, tooltip: Ptr<u8>)
+  @extern("SPLViewSetHighlight")
+  function spl_view_set_highlight(handle: int, highlighted: bool, corner_radius: f64)
+  @extern("SPLViewSetRowState")
+  function spl_view_set_row_state(handle: int, state: i32, corner_radius: f64)
+  @extern("SPLViewPopMenu")
+  function spl_view_pop_menu(view_handle: int, items_nl: Ptr<u8>, checked_index: i32, handler: u64)
+  @extern("SPLViewOnPress")
+  function spl_view_on_press(handle: int, handler: u64)
+  @extern("SPLViewOnDoubleClick")
+  function spl_view_on_double_click(handle: int, handler: u64)
+  @extern("SPLViewOnHover")
+  function spl_view_on_hover(handle: int, handler: u64)
+  @extern("SPLViewFocus")
+  function spl_view_focus(handle: int)
+  @extern("SPLViewSetKeyEquivalentHandler")
+  function spl_view_set_key_equivalent_handler(handle: int, handler: u64, keys_nl: Ptr<u8>)
+  @extern("SPLViewSetInteractiveSurface")
+  function spl_view_set_interactive_surface(handle: int, interactive: bool)
+  @extern("SPLViewSetPanelEntranceOrder")
+  function spl_view_set_panel_entrance_order(handle: int, order: i32)
+} from "c"
+
+@trusted
+export function glassCreate(cornerRadius: f64, contentHandle: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_glass_create(cornerRadius, contentHandle)
+  }
+  return handle
+}
+
+@trusted
+export function surfaceCreate(contentHandle: int, cornerRadius: f64): int {
+  let handle = 0
+  unsafe {
+    handle = spl_surface_create(contentHandle, cornerRadius)
+  }
+  return handle
+}
+
+@trusted
+export function collapseCreate(contentHandle: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_collapse_create(contentHandle)
+  }
+  return handle
+}
+
+@trusted
+export function collapseSetState(handle: int, expanded: bool, targetHeight: f64) {
+  unsafe {
+    spl_collapse_set_state(handle, expanded, targetHeight)
+  }
+}
+
+@trusted
+export function fadeCreate(contentHandle: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_fade_create(contentHandle)
+  }
+  return handle
+}
+
+@trusted
+export function fadeSetVisible(handle: int, visible: bool) {
+  unsafe {
+    spl_fade_set_visible(handle, visible)
+  }
+}
+
+@trusted
+export function transitionBoxCreate(contentHandle: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_transition_box_create(contentHandle)
+  }
+  return handle
+}
+
+@trusted
+export function transitionBoxPrepare(handle: int, direction: int) {
+  unsafe {
+    spl_transition_box_prepare(handle, I32.wrap(direction))
+  }
+}
+
+@trusted
+export function transitionBoxCommit(handle: int) {
+  unsafe {
+    spl_transition_box_commit(handle)
+  }
+}
+
+@trusted
+export function glassOrbCreate(symbol: string, sizePt: f64, handler: int): int {
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  let handle = 0
+  unsafe {
+    handle = spl_glass_orb_create(CStrings.pointer(cSymbol), sizePt, U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function glassOrbSetSymbol(handle: int, symbol: string) {
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  unsafe {
+    spl_glass_orb_set_symbol(handle, CStrings.pointer(cSymbol))
+  }
+}
+
+@trusted
+export function glassOrbSetActive(handle: int, active: bool) {
+  unsafe {
+    spl_glass_orb_set_active(handle, active)
+  }
+}
+
+@trusted
+export function glassButtonCreate(
+  symbol: string,
+  sizePt: f64,
+  prominent: bool,
+  glyphOffsetX: f64,
+  handler: int,
+): int {
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  let handle = 0
+  unsafe {
+    handle = spl_glass_button_create(
+      CStrings.pointer(cSymbol),
+      sizePt,
+      prominent,
+      glyphOffsetX,
+      U64.wrap(handler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function glassButtonSetSymbol(handle: int, symbol: string) {
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  unsafe {
+    spl_glass_button_set_symbol(handle, CStrings.pointer(cSymbol))
+  }
+}
+
+@trusted
+export function glassButtonSetTint(handle: int, colorRole: int) {
+  unsafe {
+    spl_glass_button_set_tint(handle, I32.wrap(colorRole))
+  }
+}
+
+@trusted
+export function glassButtonSetGlyphOffset(handle: int, offsetX: f64) {
+  unsafe {
+    spl_glass_button_set_glyph_offset(handle, offsetX)
+  }
+}
+
+@trusted
+export function glassPillCreate(title: string, handler: int): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  let handle = 0
+  unsafe {
+    handle = spl_glass_pill_create(CStrings.pointer(cTitle), U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function glassPillSetTitle(handle: int, title: string) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  unsafe {
+    spl_glass_pill_set_title(handle, CStrings.pointer(cTitle))
+  }
+}
+
+@trusted
+export function glassPillSetActive(handle: int, active: bool) {
+  unsafe {
+    spl_glass_pill_set_active(handle, active)
+  }
+}
+
+@trusted
+export function scrubberCreate(changeHandler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_scrubber_create(U64.wrap(changeHandler))
+  }
+  return handle
+}
+
+@trusted
+export function scrubberSetProgress(handle: int, fraction: f64) {
+  unsafe {
+    spl_scrubber_set_progress(handle, fraction)
+  }
+}
+
+@trusted
+export function viewSetHidden(handle: int, hidden: bool) {
+  unsafe {
+    spl_view_set_hidden(handle, hidden)
+  }
+}
+
+@trusted
+export function viewSetRevealed(handle: int, visible: bool, style: int) {
+  unsafe {
+    spl_view_set_revealed(handle, visible, I32.wrap(style))
+  }
+}
+
+@trusted
+export function viewSetSize(handle: int, width: f64, height: f64) {
+  unsafe {
+    spl_view_set_size(handle, width, height)
+  }
+}
+
+@trusted
+export function viewSetTooltip(handle: int, tooltip: string) {
+  const cTooltip = Ffi.cstrOrEmpty(tooltip)
+  unsafe {
+    spl_view_set_tooltip(handle, CStrings.pointer(cTooltip))
+  }
+}
+
+@trusted
+export function viewSetHighlight(handle: int, highlighted: bool, cornerRadius: f64) {
+  unsafe {
+    spl_view_set_highlight(handle, highlighted, cornerRadius)
+  }
+}
+
+@trusted
+export function viewSetRowState(handle: int, state: int, cornerRadius: f64) {
+  unsafe {
+    spl_view_set_row_state(handle, I32.wrap(state), cornerRadius)
+  }
+}
+
+@trusted
+export function viewPopMenu(viewHandle: int, itemsNl: string, checkedIndex: int, handler: int) {
+  const cItems = Ffi.cstrOrEmpty(itemsNl)
+  unsafe {
+    spl_view_pop_menu(
+      viewHandle,
+      CStrings.pointer(cItems),
+      I32.wrap(checkedIndex),
+      U64.wrap(handler),
+    )
+  }
+}
+
+@trusted
+export function viewOnPress(handle: int, handler: int) {
+  unsafe {
+    spl_view_on_press(handle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function viewOnDoubleClick(handle: int, handler: int) {
+  unsafe {
+    spl_view_on_double_click(handle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function viewOnHover(handle: int, handler: int) {
+  unsafe {
+    spl_view_on_hover(handle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function viewFocus(handle: int) {
+  unsafe {
+    spl_view_focus(handle)
+  }
+}
+
+@trusted
+export function viewSetKeyEquivalentHandler(handle: int, handler: int, keysNl: string) {
+  const cKeys = Ffi.cstrOrEmpty(keysNl)
+  unsafe {
+    spl_view_set_key_equivalent_handler(handle, U64.wrap(handler), CStrings.pointer(cKeys))
+  }
+}
+
+@trusted
+export function viewSetInteractiveSurface(handle: int, interactive: bool) {
+  unsafe {
+    spl_view_set_interactive_surface(handle, interactive)
+  }
+}
+
+@trusted
+export function viewSetPanelEntranceOrder(handle: int, order: int) {
+  unsafe {
+    spl_view_set_panel_entrance_order(handle, I32.wrap(order))
+  }
+}

@@ -1,0 +1,7 @@
+[package]
+name = "sapling"
+version = "0.1.0"
+
+[c]
+sources = ["native/*.m"]
+include = ["include", "native"]

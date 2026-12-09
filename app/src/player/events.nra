@@ -1,0 +1,143 @@
+import * as Cells from "std/cell"
+import * as Float from "std/float"
+import * as Json from "std/json"
+import { Value } from "std/shape"
+import * as Test from "std/test"
+import * as Errors from "app/errors"
+import * as Native from "app/native"
+import * as LibraryActions from "app/player/library_actions"
+import { QueueState } from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Scope } from "sapling/ui"
+
+export struct PlayerEvent derives Equatable, Show {
+  kind: string
+  position: f64 = 0.0
+  duration: f64 = 0.0
+  message: Option<string> = None
+  action: Option<string> = None
+}
+
+function valueToFloat(val: Value): f64 {
+  return match (val) { Value.Float(f) => f, Value.Int(i) => Float.fromInt(i), _ => 0.0 }
+}
+
+export function decodePlayerEvent(payload: string): Result<PlayerEvent, string> uses alloc {
+  const parsed = Json.parse(payload)
+  if (parsed is Err(err)) {
+    return Err(err)
+  }
+  const tree = parsed.value
+  if (tree is Value.Record(fields)) {
+    let kind = ""
+    if (fields["kind"] is Some(Value.Text(k))) {
+      kind = k
+    } else {
+      return Err("missing player event kind")
+    }
+    let position = 0.0
+    if (fields["position"] is Some(posVal)) {
+      position = valueToFloat(posVal)
+    }
+    let duration = 0.0
+    if (fields["duration"] is Some(durVal)) {
+      duration = valueToFloat(durVal)
+    }
+    let message: Option<string> = None
+    if (fields["message"] is Some(Value.Text(msg))) {
+      message = Some(msg)
+    }
+    let action: Option<string> = None
+    if (fields["action"] is Some(Value.Text(act))) {
+      action = Some(act)
+    }
+    return Ok(PlayerEvent { kind, position, duration, message, action })
+  }
+  return Err("player event is not an object")
+}
+
+function handleRemoteCommand(state: AppState, action: string, position: f64) uses io, alloc {
+  if (action == "play") {
+    if (!state.playback.isPlaying()) {
+      Transport.togglePause(state)
+    }
+  } else if (action == "pause") {
+    if (state.playback.isPlaying()) {
+      Transport.togglePause(state)
+    }
+  } else if (action == "toggle") {
+    Transport.togglePause(state)
+  } else if (action == "next") {
+    Transport.next(state, true)
+  } else if (action == "prev") {
+    Transport.prev(state)
+  } else if (action == "seek") {
+    Transport.seek(state, position)
+  }
+}
+
+function handlePlayerEvent(state: AppState, payload: string) uses io, alloc {
+  if (decodePlayerEvent(payload) is Ok(ev)) {
+    if (ev.kind == "tick") {
+      state.playback.setPositionSec(ev.position)
+      if (ev.duration > 0.0) {
+        state.playback.setDurationSec(ev.duration)
+      }
+    } else if (ev.kind == "ready") {
+      const q = state.playback.queue()
+      if (q.failedCount != 0) {
+        state.playback.setQueue(QueueState {
+          tracks: copy(q.tracks),
+          currentIndex: q.currentIndex,
+          mode: q.mode,
+          failedCount: 0,
+        })
+      }
+      if (ev.duration > 0.0) {
+        state.playback.setDurationSec(ev.duration)
+      }
+      if (Cells.get(state.playback.pendingSeekSec) is Some(seekSec)) {
+        Cells.set(state.playback.pendingSeekSec, None)
+        state.playback.setPositionSec(seekSec)
+        Native.playerSeek(seekSec)
+      }
+      if (Cells.get(state.playback.pendingStartPaused)) {
+        Cells.set(state.playback.pendingStartPaused, false)
+        state.playback.setPlaying(false)
+        Native.playerSetPaused(true)
+      }
+      State.syncNowPlaying(state)
+      LibraryActions.refreshCacheStats(state)
+    } else if (ev.kind == "ended") {
+      LibraryActions.refreshCacheStats(state)
+      Transport.next(state, false)
+    } else if (ev.kind == "failed") {
+      const reason = match (ev.message) { Some(m) => Errors.formatUserError(m), None => "" }
+      Transport.handleTrackFailure(state, true, reason)
+    } else if (ev.kind == "cmd") {
+      if (ev.action is Some(act)) {
+        handleRemoteCommand(state, act, ev.position)
+      }
+    }
+  }
+}
+
+export function bindPlayer(ui: Scope, state: AppState) uses alloc {
+  const playerState = copy(state)
+  Native.playerSetup(ui, (payload) => handlePlayerEvent(playerState, payload))
+  const s = state.library.settings()
+  Native.playerSetVolume(s.muted ? 0.0 : s.volume)
+}
+
+test "decodePlayerEvent handles integer position alongside float duration" {
+  const res = decodePlayerEvent(`{"kind":"tick","position":3,"duration":180.5}`)
+  if (res is Ok(ev)) {
+    Test.eq(ev.kind, "tick")
+    Test.eq(ev.position, 3.0)
+    Test.eq(ev.duration, 180.5)
+  } else {
+    panic("expected decoded PlayerEvent")
+  }
+}

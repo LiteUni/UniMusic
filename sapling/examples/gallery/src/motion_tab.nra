@@ -1,0 +1,478 @@
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import { GalleryState } from "sapling_gallery/model"
+import * as App from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ColorRole, FontStyle, Insets, RevealStyle, RowState, View } from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const SPEED_OPTIONS = [#[0.5, "0.5×"], #[1.0, "1.0×"], #[2.0, "2.0×"]]
+
+function speedMultiplier(idx: int): f64 {
+  const #[mult, _label] = SPEED_OPTIONS[idx]
+  return mult
+}
+
+function speedLabel(idx: int): string uses alloc {
+  const #[_mult, label] = SPEED_OPTIONS[idx]
+  return `${label} Speed`
+}
+
+function buildTimelineCard(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+
+  // 100ms matches SaplingScrubber's 105ms tick interpolation curve
+  const _tickTimer = App.timer(ui, 100, true, () => {
+    if ((st.activeTab)() != 1 || !(st.timelinePlaying)()) {
+      return
+    }
+    const step = 0.012 * speedMultiplier((st.timelineSpeedIdx)())
+    const next = (st.timelineProgress)() + step
+    (st.setTimelineProgress)(next >= 1.0 ? next - 1.0 : next)
+  })
+
+  const title = Controls.text(
+    ui,
+    () => "Liquid Glass Timeline & Scrubber",
+    font: FontStyle.Semibold,
+    size: 13.5,
+  )
+  const speedMenu = Components.glassMenuPill(
+    ui,
+    title: () => speedLabel((st.timelineSpeedIdx)()),
+    active: () => true,
+    items: () => ["0.5×", "1.0×", "2.0×"],
+    checkedIndex: Some(st.timelineSpeedIdx),
+    onSelect: (idx) => (st.setTimelineSpeedIdx)(idx),
+  )
+  const headerRow = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [title, Layout.spacer(ui), speedMenu],
+  )
+
+  const playBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => (st.timelinePlaying)() ? "pause.fill" : "play.fill",
+    onClick: () => (st.setTimelinePlaying)(!(st.timelinePlaying)()),
+    size: 34.0,
+    prominent: true,
+  )
+  Glass.setGlassButtonGlyphOffset(ui, playBtn, () => (st.timelinePlaying)() ? 0.0 : 1.5)
+  Modifiers.setTooltip(playBtn, "Play or pause timeline")
+
+  const resetBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "backward.end.fill",
+    onClick: () => (st.setTimelineProgress)(0.0),
+    size: 28.0,
+  )
+  Modifiers.setTooltip(resetBtn, "Reset timeline to 0%")
+
+  const scrubber = Glass.scrubber(ui, value: st.timelineProgress, onChange: (
+    frac,
+  ) => (st.setTimelineProgress)(frac))
+  const percentText = Controls.text(
+    ui,
+    value: () => {
+      const pct = match (Float.truncate((st.timelineProgress)() * 100.0)) {
+        Some(n) => n
+        None => 0
+      }
+      return `${Int.toString(pct)}%`
+    },
+    font: FontStyle.Monospaced,
+    size: 12.0,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+  Modifiers.setSize(percentText, width: 42.0)
+
+  const scrubberRow = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    children: [playBtn, resetBtn, scrubber, percentText],
+  )
+  const bar = Layout.progress(ui, value: st.timelineProgress)
+
+  const body = Layout.vstack(
+    ui,
+    spacing: 10.0,
+    insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
+    children: [headerRow, scrubberRow, bar],
+  )
+  return Glass.glass(ui, body, cornerRadius: 18.0)
+}
+
+function sceneNavRow(
+  ui: Scope,
+  index: int,
+  symbol: string,
+  label: string,
+  escaping selectedScene: () => int uses alloc,
+  escaping onPick: (idx: int) => void uses (io, alloc),
+): View uses io, alloc {
+  const row = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 8.0, right: 10.0, bottom: 8.0, left: 10.0 }),
+    children: [
+      Controls.imageSymbol(ui, () => symbol, size: 14.0),
+      Controls.text(ui, () => label, font: FontStyle.Medium, size: 12.5, maxLines: 1),
+      Layout.spacer(ui),
+    ],
+  )
+  Modifiers.setSize(row, height: 34.0)
+  Modifiers.setRowState(
+    ui,
+    row,
+    () => selectedScene() == index ? RowState.Selected : RowState.Idle,
+    cornerRadius: 8.0,
+  )
+  Modifiers.onPress(ui, row, () => onPick(index))
+  return row
+}
+
+function makeOrbColumn(
+  ui: Scope,
+  symOff: string,
+  symOn: string,
+  label: string,
+  escaping active: () => bool uses alloc,
+  escaping toggle: () => void uses (io, alloc),
+): View uses io, alloc {
+  const orb = Glass.glassOrb(
+    ui,
+    symbol: () => active() ? symOn : symOff,
+    active: active,
+    onClick: toggle,
+    size: 48.0,
+  )
+  const caption = Controls.text(
+    ui,
+    value: () => active() ? `${label}: On` : `${label}: Off`,
+    size: 11.5,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+  return Layout.vstack(ui, spacing: 6.0, alignment: Alignment.Center, children: [orb, caption])
+}
+
+function buildOrbStage(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const #[glassActive, setGlassActive] = Ui.signal(ui, true)
+  const #[audioActive, setAudioActive] = Ui.signal(ui, false)
+  const #[savedActive, setSavedActive] = Ui.signal(ui, true)
+
+  const orbRow = Layout.hstack(
+    ui,
+    spacing: 24.0,
+    alignment: Alignment.Center,
+    children: [
+      makeOrbColumn(
+        ui,
+        "sparkles",
+        "sparkles",
+        "Glass",
+        glassActive,
+        () => setGlassActive(!glassActive()),
+      ),
+      makeOrbColumn(
+        ui,
+        "waveform",
+        "waveform.circle.fill",
+        "Audio",
+        audioActive,
+        () => setAudioActive(!audioActive()),
+      ),
+      makeOrbColumn(
+        ui,
+        "bookmark",
+        "bookmark.fill",
+        "Saved",
+        savedActive,
+        () => setSavedActive(!savedActive()),
+      ),
+    ],
+  )
+
+  const primaryBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "star",
+    onClick: () => (st.notify)("Triggered default glass icon button"),
+    size: 30.0,
+  )
+  const accentBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "heart.fill",
+    onClick: () => (st.notify)("Triggered accent-tinted glass button"),
+    size: 30.0,
+  )
+  Glass.setGlassButtonTint(ui, accentBtn, () => ColorRole.Accent)
+
+  const dangerBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "trash",
+    onClick: () => (st.notify)("Triggered danger-tinted glass button"),
+    size: 30.0,
+  )
+  Glass.setGlassButtonTint(ui, dangerBtn, () => ColorRole.Danger)
+
+  const tintRow = Layout.hstack(
+    ui,
+    spacing: 12.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.text(ui, () => "Tinted Buttons", size: 12.5, color: ColorRole.Secondary),
+      primaryBtn,
+      accentBtn,
+      dangerBtn,
+      Layout.spacer(ui),
+    ],
+  )
+
+  return Layout.vstack(
+    ui,
+    spacing: 14.0,
+    alignment: Alignment.Leading,
+    children: [
+      Controls.text(
+        ui,
+        () => "48pt Liquid Glass Orbs & Tinted Controls",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      Controls.text(
+        ui,
+        () =>
+          "Click orbs and icon buttons to inspect press springs, rim highlights, and SF Symbol swaps.",
+        size: 12.0,
+        color: ColorRole.Secondary,
+      ),
+      orbRow,
+      Components.paddedDivider(ui, insets: Some(Insets {})),
+      tintRow,
+    ],
+  )
+}
+
+function buildMotionStage(ui: Scope): View uses io, alloc {
+  const #[drawerOpen, setDrawerOpen] = Ui.signal(ui, true)
+  const #[badgeShown, setBadgeShown] = Ui.signal(ui, true)
+
+  const drawerToggle = Controls.toggle(ui, checked: drawerOpen, onChange: (v) => setDrawerOpen(v))
+  const badgeToggle = Controls.toggle(ui, checked: badgeShown, onChange: (v) => setBadgeShown(v))
+
+  const controlsRow = Layout.hstack(
+    ui,
+    spacing: 14.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.text(ui, () => "Collapsible Card", size: 12.5),
+      drawerToggle,
+      Controls.text(ui, () => "Pop-Down Surface", size: 12.5),
+      badgeToggle,
+      Layout.spacer(ui),
+    ],
+  )
+
+  const innerCard = Glass.glass(
+    ui,
+    Layout.vstack(
+      ui,
+      spacing: 4.0,
+      insets: Some(Views.padding(12.0)),
+      children: [
+        Controls.text(ui, () => "Spring Height & Slide Reveal", font: FontStyle.Medium, size: 13.0),
+        Controls.text(
+          ui,
+          () =>
+            "Sapling animates container height, opacity, and vertical translation with asymmetric enter and exit timing.",
+          size: 12.0,
+          color: ColorRole.Secondary,
+        ),
+      ],
+    ),
+    cornerRadius: 12.0,
+  )
+  const collapsibleCard = Glass.collapsible(ui, innerCard, expanded: drawerOpen)
+
+  const popBadge = Glass.surface(
+    ui,
+    Layout.hstack(
+      ui,
+      spacing: 6.0,
+      insets: Some(Insets { top: 6.0, right: 12.0, bottom: 6.0, left: 10.0 }),
+      children: [
+        Controls.imageSymbol(ui, () => "checkmark.seal.fill", size: 14.0),
+        Controls.text(ui, () => "Pop-Down Reveal Active", font: FontStyle.Medium, size: 12.0),
+      ],
+    ),
+    cornerRadius: 10.0,
+  )
+  Modifiers.setRevealed(ui, popBadge, badgeShown, style: RevealStyle.PopDown)
+
+  return Layout.vstack(
+    ui,
+    spacing: 12.0,
+    alignment: Alignment.Leading,
+    children: [
+      Controls.text(
+        ui,
+        () => "Spring Collapsible & Asymmetric Reveal",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      controlsRow,
+      collapsibleCard,
+      popBadge,
+    ],
+  )
+}
+
+function buildMenusStage(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const #[tier, setTier] = Ui.signal(ui, 1)
+  const #[segIdx, setSegIdx] = Ui.signal(ui, 0)
+  const #[menuChoice, setMenuChoice] = Ui.signal(ui, 0)
+
+  const pill = Components.pillStrip(
+    ui,
+    items: [#[0, "Fast 80ms"], #[1, "Moderate 160ms"], #[2, "Slow 240ms"]],
+    selected: tier,
+    onSelect: (next) => setTier(next),
+    cornerRadius: 12.0,
+  )
+
+  const seg = Controls.segmented(
+    ui,
+    items: () => ["System", "Light", "Dark"],
+    selected: segIdx,
+    onSelect: (next) => {
+      setSegIdx(next)
+      (st.notify)(`Segmented option ${Int.toString(next + 1)} selected`)
+    },
+  )
+
+  const menuBtn = Components.glassMenuIconButton(
+    ui,
+    symbol: () => "ellipsis.circle",
+    items: () => ["Compact Density", "Standard Density", "Comfortable Density"],
+    checkedIndex: Some(menuChoice),
+    onSelect: (idx) => {
+      setMenuChoice(idx)
+      (st.notify)(`Selected anchored menu item #${Int.toString(idx + 1)}`)
+    },
+    size: 30.0,
+  )
+
+  return Layout.vstack(
+    ui,
+    spacing: 12.0,
+    alignment: Alignment.Leading,
+    children: [
+      Controls.text(
+        ui,
+        () => "Fluid Pill Strips, Segmented & Anchored Menus",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      pill,
+      Layout.hstack(
+        ui,
+        spacing: 12.0,
+        alignment: Alignment.Center,
+        children: [
+          seg,
+          menuBtn,
+          Controls.text(
+            ui,
+            value: () => `Menu choice #${Int.toString(menuChoice() + 1)}`,
+            size: 12.0,
+            color: ColorRole.Secondary,
+          ),
+          Layout.spacer(ui),
+        ],
+      ),
+    ],
+  )
+}
+
+export function buildMotionTab(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const timelineCard = buildTimelineCard(ui, st)
+
+  const #[scene, setScene] = Ui.signal(ui, 0)
+  const stageBoxCell: Cell<Option<View>> = Cells.create(None)
+
+  const switchScene = (nextScene: int) => {
+    const prev = scene()
+    if (prev == nextScene) {
+      return
+    }
+    const dir = nextScene > prev ? 1 : -1
+    if (Cells.get(stageBoxCell) is Some(box)) {
+      Glass.runTransition(box, dir, () => setScene(nextScene))
+      return
+    }
+    setScene(nextScene)
+  }
+
+  const navStack = Layout.vstack(
+    ui,
+    spacing: 4.0,
+    insets: Some(Views.padding(8.0)),
+    children: [
+      sceneNavRow(ui, 0, "sparkles", "Liquid Glass Orbs", scene, switchScene),
+      sceneNavRow(ui, 1, "rectangle.expand.vertical", "Spring Collapsible", scene, switchScene),
+      sceneNavRow(
+        ui,
+        2,
+        "contextualmenu.and.cursorarrow",
+        "Menus & Pill Strips",
+        scene,
+        switchScene,
+      ),
+    ],
+  )
+  Modifiers.enableFluidHover(navStack, cornerRadius: 8.0)
+  const navSurface = Glass.surface(ui, navStack, cornerRadius: 12.0)
+  Modifiers.setSize(navSurface, width: 204.0)
+
+  const orbStage = buildOrbStage(ui, st)
+  Modifiers.setHidden(ui, orbStage, () => scene() != 0)
+  const motionStage = buildMotionStage(ui)
+  Modifiers.setHidden(ui, motionStage, () => scene() != 1)
+  const menusStage = buildMenusStage(ui, st)
+  Modifiers.setHidden(ui, menusStage, () => scene() != 2)
+
+  const stageStack = Layout.vstack(
+    ui,
+    spacing: 0.0,
+    insets: Some(Views.padding(16.0)),
+    children: [orbStage, motionStage, menusStage],
+  )
+  const stageBox = Glass.transitionBox(ui, stageStack)
+  Cells.set(stageBoxCell, Some(copy(stageBox)))
+  const stageSurface = Glass.surface(ui, stageBox, cornerRadius: 12.0)
+
+  const lowerSplit = Layout.hstack(
+    ui,
+    spacing: 14.0,
+    alignment: Alignment.Leading,
+    children: [navSurface, stageSurface],
+  )
+
+  return Layout.vstack(ui, spacing: 14.0, children: [timelineCard, lowerSplit])
+}

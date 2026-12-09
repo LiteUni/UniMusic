@@ -1,0 +1,192 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import { CacheStats, Track } from "app/types"
+
+const KB_BYTES: int = 1024
+const MB_BYTES: int = 1048576
+const GB_BYTES: int = 1073741824
+export const MAX_CACHE_LIMIT_BYTES: int = 34359738368
+
+const CACHE_LIMIT_PRESETS: Array<int> = [
+  0,
+  268435456,
+  536870912,
+  1073741824,
+  1610612736,
+  2147483648,
+  3221225472,
+  4294967296,
+  6442450944,
+  8589934592,
+  12884901888,
+  17179869184,
+  34359738368,
+]
+
+export function formatTime(seconds: f64): string uses alloc {
+  const whole = match (Float.truncate(seconds)) { Some(n) => n < 0 ? 0 : n, None => 0 }
+  const mins = whole / 60
+  const secs = whole % 60
+  const minText = mins < 10 ? `0${Int.toString(mins)}` : Int.toString(mins)
+  const secText = secs < 10 ? `0${Int.toString(secs)}` : Int.toString(secs)
+  return `${minText}:${secText}`
+}
+
+export function formatTrackLabel(track: Track): string uses alloc {
+  if (track.artist != "") {
+    return `${track.artist} - ${track.title}`
+  }
+  return track.title
+}
+
+export function formatVersion(version: Option<string>): string uses alloc {
+  const v = match (version) { Some(s) => s, None => "" }
+  if (v == "") {
+    return ""
+  }
+  const first = Str.byteAt(v, 0)
+  if (first >= 48 && first <= 57) {
+    return `v${v}`
+  }
+  return v
+}
+
+export function formatSubscriptionTitle(name: string, url: string): string uses alloc {
+  const trimmed = Str.trim(name)
+  if (trimmed != "") {
+    return trimmed
+  }
+  const noQuery = match (Str.indexOf(url, "?")) {
+    Some(idx) => match (Str.slice(url, 0, idx)) { Some(s) => s, None => url }
+    None => url
+  }
+  let stripped = noQuery
+  if (Str.indexOf(stripped, "://") is Some(protoIdx)) {
+    stripped = Str.sliceFrom(stripped, protoIdx + 3)
+  }
+  if (Str.split(stripped, "/") is Some(parts)) {
+    const host = Arrays.length(parts) > 0 ? parts[0] : stripped
+    let last = ""
+    for (const seg of parts) {
+      if (seg != "") {
+        last = seg
+      }
+    }
+    if (last != "" && last != host) {
+      return `${last} · ${host}`
+    }
+    return host
+  }
+  return stripped
+}
+
+function formatUnitTenths(bytes: int, unit: int, suffix: string): string uses alloc {
+  if (unit <= 0) {
+    return `0 ${suffix}`
+  }
+  const tenths = (bytes * 10 + unit / 2) / unit
+  const whole = tenths / 10
+  const frac = tenths % 10
+  if (frac == 0) {
+    return `${Int.toString(whole)} ${suffix}`
+  }
+  return `${Int.toString(whole)}.${Int.toString(frac)} ${suffix}`
+}
+
+export function formatBytes(bytes: int): string uses alloc {
+  if (bytes <= 0) {
+    return "0 MB"
+  }
+  if (bytes < KB_BYTES) {
+    return `${Int.toString(bytes)} B`
+  }
+  if (bytes < MB_BYTES) {
+    const kb = (bytes + KB_BYTES / 2) / KB_BYTES
+    return `${Int.toString(kb)} KB`
+  }
+  if (bytes < GB_BYTES) {
+    return formatUnitTenths(bytes, MB_BYTES, "MB")
+  }
+  return formatUnitTenths(bytes, GB_BYTES, "GB")
+}
+
+export function formatCacheLimit(maxBytes: int): string uses alloc {
+  if (maxBytes <= 0) {
+    return "已关闭"
+  }
+  return formatBytes(maxBytes)
+}
+
+export function formatCacheUsage(stats: CacheStats): string uses alloc {
+  if (stats.maxBytes <= 0) {
+    return ""
+  }
+  const sizeText = formatBytes(stats.usedBytes)
+  if (stats.entryCount <= 0) {
+    return `已用 ${sizeText}`
+  }
+  if (stats.promotedCount > 0) {
+    return `已用 ${sizeText} · ${Int.toString(stats.entryCount)} 首（长效 ${Int.toString(stats.promotedCount)} 首）`
+  }
+  return `已用 ${sizeText} · ${Int.toString(stats.entryCount)} 首`
+}
+
+export function stepCacheLimitBytes(currentBytes: int, delta: int): int {
+  if (delta > 0) {
+    for (const preset of CACHE_LIMIT_PRESETS) {
+      if (preset > currentBytes) {
+        return preset
+      }
+    }
+    return MAX_CACHE_LIMIT_BYTES
+  }
+  if (delta < 0) {
+    let prev = 0
+    for (const preset of CACHE_LIMIT_PRESETS) {
+      if (preset >= currentBytes) {
+        return prev
+      }
+      prev = preset
+    }
+    return MAX_CACHE_LIMIT_BYTES
+  }
+  return currentBytes
+}
+
+test "formatters render playback time, track labels, versions, and subscription titles" {
+  Test.eq(formatTime(-3.0), "00:00")
+  Test.eq(formatTime(125.9), "02:05")
+  Test.eq(
+    formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: "Artist" }),
+    "Artist - Song",
+  )
+  Test.eq(formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: "" }), "Song")
+  Test.eq(formatVersion(Some("1.2.3")), "v1.2.3")
+  Test.eq(formatVersion(Some("v2.0")), "v2.0")
+  Test.eq(formatVersion(None), "")
+  Test.eq(formatSubscriptionTitle("  My Feed ", "https://a.example/x.json"), "My Feed")
+  Test.eq(
+    formatSubscriptionTitle("", "https://example.com/feeds/music.json?t=1"),
+    "music.json · example.com",
+  )
+  Test.eq(formatBytes(0), "0 MB")
+  Test.eq(formatBytes(512 * 1024), "512 KB")
+  Test.eq(formatBytes(88290099), "84.2 MB")
+  Test.eq(formatBytes(1610612736), "1.5 GB")
+  Test.eq(formatCacheLimit(0), "已关闭")
+  Test.eq(formatCacheLimit(2147483648), "2 GB")
+  Test.eq(
+    formatCacheUsage(CacheStats { usedBytes: 88290099, entryCount: 12, promotedCount: 1 }),
+    "已用 84.2 MB · 12 首（长效 1 首）",
+  )
+  Test.eq(formatCacheUsage(CacheStats {}), "已用 0 MB")
+  Test.eq(formatCacheUsage(CacheStats { maxBytes: 0 }), "")
+  Test.eq(stepCacheLimitBytes(2147483648, -1), 1610612736)
+  Test.eq(stepCacheLimitBytes(2147483648, 1), 3221225472)
+  Test.eq(stepCacheLimitBytes(0, -1), 0)
+  Test.eq(stepCacheLimitBytes(0, 1), 268435456)
+  Test.eq(stepCacheLimitBytes(34359738368, 1), 34359738368)
+}

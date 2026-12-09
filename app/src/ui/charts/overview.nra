@@ -1,0 +1,108 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Str from "std/string"
+import * as Library from "app/library/tracks"
+import { TopListItem } from "app/types"
+import * as MediaRow from "app/ui/components/media_row"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { Insets, View } from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const CHART_ROW_HEIGHT = 56.0
+
+export struct FlattenedChartRow derives Equatable, Show {
+  item: TopListItem
+  groupTitle: string
+}
+
+export struct ChartsOverview {
+  pillsScroll: View
+  chartsScroll: View
+  scrollHeight: Accessor<f64>
+}
+
+export function buildChartsOverview(
+  ui: Scope,
+  chartPlatforms: Accessor<Array<string>>,
+  selectedPlatform: Accessor<string>,
+  filteredChartRows: Accessor<Array<FlattenedChartRow>>,
+  listMaxHeight: Accessor<f64>,
+  escaping onSelectPlatform: (platform: string) => void uses (io, alloc),
+  escaping onOpenChart: (item: TopListItem) => void uses (io, alloc),
+): ChartsOverview uses io, alloc {
+  const platformPills = Components.dynamicPillStrip(
+    ui,
+    items: () => Arrays.map(chartPlatforms(), (p) => #[p, p]),
+    selected: selectedPlatform,
+    onSelect: onSelectPlatform,
+    cornerRadius: 14.0,
+    spacing: 6.0,
+  )
+  const pillsScroll = Layout.hscroll(ui, child: platformPills, height: 36.0)
+  Modifiers.setHidden(ui, pillsScroll, () => Arrays.length(chartPlatforms()) == 0)
+
+  const chartsList = Flow.each(
+    ui,
+    items: filteredChartRows,
+    key: (r) => `${r.item.platform}:${r.item.id}:${r.item.title}`,
+    render: (rowScope, rowAcc, _idx) => {
+      const arrow = Controls.imageSymbol(rowScope, () => "chevron.right", size: 12.0)
+      const row = MediaRow.buildMediaRow(
+        rowScope,
+        artworkUrl: Some(() => rowAcc().item.artwork),
+        placeholderSymbol: "",
+        symbolSize: 42.0,
+        cornerRadius: 8.0,
+        title: () => rowAcc().item.title,
+        subtitle: () => {
+          const cur = rowAcc()
+          return cur.item.description != "" ? cur.item.description : cur.groupTitle
+        },
+        trailing: [arrow],
+        rowHeight: CHART_ROW_HEIGHT,
+        insets: Some(Insets { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }),
+      )
+      Modifiers.onPress(rowScope, row, () => onOpenChart(rowAcc().item))
+      return row
+    },
+  )
+  Modifiers.enableFluidHover(chartsList, cornerRadius: 10.0)
+
+  const scrollHeight = Ui.memo(ui, (): f64 => {
+    const count = Arrays.length(filteredChartRows())
+    if (count == 0) {
+      return 0.0
+    }
+    const maxH = listMaxHeight()
+    const needed = Float.fromInt(count) * CHART_ROW_HEIGHT
+    return needed > maxH ? maxH : needed
+  })
+  const chartsScroll = Layout.scroll(ui, child: chartsList, maxHeight: 340.0)
+  Layout.bindScrollHeight(ui, chartsScroll, scrollHeight)
+  return ChartsOverview { pillsScroll, chartsScroll, scrollHeight }
+}
+
+export function filterChartRows(
+  rows: Array<FlattenedChartRow>,
+  query: string,
+): Array<FlattenedChartRow> uses alloc {
+  if (Str.trim(query) == "") {
+    return copy(rows)
+  }
+  let out: Array<FlattenedChartRow> = []
+  for (const r of rows) {
+    if (
+      Library.matchesTextFilter(r.item.title, query) ||
+        Library.matchesTextFilter(r.item.description, query) ||
+        Library.matchesTextFilter(r.groupTitle, query)
+    ) {
+      Arrays.push(mutable out, copy(r))
+    }
+  }
+  return out
+}

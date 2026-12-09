@@ -1,0 +1,228 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+import * as Catalog from "app/core/catalog"
+import * as Parser from "app/lyrics/parser"
+import * as Native from "app/native"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import { PluginInfo, Track } from "app/types"
+import * as Ui from "sapling/ui"
+
+function normalizeMatchText(raw: string): string uses alloc {
+  const folded = Unicode.foldCase(Str.trim(raw))
+  return Str.replace(Str.replace(folded, " ", ""), "-", "")
+}
+
+export function scoreTrackMatch(target: Track, candidate: Track): int uses alloc {
+  const tTarget = normalizeMatchText(target.title)
+  const tCand = normalizeMatchText(candidate.title)
+  if (tTarget == "" || tCand == "") {
+    return 0
+  }
+  let score = 0
+  if (tCand == tTarget) {
+    score = 10
+  } else if (Str.contains(tCand, tTarget) || Str.contains(tTarget, tCand)) {
+    score = 5
+  } else {
+    return 0
+  }
+  const aTarget = normalizeMatchText(target.artist)
+  const aCand = normalizeMatchText(candidate.artist)
+  if (aTarget != "" && aCand != "" && aTarget != "未知歌手" && aCand != "未知歌手") {
+    if (aCand == aTarget) {
+      score = score + 6
+    } else if (Str.contains(aCand, aTarget) || Str.contains(aTarget, aCand)) {
+      score = score + 3
+    } else {
+      return 0
+    }
+  }
+  return score
+}
+
+export function collectOrderedFallbackCandidates(
+  target: Track,
+  orderedPlatforms: Array<string>,
+  chunks: Map<string, Array<Track>>,
+): Array<Track> uses alloc {
+  let out: Array<Track> = []
+  for (const platform of orderedPlatforms) {
+    if (chunks[platform] is Some(list)) {
+      let bestScore = 0
+      let bestTrack: Option<Track> = None
+      for (const item of list) {
+        const s = scoreTrackMatch(target, item)
+        if (s > bestScore) {
+          bestScore = s
+          bestTrack = Some(copy(item))
+        }
+      }
+      if (bestTrack is Some(chosen)) {
+        Arrays.push(mutable out, chosen)
+      }
+    }
+  }
+  return out
+}
+
+function enabledPluginPlatforms(
+  plugins: Array<PluginInfo>,
+  exclude: string = "",
+): Array<string> uses alloc {
+  let platforms: Array<string> = []
+  for (const p of plugins) {
+    if (p.enabled && p.platform != exclude) {
+      Arrays.push(mutable platforms, p.platform)
+    }
+  }
+  return platforms
+}
+
+export function loadOnlineLyricsForTrack(state: AppState, track: Track, mySeq: int) uses io, alloc {
+  const st = copy(state)
+  Catalog.getLyric(state.scope, track, (res) => {
+    if (Cells.get(st.playback.requestSeq) != mySeq) {
+      return
+    }
+    if (res is Ok(Some(lyricData))) {
+      const raw = match (lyricData.rawLrc) { Some(text) => text, None => "" }
+      const trans = match (lyricData.translation) { Some(text) => text, None => "" }
+      st.playback.setLyricLines(Parser.parseLrc(raw, trans))
+    }
+  })
+}
+
+function tryFallbackCandidates(
+  state: AppState,
+  mySeq: int,
+  candidates: Array<Track>,
+  idx: int,
+  primaryReason: string,
+  escaping onExhausted: (reason: string) => void uses (io, alloc),
+) uses io, alloc {
+  if (Cells.get(state.playback.requestSeq) != mySeq) {
+    return
+  }
+  if (idx >= Arrays.length(candidates)) {
+    onExhausted(primaryReason)
+    return
+  }
+  const cand = copy(candidates[idx])
+  const quality = Quality.resolveTrackQuality(
+    state.library.settings(),
+    state.plugins.list(),
+    cand.platform,
+  )
+  const st = copy(state)
+  Catalog.getMediaSource(
+    state.scope,
+    copy(cand),
+    quality,
+    (res) => {
+      if (Cells.get(st.playback.requestSeq) != mySeq) {
+        return
+      }
+      if (res is Ok(Some(source))) {
+        const ua = match (source.userAgent) { Some(text) => text, None => "" }
+        st.playback.setFallbackPlatform(cand.platform)
+        const resolvedQ = match (source.quality) { Some(q) => q, None => quality }
+        st.playback.setActiveQuality(resolvedQ)
+        State.showNotice(st, `原音源不可用，已换源：${cand.platform}`)
+        Native.playerPlayUrl(source.url, source.headersJson, ua)
+        if (Arrays.length(st.playback.lyricLines()) == 0) {
+          loadOnlineLyricsForTrack(st, cand, mySeq)
+        }
+      } else {
+        tryFallbackCandidates(st, mySeq, candidates, idx + 1, primaryReason, onExhausted)
+      }
+    },
+  )
+}
+
+export function tryCrossSourceFallback(
+  state: AppState,
+  target: Track,
+  mySeq: int,
+  primaryReason: string,
+  escaping onExhausted: (reason: string) => void uses (io, alloc),
+) uses io, alloc {
+  Cells.set(state.playback.fallbackAttempted, true)
+  const otherPlatforms = enabledPluginPlatforms(state.plugins.list(), target.platform)
+  const expected = Arrays.length(otherPlatforms)
+  if (expected == 0 || Str.trim(target.title) == "") {
+    onExhausted(primaryReason)
+    return
+  }
+
+  let query = target.title
+  if (target.artist != "" && target.artist != "未知歌手") {
+    query = `${target.title} ${target.artist}`
+  }
+  const pending: Cell<int> = Cells.create(expected)
+  const chunks: Cell<Map<string, Array<Track>>> = Cells.create(Map {})
+  const st = copy(state)
+  const targetCopy = copy(target)
+
+  const _started = Ui.replaceSlot(
+    state.playback.fallbackSearchSlot,
+    (searchScope) => {
+      for (const plat of otherPlatforms) {
+        Catalog.search(
+          copy(searchScope),
+          plat,
+          query,
+          1,
+          "music",
+          (res) => {
+            if (Cells.get(st.playback.requestSeq) != mySeq) {
+              return
+            }
+            if (res is Ok(chunk)) {
+              Cells.update(chunks, (m) => {
+                let next = copy(m)
+                next[chunk.platform] = copy(chunk.data)
+                return next
+              })
+            }
+            let left = 0
+            Cells.update(pending, (n) => {
+              left = n - 1
+              return left
+            })
+            if (left <= 0) {
+              const matched = collectOrderedFallbackCandidates(
+                targetCopy,
+                otherPlatforms,
+                Cells.get(chunks),
+              )
+              tryFallbackCandidates(st, mySeq, matched, 0, primaryReason, onExhausted)
+            }
+          },
+        )
+      }
+      return 0
+    },
+  )
+}
+
+test "collectOrderedFallbackCandidates respects source priority and skips mismatched artists" {
+  const target = Track { platform: "A", id: "1", title: "晴天", artist: "周杰伦" }
+  const chunks = Map {
+    "C": [Track { platform: "C", id: "c1", title: "晴天", artist: "周杰伦" }],
+    "B": [
+      Track { platform: "B", id: "b1", title: "晴天", artist: "翻唱路人" },
+      Track { platform: "B", id: "b2", title: "晴天 (Live)", artist: "周杰伦" },
+    ],
+  }
+  const picked = collectOrderedFallbackCandidates(target, ["B", "C"], chunks)
+  Test.eq(Arrays.length(picked), 2)
+  Test.eq(picked[0].platform, "B")
+  Test.eq(picked[0].id, "b2")
+  Test.eq(picked[1].platform, "C")
+}

@@ -1,0 +1,453 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
+import { View } from "sapling/views"
+import * as Glass from "sapling/views/glass"
+
+export const CATALOG_SIZE = 10000
+
+export struct CatalogItem derives Equatable {
+  id: int
+  title: string
+  category: string
+  symbol: string
+  detail: string
+  pinned: bool
+}
+
+export struct GalleryState {
+  activeTab: Accessor<int>
+  contentHostCell: Cell<Option<View>>
+  switchTab: (nextTab: int) => void uses (io, alloc)
+  items: Accessor<Array<CatalogItem>>
+  setItems: Setter<Array<CatalogItem>>
+  selectedId: Accessor<Option<int>>
+  setSelectedId: Setter<Option<int>>
+  inspectorOpen: Accessor<bool>
+  setInspectorOpen: Setter<bool>
+  query: Accessor<string>
+  setQuery: Setter<string>
+  categoryFilter: Accessor<string>
+  setCategoryFilter: Setter<string>
+  clearFilters: () => void uses (io, alloc)
+  orderModified: Accessor<bool>
+  setOrderModified: Setter<bool>
+  revealRowCell: Cell<Option<(index: int) => void>>
+  timelinePlaying: Accessor<bool>
+  setTimelinePlaying: Setter<bool>
+  timelineProgress: Accessor<f64>
+  setTimelineProgress: Setter<f64>
+  timelineSpeedIdx: Accessor<int>
+  setTimelineSpeedIdx: Setter<int>
+  paletteOpen: Accessor<bool>
+  setPaletteOpen: Setter<bool>
+  hotkeyDisplay: Accessor<string>
+  setHotkeyDisplay: Setter<string>
+  hotkeySlot: ScopeSlot
+  toastMessage: Accessor<string>
+  toastVisible: Accessor<bool>
+  setToastVisible: Setter<bool>
+  notify: (message: string) => void uses (io, alloc)
+  openPreferencesCell: Cell<Option<() => void>>
+}
+
+const LAYOUT_TITLES = [
+  "Virtual Viewport Pool",
+  "Horizontal Stack Distribution",
+  "Inset Scroll Container",
+  "Aligned Form Row",
+]
+
+const MOTION_TITLES = [
+  "Asymmetric Spring Collapse",
+  "Directional Slide Transition",
+  "Fluid Pointer Highlight",
+  "Scrubber Tick Interpolation",
+]
+
+const SURFACE_TITLES = [
+  "Continuous Glass Capsule",
+  "Interactive Glass Orb",
+  "Adaptive Tinted Surface",
+  "Spotlight Overlay Panel",
+]
+
+const REACTIVE_TITLES = [
+  "Glitch-Free Memo Diamond",
+  "Batched Signal Commit",
+  "Stale-Safe Async Resource",
+  "Scoped Cleanup Disposal",
+]
+
+function categoryForIndex(idx: int): string {
+  const bucket = idx % 4
+  if (bucket == 0) {
+    return "Layout"
+  }
+  if (bucket == 1) {
+    return "Motion"
+  }
+  if (bucket == 2) {
+    return "Surface"
+  }
+  return "Reactive"
+}
+
+function symbolForCategory(category: string): string {
+  if (category == "Layout") {
+    return "square.grid.2x2"
+  }
+  if (category == "Motion") {
+    return "waveform.path"
+  }
+  if (category == "Surface") {
+    return "rectangle.on.rectangle"
+  }
+  return "bolt.horizontal"
+}
+
+function titleForItem(idx: int, category: string): string uses alloc {
+  const variant = (idx / 4) % 4
+  let stem = REACTIVE_TITLES[variant]
+  if (category == "Layout") {
+    stem = LAYOUT_TITLES[variant]
+  } else if (category == "Motion") {
+    stem = MOTION_TITLES[variant]
+  } else if (category == "Surface") {
+    stem = SURFACE_TITLES[variant]
+  }
+  return `${stem} #${Int.toString(idx + 1)}`
+}
+
+function detailForCategory(category: string, id: int): string uses alloc {
+  if (category == "Layout") {
+    return `Auto Layout slot ${Int.toString(id)} with constant NSView recycling`
+  }
+  if (category == "Motion") {
+    return `CoreAnimation spring and GPU-composited transition #${Int.toString(id)}`
+  }
+  if (category == "Surface") {
+    return `NSGlassEffectView continuous-curve material surface #${Int.toString(id)}`
+  }
+  return `Fine-grained signal graph node #${Int.toString(id)} with automatic disposal`
+}
+
+export function generateCatalog(count: int): Array<CatalogItem> uses alloc {
+  let out: Array<CatalogItem> = Arrays.withCapacity(count)
+  let i = 0
+  while (i < count) {
+    const id = i + 1
+    const category = categoryForIndex(i)
+    const symbol = symbolForCategory(category)
+    const title = titleForItem(i, category)
+    const detail = detailForCategory(category, id)
+    const pinned = id == 1 || id % 250 == 0
+    Arrays.push(mutable out, CatalogItem { id, title, category, symbol, detail, pinned })
+    i = i + 1
+  }
+  return out
+}
+
+export function createGalleryState(ui: Scope): GalleryState uses io, alloc {
+  const #[activeTab, setActiveTab] = Ui.signal(ui, 0)
+  const contentHostCell: Cell<Option<View>> = Cells.create(None)
+  const switchTab = (nextTab: int) => {
+    const prevTab = activeTab()
+    if (prevTab == nextTab) {
+      return
+    }
+    const dir = nextTab > prevTab ? 1 : -1
+    if (Cells.get(contentHostCell) is Some(hostBox)) {
+      Glass.runTransition(hostBox, dir, () => setActiveTab(nextTab))
+      return
+    }
+    setActiveTab(nextTab)
+  }
+
+  const #[items, setItems] = Ui.signal(ui, generateCatalog(CATALOG_SIZE))
+  const #[selectedId, setSelectedId] = Ui.signal<Option<int>>(ui, Some(1))
+  const #[inspectorOpen, setInspectorOpen] = Ui.signal(ui, true)
+  const #[query, setQuery] = Ui.signal(ui, "")
+  const #[categoryFilter, setCategoryFilter] = Ui.signal(ui, "All")
+  const batchScope = copy(ui)
+  const clearFilters = () => Ui.batch(batchScope, () => {
+    setQuery("")
+    setCategoryFilter("All")
+  })
+  const #[orderModified, setOrderModified] = Ui.signal(ui, false)
+  const revealRowCell: Cell<Option<(index: int) => void>> = Cells.create(None)
+
+  const #[timelinePlaying, setTimelinePlaying] = Ui.signal(ui, true)
+  const #[timelineProgress, setTimelineProgress] = Ui.signal(ui, 0.25)
+  const #[timelineSpeedIdx, setTimelineSpeedIdx] = Ui.signal(ui, 1)
+  const #[paletteOpen, setPaletteOpen] = Ui.signal(ui, false)
+  const #[hotkeyDisplay, setHotkeyDisplay] = Ui.signal(ui, "Not set")
+  const hotkeySlot = Ui.createSlot(ui)
+
+  const #[toastMessage, setToastMessage] = Ui.signal(ui, "")
+  const #[toastVisible, setToastVisible] = Ui.signal(ui, false)
+  const toastDebouncer: Debouncer = App.debounce(ui, 2400)
+  const notify = (message: string) => {
+    setToastMessage(message)
+    setToastVisible(true)
+    App.scheduleDebounce(toastDebouncer, () => setToastVisible(false))
+  }
+
+  const openPreferencesCell: Cell<Option<() => void>> = Cells.create(None)
+
+  return GalleryState {
+    activeTab,
+    contentHostCell,
+    switchTab,
+    items,
+    setItems,
+    selectedId,
+    setSelectedId,
+    inspectorOpen,
+    setInspectorOpen,
+    query,
+    setQuery,
+    categoryFilter,
+    setCategoryFilter,
+    clearFilters,
+    orderModified,
+    setOrderModified,
+    revealRowCell,
+    timelinePlaying,
+    setTimelinePlaying,
+    timelineProgress,
+    setTimelineProgress,
+    timelineSpeedIdx,
+    setTimelineSpeedIdx,
+    paletteOpen,
+    setPaletteOpen,
+    hotkeyDisplay,
+    setHotkeyDisplay,
+    hotkeySlot,
+    toastMessage,
+    toastVisible,
+    setToastVisible,
+    notify,
+    openPreferencesCell,
+  }
+}
+
+export function findItemById(
+  items: Array<CatalogItem>,
+  targetId: int,
+): Option<CatalogItem> uses alloc {
+  for (const item of items) {
+    if (item.id == targetId) {
+      return Some(copy(item))
+    }
+  }
+  return None
+}
+
+export function indexById(items: Array<CatalogItem>, targetId: int): Option<int> {
+  for (const #[idx, item] of Arrays.entries(items)) {
+    if (item.id == targetId) {
+      return Some(idx)
+    }
+  }
+  return None
+}
+
+export function togglePin(state: GalleryState, targetId: int) uses io, alloc {
+  let updated: Array<CatalogItem> = []
+  let nowPinned = false
+  let found = false
+  for (const item of (state.items)()) {
+    if (item.id == targetId) {
+      nowPinned = !item.pinned
+      found = true
+      Arrays.push(mutable updated, CatalogItem { ...item, pinned: nowPinned })
+    } else {
+      Arrays.push(mutable updated, item)
+    }
+  }
+  if (!found) {
+    return
+  }
+  (state.setItems)(updated)
+  const verb = nowPinned ? "Pinned" : "Unpinned"
+  (state.notify)(`${verb} item #${Int.toString(targetId)}`)
+}
+
+export function reorderCatalogByMove(
+  items: Array<CatalogItem>,
+  fromIdx: int,
+  toIdx: int,
+): Array<CatalogItem> uses alloc {
+  const count = Arrays.length(items)
+  if (fromIdx < 0 || fromIdx >= count || toIdx < 0 || toIdx >= count || fromIdx == toIdx) {
+    return copy(items)
+  }
+  const moved = copy(items[fromIdx])
+  let next: Array<CatalogItem> = Arrays.withCapacity(count)
+  let i = 0
+  while (i < count) {
+    if (i == toIdx) {
+      Arrays.push(mutable next, copy(moved))
+    } else if (fromIdx < toIdx && i >= fromIdx && i < toIdx) {
+      Arrays.push(mutable next, copy(items[i + 1]))
+    } else if (fromIdx > toIdx && i > toIdx && i <= fromIdx) {
+      Arrays.push(mutable next, copy(items[i - 1]))
+    } else {
+      Arrays.push(mutable next, copy(items[i]))
+    }
+    i = i + 1
+  }
+  return next
+}
+
+export function reorderVisibleItems(
+  state: GalleryState,
+  visibleItems: Array<CatalogItem>,
+  fromVisible: int,
+  toVisible: int,
+) uses io, alloc {
+  const visCount = Arrays.length(visibleItems)
+  if (
+    fromVisible < 0 ||
+      fromVisible >= visCount ||
+      toVisible < 0 ||
+      toVisible >= visCount ||
+      fromVisible == toVisible
+  ) {
+    return
+  }
+  const full = (state.items)()
+  const fromId = visibleItems[fromVisible].id
+  const toId = visibleItems[toVisible].id
+  if (indexById(full, fromId) is Some(fromFull)) {
+    if (indexById(full, toId) is Some(toFull)) {
+      (state.setItems)(reorderCatalogByMove(full, fromFull, toFull))
+      (state.setOrderModified)(true)
+      (state.notify)(`Moved #${Int.toString(fromId)} to position ${Int.toString(toVisible + 1)}`)
+    }
+  }
+}
+
+export function moveSelectedToTop(state: GalleryState) uses io, alloc {
+  if ((state.selectedId)() is Some(selId)) {
+    const full = (state.items)()
+    if (indexById(full, selId) is Some(idx)) {
+      if (idx > 0) {
+        (state.setItems)(reorderCatalogByMove(full, idx, 0))
+        (state.setOrderModified)(true)
+      }
+      (state.notify)(`Moved #${Int.toString(selId)} to top`)
+    }
+  }
+}
+
+export function resetCatalog(state: GalleryState) uses io, alloc {
+  (state.setItems)(generateCatalog(CATALOG_SIZE))
+  (state.setOrderModified)(false)
+  (state.setSelectedId)(Some(1))
+  (state.notify)("Restored default 10,000-item catalog")
+}
+
+export function jumpToRow(state: GalleryState, index: int) uses io, alloc {
+  (state.switchTab)(0)
+  (state.clearFilters)()
+  const list = (state.items)()
+  const count = Arrays.length(list)
+  if (count == 0) {
+    return
+  }
+  let clamped = index
+  if (clamped < 0) {
+    clamped = 0
+  } else if (clamped >= count) {
+    clamped = count - 1
+  }
+  (state.setSelectedId)(Some(list[clamped].id))
+  (state.setInspectorOpen)(true)
+  if (Cells.get(state.revealRowCell) is Some(reveal)) {
+    reveal(clamped)
+  }
+}
+
+export function openPreferences(state: GalleryState) {
+  if (Cells.get(state.openPreferencesCell) is Some(action)) {
+    action()
+  }
+}
+
+export function formatShortcut(modifiers: int, label: string): string uses alloc {
+  const sb = Str.builder()
+  if ((modifiers & App.MOD_CTRL) != 0) {
+    Str.append(mutable sb, "⌃")
+  }
+  if ((modifiers & App.MOD_OPT) != 0) {
+    Str.append(mutable sb, "⌥")
+  }
+  if ((modifiers & App.MOD_SHIFT) != 0) {
+    Str.append(mutable sb, "⇧")
+  }
+  if ((modifiers & App.MOD_CMD) != 0) {
+    Str.append(mutable sb, "⌘")
+  }
+  Str.append(mutable sb, label)
+  return Str.build(sb)
+}
+
+export function bindGlobalHotkey(
+  state: GalleryState,
+  keyCode: int,
+  modifiers: int,
+  label: string,
+): bool uses io, alloc {
+  const st = copy(state)
+  const registered = Ui.replaceSlot(state.hotkeySlot, (slotScope) => {
+    return App.hotkey(slotScope, keyCode, modifiers, () => {
+      (st.setPaletteOpen)(!(st.paletteOpen)())
+    })
+  })
+  if (registered == 0) {
+    Ui.resetSlot(state.hotkeySlot)
+    return false
+  }
+  const formatted = formatShortcut(modifiers, label)
+  (state.setHotkeyDisplay)(formatted)
+  (state.notify)(`Global palette hotkey bound to ${formatted}`)
+  return true
+}
+
+test "generateCatalog creates 10000 unique sequential items" {
+  const items = generateCatalog(10000)
+  Test.eq(Arrays.length(items), 10000)
+  Test.eq(items[0].id, 1)
+  Test.eq(items[0].pinned, true)
+  Test.eq(items[249].id, 250)
+  Test.eq(items[249].pinned, true)
+  Test.eq(items[9999].id, 10000)
+}
+
+test "reorderCatalogByMove shifts forward, backward, and leaves out-of-bounds unchanged" {
+  const items = generateCatalog(4)
+  const forward = reorderCatalogByMove(items, 0, 2)
+  Test.eq(forward[0].id, 2)
+  Test.eq(forward[1].id, 3)
+  Test.eq(forward[2].id, 1)
+  Test.eq(forward[3].id, 4)
+
+  const backward = reorderCatalogByMove(forward, 3, 1)
+  Test.eq(backward[0].id, 2)
+  Test.eq(backward[1].id, 4)
+  Test.eq(backward[2].id, 3)
+  Test.eq(backward[3].id, 1)
+
+  const unchanged = reorderCatalogByMove(items, -1, 2)
+  Test.eq(unchanged[0].id, 1)
+  Test.eq(unchanged[3].id, 4)
+}

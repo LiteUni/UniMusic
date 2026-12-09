@@ -1,0 +1,457 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Str from "std/string"
+import * as Int from "std/int"
+import * as Test from "std/test"
+import * as Catalog from "app/core/catalog"
+import * as Errors from "app/errors"
+import * as Library from "app/library/tracks"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import { SearchChunk, Track } from "app/types"
+import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
+
+export function selectActivePlatforms(
+  labels: Array<string>,
+  target: string,
+): Array<string> uses alloc {
+  if (target != "*") {
+    return [target]
+  }
+  let out: Array<string> = []
+  let i = 1
+  const count = Arrays.length(labels)
+  while (i < count) {
+    Arrays.push(mutable out, labels[i])
+    i = i + 1
+  }
+  return out
+}
+
+export function mergeChunksByPluginOrder(
+  orderedPlatforms: Array<string>,
+  chunks: Map<string, Array<Track>>,
+): Array<Track> uses alloc {
+  let seen: Map<string, bool> = Map {}
+  let lists: Array<Array<Track>> = []
+  let maxLen = 0
+  for (const platform of orderedPlatforms) {
+    if (chunks[platform] is Some(list)) {
+      let unique: Array<Track> = []
+      for (const track of list) {
+        const key = Library.trackKey(track)
+        if (seen[key] is None) {
+          seen[key] = true
+          Arrays.push(mutable unique, copy(track))
+        }
+      }
+      const len = Arrays.length(unique)
+      if (len > maxLen) {
+        maxLen = len
+      }
+      Arrays.push(mutable lists, unique)
+    }
+  }
+  let out: Array<Track> = []
+  let idx = 0
+  while (idx < maxLen) {
+    for (const list of lists) {
+      if (idx < Arrays.length(list)) {
+        Arrays.push(mutable out, copy(list[idx]))
+      }
+    }
+    idx = idx + 1
+  }
+  return out
+}
+
+function selectTargetsWithMore(
+  activePlatforms: Array<string>,
+  moreMap: Map<string, bool>,
+): Array<string> uses alloc {
+  let targets: Array<string> = []
+  for (const plat of activePlatforms) {
+    if (moreMap[plat] is Some(flag)) {
+      if (flag) {
+        Arrays.push(mutable targets, plat)
+      }
+    }
+  }
+  return targets
+}
+
+function applyChunkUpdate(
+  chunksCell: Cell<Map<string, Array<Track>>>,
+  moreCell: Cell<Map<string, bool>>,
+  chunk: SearchChunk,
+  append: bool,
+): int uses alloc {
+  let addedCount = 0
+  Cells.update(chunksCell, (m) => {
+    let next = copy(m)
+    if (append) {
+      let list = match (next[chunk.platform]) { Some(existing) => copy(existing), None => [] }
+      addedCount = Library.appendUniqueTracks(mutable list, chunk.data)
+      next[chunk.platform] = list
+    } else {
+      addedCount = Arrays.length(chunk.data)
+      next[chunk.platform] = copy(chunk.data)
+    }
+    return copy(next)
+  })
+  Cells.update(moreCell, (m) => {
+    let next = copy(m)
+    next[chunk.platform] = !chunk.isEnd && Arrays.length(chunk.data) > 0
+    return next
+  })
+  return addedCount
+}
+
+export struct SearchState {
+  app: AppState
+  query: Accessor<string>
+  setQuery: Setter<string>
+  tabIndex: Accessor<int>
+  setTabIndex: Setter<int>
+  tabLabels: Accessor<Array<string>>
+  selectedTabIndex: Accessor<int>
+  results: Accessor<Array<Track>>
+  setResults: Setter<Array<Track>>
+  selectedIndex: Accessor<int>
+  setSelectedIndex: Setter<int>
+  pendingCount: Accessor<int>
+  loadingMore: Accessor<bool>
+  hasMore: Accessor<bool>
+  errorText: Accessor<string>
+  rawErrorDetail: Accessor<string>
+  noPluginsError: Accessor<bool>
+  hasResultsSection: Accessor<bool>
+  runSearch: (term: string, chosenTabIdx: int) => void uses (io, alloc)
+  loadMoreSearch: () => void uses (io, alloc)
+  clearSearchState: () => void uses (io, alloc)
+  scheduleSearch: (raw: string, isSearchMode: bool) => void uses (io, alloc)
+  stepSelection: (delta: int, reveal: (int) => void uses (io, alloc)) => void uses (io, alloc)
+}
+
+export function createSearchState(
+  ui: Scope,
+  app: AppState,
+  escaping resetScrollView: () => void uses (io, alloc),
+): SearchState uses io, alloc {
+  const #[query, setQuery] = Ui.signal(ui, "")
+  const #[tabIndex, setTabIndex] = Ui.signal(ui, 0)
+  const emptyResults: Array<Track> = []
+  const #[results, setResults] = Ui.signal(ui, emptyResults)
+  const #[selectedIndex, setSelectedIndex] = Ui.signal(ui, 0)
+  const #[pendingCount, setPendingCount] = Ui.signal(ui, 0)
+  const #[loadingMore, setLoadingMore] = Ui.signal(ui, false)
+  const #[hasMore, setHasMore] = Ui.signal(ui, false)
+  const #[errorText, setErrorText] = Ui.signal(ui, "")
+  const #[rawErrorDetail, setRawErrorDetail] = Ui.signal(ui, "")
+  const #[noPluginsError, setNoPluginsError] = Ui.signal(ui, false)
+
+  const searchSeq: Cell<int> = Cells.create(0)
+  const searchPage: Cell<int> = Cells.create(1)
+  const emptyErrList: Array<string> = []
+  const failedErrors: Cell<Array<string>> = Cells.create(emptyErrList)
+  const emptyChunkMap: Map<string, Array<Track>> = Map {}
+  const chunksByPlatform: Cell<Map<string, Array<Track>>> = Cells.create(emptyChunkMap)
+  const emptyMoreMap: Map<string, bool> = Map {}
+  const hasMoreByPlatform: Cell<Map<string, bool>> = Cells.create(emptyMoreMap)
+  const searchSlot: ScopeSlot = Ui.createSlot(ui)
+  const loadMoreSlot: ScopeSlot = Ui.createSlot(ui)
+  const debouncer: Debouncer = App.debounce(ui, 250)
+
+  const stTabs = copy(app)
+  const tabLabels = Ui.memo(ui, (): Array<string> => {
+    let labels = ["全部"]
+    for (const plugin of stTabs.plugins.list()) {
+      if (plugin.enabled) {
+        Arrays.push(mutable labels, plugin.platform)
+      }
+    }
+    return labels
+  })
+  const selectedTabIndex = Ui.memo(ui, (): int => {
+    const len = Arrays.length(tabLabels())
+    return tabIndex() < len ? tabIndex() : 0
+  })
+  const refreshHasMore = (activePlatforms: Array<string>) => {
+    setHasMore(
+      Arrays.length(selectTargetsWithMore(activePlatforms, Cells.get(hasMoreByPlatform))) > 0,
+    )
+  }
+
+  const clearSearchState = () => {
+    App.cancelDebounce(debouncer)
+    Ui.resetSlot(searchSlot)
+    Ui.resetSlot(loadMoreSlot)
+    Cells.update(searchSeq, (n) => n + 1)
+    Cells.set(chunksByPlatform, Map<string, Array<Track>> {})
+    Cells.set(hasMoreByPlatform, Map<string, bool> {})
+    setPendingCount(0)
+    setLoadingMore(false)
+    setHasMore(false)
+    setErrorText("")
+    setResults([])
+    setSelectedIndex(0)
+  }
+
+  const runSearch = (term: string, chosenTabIdx: int) => {
+    let mySeq = 0
+    Cells.update(searchSeq, (n) => {
+      mySeq = n + 1
+      return mySeq
+    })
+    const currentSeq = mySeq
+
+    const labels = tabLabels()
+    const count = Arrays.length(labels)
+    const safeIdx = chosenTabIdx >= 0 && chosenTabIdx < count ? chosenTabIdx : 0
+    const target = safeIdx == 0 ? "*" : labels[safeIdx]
+    const expected = target == "*" ? count - 1 : 1
+    const activePlatforms = selectActivePlatforms(labels, target)
+
+    Ui.resetSlot(loadMoreSlot)
+    Cells.set(searchPage, 1)
+    Cells.set(chunksByPlatform, Map<string, Array<Track>> {})
+    Cells.set(hasMoreByPlatform, Map<string, bool> {})
+    const resetErrs: Array<string> = []
+    Cells.set(failedErrors, resetErrs)
+    setResults([])
+    setSelectedIndex(0)
+    setErrorText("")
+    setRawErrorDetail("")
+    setNoPluginsError(false)
+    setHasMore(false)
+    setLoadingMore(false)
+    resetScrollView()
+
+    if (expected <= 0) {
+      Ui.resetSlot(searchSlot)
+      setPendingCount(0)
+      setNoPluginsError(true)
+      setErrorText("没有已启用的音源插件，请先前往设置安装或启用")
+      return
+    }
+    setPendingCount(expected)
+
+    const _started = Ui.replaceSlot(searchSlot, (reqScope) => {
+      Catalog.search(
+        reqScope,
+        target,
+        term,
+        1,
+        "music",
+        (res) => {
+          if (Cells.get(searchSeq) != currentSeq) {
+            return
+          }
+          const left = pendingCount() - 1
+          setPendingCount(left > 0 ? left : 0)
+          match (res) {
+            Ok(chunk) => {
+              const _n = applyChunkUpdate(chunksByPlatform, hasMoreByPlatform, chunk, false)
+              refreshHasMore(activePlatforms)
+              const merged = mergeChunksByPluginOrder(activePlatforms, Cells.get(chunksByPlatform))
+              setResults(merged)
+              if (Arrays.length(merged) > 0) {
+                setErrorText("")
+                setRawErrorDetail("")
+                if (selectedIndex() >= Arrays.length(merged)) {
+                  setSelectedIndex(0)
+                }
+              }
+            }
+            Err(msg) => {
+              Cells.update(failedErrors, (list) => {
+                let next = copy(list)
+                Arrays.push(mutable next, msg)
+                return next
+              })
+            }
+          }
+          if (left <= 0 && Arrays.length(results()) == 0) {
+            const errs = Cells.get(failedErrors)
+            const failCount = Arrays.length(errs)
+            if (failCount > 0) {
+              let rawSummaries: Array<string> = []
+              for (const e of errs) {
+                Arrays.push(mutable rawSummaries, Errors.summarizeRawError(e))
+              }
+              setRawErrorDetail(Str.join(rawSummaries, "\n"))
+              if (target != "*") {
+                setErrorText(Errors.formatUserError(errs[0], ""))
+              } else {
+                const #[_p, body] = Errors.stripPlatformTag(errs[0])
+                const firstReason = Errors.formatUserError(body, "")
+                setErrorText(
+                  failCount >= expected
+                    ? `全部音源请求失败：${firstReason}`
+                    : `没有找到相关歌曲（${Int.toString(failCount)} 个音源请求失败：${firstReason}）`,
+                )
+              }
+            }
+          }
+        },
+      )
+      return 0
+    })
+  }
+
+  const loadMoreSearch = () => {
+    if (pendingCount() > 0 || loadingMore() || !hasMore()) {
+      return
+    }
+    const term = Str.trim(query())
+    if (term == "") {
+      return
+    }
+    const labels = tabLabels()
+    const safeIdx = selectedTabIndex()
+    const target = safeIdx == 0 ? "*" : labels[safeIdx]
+    const activePlatforms = selectActivePlatforms(labels, target)
+    const targets = selectTargetsWithMore(activePlatforms, Cells.get(hasMoreByPlatform))
+    if (Arrays.length(targets) == 0) {
+      setHasMore(false)
+      return
+    }
+
+    const currentSeq = Cells.get(searchSeq)
+    const nextPage = Cells.get(searchPage) + 1
+    Cells.set(searchPage, nextPage)
+    setLoadingMore(true)
+    const remaining: Cell<int> = Cells.create(Arrays.length(targets))
+    const pageAddedCount: Cell<int> = Cells.create(0)
+    const firstLoadMoreErr: Cell<string> = Cells.create("")
+    const stMore = copy(app)
+
+    const _started = Ui.replaceSlot(loadMoreSlot, (moreScope) => {
+      for (const plat of targets) {
+        const stCb = copy(stMore)
+        Catalog.search(
+          copy(moreScope),
+          plat,
+          term,
+          nextPage,
+          "music",
+          (res) => {
+            if (Cells.get(searchSeq) != currentSeq) {
+              return
+            }
+            match (res) {
+              Ok(chunk) => {
+                const addedNow = applyChunkUpdate(chunksByPlatform, hasMoreByPlatform, chunk, true)
+                if (addedNow > 0) {
+                  Cells.update(pageAddedCount, (n) => n + addedNow)
+                }
+                setResults(mergeChunksByPluginOrder(activePlatforms, Cells.get(chunksByPlatform)))
+              }
+              Err(msg) => {
+                if (Cells.get(firstLoadMoreErr) == "") {
+                  Cells.set(firstLoadMoreErr, Errors.formatUserError(msg, plat))
+                }
+              }
+            }
+            refreshHasMore(activePlatforms)
+            let left = 0
+            Cells.update(remaining, (n) => {
+              left = n - 1
+              return left
+            })
+            if (left <= 0) {
+              setLoadingMore(false)
+              const errNotice = Cells.get(firstLoadMoreErr)
+              if (Cells.get(pageAddedCount) == 0 && errNotice != "") {
+                Cells.set(searchPage, nextPage - 1)
+                State.showNotice(stCb, errNotice)
+              }
+            }
+          },
+        )
+      }
+      return 0
+    })
+  }
+
+  const hasResultsSection = Ui.memo(ui, (): bool => {
+    return Str.trim(query()) != "" ||
+      errorText() != "" ||
+      pendingCount() > 0 ||
+      Arrays.length(results()) > 0
+  })
+
+  const scheduleSearch = (raw: string, isSearchMode: bool) => {
+    setQuery(raw)
+    if (!isSearchMode) {
+      return
+    }
+    const trimmed = Str.trim(raw)
+    if (trimmed == "") {
+      clearSearchState()
+      return
+    }
+    const capturedTab = tabIndex()
+    App.scheduleDebounce(debouncer, () => runSearch(trimmed, capturedTab))
+  }
+
+  const stepSelection = (delta: int, reveal: (int) => void uses (io, alloc)) => {
+    const len = Arrays.length(results())
+    if (len > 0) {
+      const nextIdx = (selectedIndex() + delta + len) % len
+      setSelectedIndex(nextIdx)
+      reveal(nextIdx)
+    }
+  }
+
+  return SearchState {
+    app: copy(app),
+    query,
+    setQuery,
+    tabIndex,
+    setTabIndex,
+    tabLabels,
+    selectedTabIndex,
+    results,
+    setResults,
+    selectedIndex,
+    setSelectedIndex,
+    pendingCount,
+    loadingMore,
+    hasMore,
+    errorText,
+    rawErrorDetail,
+    noPluginsError,
+    hasResultsSection,
+    runSearch,
+    loadMoreSearch,
+    clearSearchState,
+    scheduleSearch,
+    stepSelection,
+  }
+}
+
+test "mergeChunksByPluginOrder interleaves tracks by plugin order and deduplicates" {
+  const track = (platform: string, id: string) => Track {
+    platform,
+    id,
+    title: `${platform}-${id}`,
+    artist: "A",
+  }
+  const chunks = Map {
+    "B": [track("B", "1"), track("B", "2")],
+    "A": [track("A", "1"), track("A", "1"), track("A", "2")],
+  }
+  const merged = mergeChunksByPluginOrder(["A", "B", "C"], chunks)
+  Test.eq(Arrays.length(merged), 4)
+  Test.eq(merged[0].platform, "A")
+  Test.eq(merged[1].platform, "B")
+  Test.eq(merged[2].platform, "A")
+  Test.eq(merged[2].id, "2")
+  Test.eq(merged[3].platform, "B")
+  Test.eq(merged[3].id, "2")
+}

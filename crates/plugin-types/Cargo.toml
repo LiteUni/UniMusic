@@ -1,0 +1,16 @@
+[package]
+name = "plugin-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+description = "Shared wire DTOs, quality negotiation, and response normalizers for UniMusic plugins"
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

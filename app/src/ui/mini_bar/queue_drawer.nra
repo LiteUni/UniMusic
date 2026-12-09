@@ -1,0 +1,175 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Track } from "app/types"
+import * as FlowVirtual from "sapling/flow/virtual"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, RowState, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export const QUEUE_ROW_HEIGHT = 48.0
+export const QUEUE_MAX_HEIGHT = 192.0
+export const QUEUE_HEADER_BLOCK_HEIGHT = 38.0
+
+export function buildQueueDrawer(
+  ui: Scope,
+  state: AppState,
+  queueOpen: Accessor<bool>,
+  closeQueue: Setter<bool>,
+): View uses io, alloc {
+  const st = copy(state)
+  const queueTracks = Ui.memo(ui, (): Array<Track> => copy(st.playback.queue().tracks))
+  const isCurrentIndex = Ui.selector(ui, st.playback.currentQueueIndex)
+
+  const headerLabel = Controls.text(
+    ui,
+    value: () => `播放列表 (${Int.toString(Arrays.length(st.playback.queue().tracks))})`,
+    font: FontStyle.Semibold,
+    size: 13.0,
+  )
+  const hintLabel = Controls.text(
+    ui,
+    value: () => "拖动可排序 · 双击播放",
+    size: 11.5,
+    color: ColorRole.Tertiary,
+  )
+  const clearBtn = Controls.button(
+    ui,
+    title: () => "清空",
+    style: ButtonStyle.Borderless,
+    onClick: () => {
+      Transport.clearQueue(st)
+      closeQueue(false)
+    },
+  )
+  const closeBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "chevron.down",
+    onClick: () => closeQueue(false),
+    size: 26.0,
+  )
+  const header = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [headerLabel, hintLabel, Layout.spacer(ui), clearBtn, closeBtn],
+  )
+  Modifiers.setSize(header, height: 28.0)
+
+  const qlist = FlowVirtual.virtualScrollList(
+    ui,
+    items: queueTracks,
+    key: (t) => Library.trackKey(t),
+    rowHeight: QUEUE_ROW_HEIGHT,
+    maxHeight: QUEUE_MAX_HEIGHT,
+    hoverRadius: 8.0,
+    overscanBehind: 6,
+    overscanAhead: 10,
+    onReorder: Some((fromIdx, toIdx) => Transport.moveInQueue(st, fromIdx, toIdx)),
+    render: (rowScope, trackAcc, indexAcc, _hoveredAcc) => {
+      const grip = Controls.imageSymbol(rowScope, () => "line.3.horizontal", size: 12.0)
+      const cover = Controls.imageUrl(
+        rowScope,
+        url: () => trackAcc().artwork,
+        size: 34.0,
+        cornerRadius: 7.0,
+        placeholderSymbol: "music.note",
+      )
+      const title = Controls.text(
+        rowScope,
+        value: () => trackAcc().title,
+        font: FontStyle.Medium,
+        size: 13.0,
+        maxLines: 1,
+      )
+      const artist = Controls.text(
+        rowScope,
+        value: () => trackAcc().artist,
+        size: 11.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      )
+      const textCol = Layout.vstack(
+        rowScope,
+        spacing: 2.0,
+        alignment: Alignment.Leading,
+        children: [title, artist],
+      )
+      const statusTag = Controls.text(
+        rowScope,
+        value: () => isCurrentIndex(indexAcc()) ? "正在播放" : trackAcc().platform,
+        size: 11.0,
+        color: ColorRole.Tertiary,
+        maxLines: 1,
+      )
+      Controls.setTextColor(rowScope, statusTag, () => (
+        isCurrentIndex(indexAcc())
+          ? ColorRole.Accent
+          : ColorRole.Tertiary
+      ))
+      const rmBtn = Glass.glassIconButton(
+        rowScope,
+        symbol: () => "xmark",
+        onClick: () => Transport.removeFromQueue(st, indexAcc()),
+        size: 26.0,
+      )
+      Modifiers.setTooltip(rmBtn, "移出队列")
+
+      const row = Layout.hstack(
+        rowScope,
+        spacing: 8.0,
+        alignment: Alignment.Center,
+        insets: Some(Insets { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 }),
+        children: [grip, cover, textCol, Layout.spacer(rowScope), statusTag, rmBtn],
+      )
+      Modifiers.setSize(row, height: QUEUE_ROW_HEIGHT)
+      Modifiers.setRowState(
+        rowScope,
+        row,
+        () => isCurrentIndex(indexAcc()) ? RowState.Selected : RowState.Idle,
+        cornerRadius: 8.0,
+      )
+      Modifiers.onDoubleClick(rowScope, row, () => Transport.playTrackAtQueueIndex(st, indexAcc()))
+      return row
+    },
+  )
+
+  const reveal = qlist.revealIndex
+  const setVp = qlist.list.setViewport
+  Ui.effect(ui, queueOpen, (open) => {
+    if (open) {
+      const idx = st.playback.queue().currentIndex
+      if (idx >= 0) {
+        const topY = Float.fromInt(idx) * QUEUE_ROW_HEIGHT
+        reveal(idx)
+        setVp(topY > 60.0 ? topY - 60.0 : 0.0, QUEUE_MAX_HEIGHT)
+      }
+    }
+  })
+
+  const rangeAcc = qlist.list.range
+  Ui.effect(
+    ui,
+    () => queueOpen() ? Some(#[rangeAcc(), queueTracks()]) : None,
+    (maybe) => {
+      if (maybe is Some(#[r, curTracks])) {
+        LibraryActions.preloadLocalRange(st, curTracks, r.start, r.end + 6)
+      }
+    },
+  )
+
+  return Layout.vstack(
+    ui,
+    spacing: 6.0,
+    insets: Some(Insets { top: 2.0, right: 4.0, bottom: 2.0, left: 4.0 }),
+    children: [header, qlist.view],
+  )
+}

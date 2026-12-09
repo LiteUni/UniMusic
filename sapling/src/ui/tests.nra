@@ -1,0 +1,470 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Ui from "sapling/ui"
+import { Accessor, Resolve, Resource, Scope, Setter } from "sapling/ui"
+import * as Test from "std/test"
+
+function pushLog(log: Cell<Array<string>>, entry: string) uses alloc {
+  Cells.update(log, (items) => {
+    let next = copy(items)
+    Arrays.push(mutable next, entry)
+    return next
+  })
+}
+
+test "signal deduplicates equal writes" {
+  const runs = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const #[count, setCount] = Ui.signal(s, 1)
+    Ui.effect(
+      s,
+      () => count(),
+      (_value) => {
+        Cells.update(runs, (n) => n + 1)
+      },
+    )
+    setCount(1)
+    setCount(2)
+    setCount(2)
+  })
+  Test.eq(Cells.get(runs), 2)
+  Ui.dispose(ui)
+}
+
+test "memo is lazy and cuts off unchanged derived values" {
+  const memoComputes = Cells.create(0)
+  const effectRuns = Cells.create(0)
+  let getter: Option<Accessor<bool>> = None
+  const ui = Ui.root((s) => {
+    const #[count, setCount] = Ui.signal(s, 1)
+    const isPositive = Ui.memo(s, () => {
+      Cells.update(memoComputes, (n) => n + 1)
+      return count() > 0
+    })
+    getter = Some(isPositive)
+    Test.eq(Cells.get(memoComputes), 0)
+    Ui.effect(
+      s,
+      () => isPositive(),
+      (_value) => {
+        Cells.update(effectRuns, (n) => n + 1)
+      },
+    )
+    Test.eq(Cells.get(memoComputes), 1)
+    Test.eq(Cells.get(effectRuns), 1)
+    setCount(2)
+    Test.eq(Cells.get(memoComputes), 2)
+    Test.eq(Cells.get(effectRuns), 1)
+    setCount(-1)
+    Test.eq(Cells.get(memoComputes), 3)
+    Test.eq(Cells.get(effectRuns), 2)
+  })
+  if (getter is Some(read)) {
+    Test.eq(read(), false)
+  }
+  Ui.dispose(ui)
+}
+
+test "effect tracks compute only and not apply" {
+  const runs = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const #[a, setA] = Ui.signal(s, 1)
+    const #[b, setB] = Ui.signal(s, 10)
+    Ui.effect(
+      s,
+      () => a(),
+      (_val) => {
+        const _ignored = b()
+        Cells.update(runs, (n) => n + 1)
+      },
+    )
+    Test.eq(Cells.get(runs), 1)
+    setB(20)
+    Test.eq(Cells.get(runs), 1)
+    setA(2)
+    Test.eq(Cells.get(runs), 2)
+  })
+  Ui.dispose(ui)
+}
+
+test "batch coalesces multiple signal writes" {
+  const runs = Cells.create(0)
+  const lastSum = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const #[a, setA] = Ui.signal(s, 1)
+    const #[b, setB] = Ui.signal(s, 2)
+    Ui.effect(s, () => a() + b(), (sum) => {
+      Cells.set(lastSum, sum)
+      Cells.update(runs, (n) => n + 1)
+    })
+    Test.eq(Cells.get(runs), 1)
+    Ui.batch(s, () => {
+      setA(10)
+      setB(20)
+    })
+    Test.eq(Cells.get(runs), 2)
+    Test.eq(Cells.get(lastSum), 30)
+  })
+  Ui.dispose(ui)
+}
+
+test "untrack prevents dependency subscription" {
+  const runs = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const #[tracked, setTracked] = Ui.signal(s, 1)
+    const #[ignored, setIgnored] = Ui.signal(s, 100)
+    Ui.effect(
+      s,
+      () => tracked() + Ui.untrack(s, () => ignored()),
+      (_sum) => {
+        Cells.update(runs, (n) => n + 1)
+      },
+    )
+    Test.eq(Cells.get(runs), 1)
+    setIgnored(200)
+    Test.eq(Cells.get(runs), 1)
+    setTracked(2)
+    Test.eq(Cells.get(runs), 2)
+  })
+  Ui.dispose(ui)
+}
+
+test "onCleanup runs in LIFO order and dispose stops future effects" {
+  const log: Cell<Array<string>> = Cells.create([])
+  const runs = Cells.create(0)
+  let setCountFn: Option<Setter<int>> = None
+  let childScope: Option<Scope> = None
+
+  const ui = Ui.root((s) => {
+    const #[count, setCount] = Ui.signal(s, 0)
+    setCountFn = Some(setCount)
+    const child = Ui.createScope(s, (c) => {
+      Ui.onCleanup(c, () => pushLog(log, "first"))
+      Ui.onCleanup(c, () => pushLog(log, "second"))
+      Ui.effect(
+        c,
+        () => count(),
+        (_value) => {
+          Cells.update(runs, (n) => n + 1)
+        },
+      )
+    })
+    childScope = Some(child)
+  })
+
+  Test.eq(Cells.get(runs), 1)
+  if (childScope is Some(c)) {
+    Ui.dispose(c)
+  }
+  Test.eq(Cells.get(log), ["second", "first"])
+  if (setCountFn is Some(setCount)) {
+    setCount(5)
+  }
+  Test.eq(Cells.get(runs), 1)
+  Ui.dispose(ui)
+}
+
+test "resource discards stale responses" {
+  const pending: Cell<Array<Resolve<string>>> = Cells.create([])
+  let readRes: Option<Accessor<Resource<string>>> = None
+  let setQueryFn: Option<Setter<Option<string>>> = None
+
+  const ui = Ui.root((s) => {
+    const #[query, setQuery] = Ui.signal<Option<string>>(s, None)
+    setQueryFn = Some(setQuery)
+    const res = Ui.resource<string, string>(s, query, (_q, resolve) => {
+      Cells.update(pending, (items) => {
+        let next = copy(items)
+        Arrays.push(mutable next, resolve)
+        return next
+      })
+    })
+    readRes = Some(res)
+  })
+
+  if (readRes is Some(res)) {
+    if (setQueryFn is Some(setQuery)) {
+      Test.eq(res(), Resource.Idle)
+      setQuery(Some("a"))
+      Test.eq(res(), Resource.Loading)
+      setQuery(Some("b"))
+      const callbacks = Cells.get(pending)
+      Test.eq(Arrays.length(callbacks), 2)
+      callbacks[0](Ok("stale-a"))
+      Test.eq(res(), Resource.Loading)
+      callbacks[1](Ok("fresh-b"))
+      Test.eq(res(), Resource.Ready("fresh-b"))
+    }
+  }
+  Ui.dispose(ui)
+}
+
+test "diamond dependency updates downstream once without glitches" {
+  const seen: Cell<Array<int>> = Cells.create([])
+  const ui = Ui.root((s) => {
+    const #[base, setBase] = Ui.signal(s, 2)
+    const left = Ui.memo(s, () => base() * 10)
+    const right = Ui.memo(s, () => base() + 1)
+    Ui.effect(s, () => left() + right(), (total) => {
+      Cells.update(seen, (items) => {
+        let next = copy(items)
+        Arrays.push(mutable next, total)
+        return next
+      })
+    })
+    setBase(3)
+  })
+  Test.eq(Cells.get(seen), [23, 34])
+  Ui.dispose(ui)
+}
+
+test "registerHandler dispatches inside batch and removes on dispose" {
+  const seen: Cell<Array<string>> = Cells.create([])
+  let handlerId = 0
+  let childScope: Option<Scope> = None
+  const ui = Ui.root((s) => {
+    const child = Ui.createScope(s, (c) => {
+      handlerId = Ui.registerHandler(c, (payload) => pushLog(seen, payload))
+    })
+    childScope = Some(child)
+    Ui.dispatchHandler(s, handlerId, "one")
+  })
+  if (childScope is Some(c)) {
+    Ui.dispose(c)
+  }
+  Ui.dispatchHandler(ui, handlerId, "after-dispose")
+  Test.eq(Cells.get(seen), ["one"])
+  Ui.dispose(ui)
+}
+
+test "registerOnceHandler runs only once and unregisterHandler cancels before invoke" {
+  const seen: Cell<Array<string>> = Cells.create([])
+  let onceId = 0
+  let cancelledId = 0
+  const ui = Ui.root((s) => {
+    onceId = Ui.registerOnceHandler(s, (payload) => pushLog(seen, payload))
+    cancelledId = Ui.registerHandler(s, (payload) => pushLog(seen, payload))
+  })
+  Ui.dispatchHandler(ui, onceId, "first")
+  Ui.dispatchHandler(ui, onceId, "second")
+  Ui.unregisterHandler(ui, cancelledId)
+  Ui.dispatchHandler(ui, cancelledId, "never")
+  Test.eq(Cells.get(seen), ["first"])
+  Ui.dispose(ui)
+}
+
+test "ScopeSlot replaces previous child and cleans up on parent dispose" {
+  const log: Cell<Array<string>> = Cells.create([])
+  const ui = Ui.root((s) => {
+    const slot = Ui.createSlot(s)
+    const firstVal = Ui.replaceSlot(slot, (child) => {
+      Ui.onCleanup(child, () => pushLog(log, "dispose-1"))
+      return 1
+    })
+    Test.eq(firstVal, 1)
+    const secondVal = Ui.replaceSlot(slot, (child) => {
+      Ui.onCleanup(child, () => pushLog(log, "dispose-2"))
+      return 2
+    })
+    Test.eq(secondVal, 2)
+    Test.eq(Cells.get(log), ["dispose-1"])
+  })
+  Ui.dispose(ui)
+  Test.eq(Cells.get(log), ["dispose-1", "dispose-2"])
+}
+
+test "effect skips apply when computed value is unchanged" {
+  const computeRuns = Cells.create(0)
+  const applyRuns = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const #[count, setCount] = Ui.signal(s, 1)
+    Ui.effect(
+      s,
+      () => {
+        Cells.update(computeRuns, (n) => n + 1)
+        return count() > 0
+      },
+      (_positive) => {
+        Cells.update(applyRuns, (n) => n + 1)
+      },
+    )
+    Test.eq(Cells.get(computeRuns), 1)
+    Test.eq(Cells.get(applyRuns), 1)
+    setCount(2)
+    Test.eq(Cells.get(computeRuns), 2)
+    Test.eq(Cells.get(applyRuns), 1)
+    setCount(-3)
+    Test.eq(Cells.get(computeRuns), 3)
+    Test.eq(Cells.get(applyRuns), 2)
+  })
+  Ui.dispose(ui)
+}
+
+test "selector wakes only previous and next matching keys and disposes cleanly" {
+  const evals = Cells.create(0)
+  let setSelectedFn: Option<Setter<int>> = None
+  let thirdScope: Option<Scope> = None
+
+  const ui = Ui.root((s) => {
+    const #[selected, setSelected] = Ui.signal(s, 1)
+    setSelectedFn = Some(setSelected)
+    const isSelected = Ui.selector(s, selected)
+    let key = 1
+    while (key <= 50) {
+      const targetKey = key
+      const child = Ui.createScope(s, (c) => {
+        Ui.effect(
+          c,
+          () => {
+            Cells.update(evals, (n) => n + 1)
+            return isSelected(targetKey)
+          },
+          (_active) => {},
+        )
+      })
+      if (targetKey == 3) {
+        thirdScope = Some(child)
+      }
+      key = key + 1
+    }
+  })
+
+  Test.eq(Cells.get(evals), 50)
+  if (setSelectedFn is Some(setSelected)) {
+    setSelected(2)
+    Test.eq(Cells.get(evals), 52)
+    setSelected(3)
+    Test.eq(Cells.get(evals), 54)
+    setSelected(3)
+    Test.eq(Cells.get(evals), 54)
+    if (thirdScope is Some(c3)) {
+      Ui.dispose(c3)
+    }
+    setSelected(4)
+    Test.eq(Cells.get(evals), 55)
+  }
+  Ui.dispose(ui)
+}
+
+test "reactiveSet notifies only affected key observers and size observers" {
+  const aHits = Cells.create(0)
+  const bHits = Cells.create(0)
+  const cHits = Cells.create(0)
+  const sizeHits = Cells.create(0)
+  let setRef: Option<Ui.ReactiveSet<string>> = None
+
+  const ui = Ui.root((s) => {
+    const keys = Ui.reactiveSet(s, ["a", "b"])
+    setRef = Some(keys)
+    Ui.effect(s, () => Ui.setHas(keys, "a"), (_v) => Cells.update(aHits, (n) => n + 1))
+    Ui.effect(s, () => Ui.setHas(keys, "b"), (_v) => Cells.update(bHits, (n) => n + 1))
+    Ui.effect(s, () => Ui.setHas(keys, "c"), (_v) => Cells.update(cHits, (n) => n + 1))
+    Ui.effect(s, () => Ui.setSize(keys), (_n) => Cells.update(sizeHits, (n) => n + 1))
+  })
+
+  Test.eq(Cells.get(aHits), 1)
+  Test.eq(Cells.get(bHits), 1)
+  Test.eq(Cells.get(cHits), 1)
+  Test.eq(Cells.get(sizeHits), 1)
+
+  if (setRef is Some(keys)) {
+    Test.eq(Ui.setAdd(keys, "c"), true)
+    Test.eq(Cells.get(aHits), 1)
+    Test.eq(Cells.get(bHits), 1)
+    Test.eq(Cells.get(cHits), 2)
+    Test.eq(Cells.get(sizeHits), 2)
+
+    Test.eq(Ui.setAdd(keys, "c"), false)
+    Test.eq(Cells.get(cHits), 2)
+    Test.eq(Cells.get(sizeHits), 2)
+
+    Test.eq(Ui.setToggle(keys, "b"), false)
+    Test.eq(Cells.get(aHits), 1)
+    Test.eq(Cells.get(bHits), 2)
+    Test.eq(Cells.get(cHits), 2)
+    Test.eq(Cells.get(sizeHits), 3)
+
+    Ui.setReplace(keys, ["a", "d"])
+    Test.eq(Cells.get(aHits), 1)
+    Test.eq(Cells.get(bHits), 2)
+    Test.eq(Cells.get(cHits), 3)
+    Test.eq(Cells.get(sizeHits), 3)
+    assert(Ui.setHas(keys, "d"))
+    Test.eq(Arrays.length(Ui.setValues(keys)), 2)
+  }
+  Ui.dispose(ui)
+}
+
+test "cascading writes inside effect apply run in waves without reentrant preemption or outer tracking" {
+  const log: Cell<Array<string>> = Cells.create([])
+  let setTriggerFn: Option<Setter<int>> = None
+  let setIgnoredFn: Option<Setter<int>> = None
+
+  const ui = Ui.root((s) => {
+    const #[trigger, setTrigger] = Ui.signal(s, 0)
+    const #[step, setStep] = Ui.signal(s, 0)
+    const #[ignored, setIgnored] = Ui.signal(s, 10)
+    setTriggerFn = Some(setTrigger)
+    setIgnoredFn = Some(setIgnored)
+
+    Ui.effect(s, trigger, (val) => {
+      const _unused = ignored()
+      setStep(val * 10)
+      pushLog(log, "first-apply")
+    })
+    Ui.effect(s, trigger, (_val) => pushLog(log, "second-apply"))
+    Ui.effect(s, step, (_val) => pushLog(log, "step-apply"))
+  })
+
+  const emptyLog: Array<string> = []
+  Cells.set(log, emptyLog)
+  if (setTriggerFn is Some(setTrigger)) {
+    setTrigger(1)
+  }
+  Test.eq(Cells.get(log), ["first-apply", "second-apply", "step-apply"])
+
+  if (setIgnoredFn is Some(setIgnored)) {
+    setIgnored(20)
+  }
+  Test.eq(Cells.get(log), ["first-apply", "second-apply", "step-apply"])
+  Ui.dispose(ui)
+}
+
+test "dynamic dependencies preserve active branches and prune dropped ones" {
+  const runs = Cells.create(0)
+  let setUseLeftFn: Option<Setter<bool>> = None
+  let setLeftFn: Option<Setter<int>> = None
+  let setRightFn: Option<Setter<int>> = None
+
+  const ui = Ui.root((s) => {
+    const #[useLeft, setUseLeft] = Ui.signal(s, true)
+    const #[left, setLeft] = Ui.signal(s, 1)
+    const #[right, setRight] = Ui.signal(s, 100)
+    setUseLeftFn = Some(setUseLeft)
+    setLeftFn = Some(setLeft)
+    setRightFn = Some(setRight)
+
+    const branchVal = Ui.memo(s, () => useLeft() ? left() : right())
+    Ui.effect(s, branchVal, (_v) => Cells.update(runs, (n) => n + 1))
+  })
+
+  Test.eq(Cells.get(runs), 1)
+  if (setUseLeftFn is Some(setUseLeft)) {
+    if (setLeftFn is Some(setLeft)) {
+      if (setRightFn is Some(setRight)) {
+        setRight(200)
+        Test.eq(Cells.get(runs), 1)
+        setLeft(2)
+        Test.eq(Cells.get(runs), 2)
+        setUseLeft(false)
+        Test.eq(Cells.get(runs), 3)
+        setLeft(3)
+        Test.eq(Cells.get(runs), 3)
+        setRight(300)
+        Test.eq(Cells.get(runs), 4)
+      }
+    }
+  }
+  Ui.dispose(ui)
+}

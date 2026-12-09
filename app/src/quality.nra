@@ -1,0 +1,320 @@
+import * as Arrays from "std/array"
+import * as Test from "std/test"
+import { AppSettings, PluginInfo } from "app/types"
+
+const QUALITY_LADDER = [
+  "32k",
+  "64k",
+  "96k",
+  "128k",
+  "192k",
+  "256k",
+  "320k",
+  "flac",
+  "flac24bit",
+  "hires",
+  "vinyl",
+  "dolby",
+  "atmos",
+  "atmos_plus",
+  "master",
+]
+
+export function normalizeQuality(quality: string): string {
+  if (quality == "low") {
+    return "128k"
+  }
+  if (quality == "standard") {
+    return "320k"
+  }
+  if (quality == "high") {
+    return "flac"
+  }
+  if (quality == "super") {
+    return "flac24bit"
+  }
+  return quality
+}
+
+export function qualityLabel(quality: string): string {
+  const norm = normalizeQuality(quality)
+  if (norm == "32k") {
+    return "流畅 32K"
+  }
+  if (norm == "64k") {
+    return "流畅 64K"
+  }
+  if (norm == "96k") {
+    return "流畅 96K"
+  }
+  if (norm == "128k") {
+    return "标准 128K"
+  }
+  if (norm == "192k") {
+    return "中等 192K"
+  }
+  if (norm == "256k") {
+    return "高品 256K"
+  }
+  if (norm == "320k") {
+    return "高清 320K"
+  }
+  if (norm == "flac") {
+    return "无损 FLAC"
+  }
+  if (norm == "flac24bit") {
+    return "超清 24bit"
+  }
+  if (norm == "hires") {
+    return "高解析 Hi-Res"
+  }
+  if (norm == "vinyl") {
+    return "黑胶 Vinyl"
+  }
+  if (norm == "dolby") {
+    return "空间音频 Dolby"
+  }
+  if (norm == "atmos") {
+    return "空间音频 Atmos"
+  }
+  if (norm == "atmos_plus") {
+    return "空间音频 Atmos 2.0"
+  }
+  if (norm == "master") {
+    return "臻品母带 Master"
+  }
+  return norm
+}
+
+export function shortQualityLabel(quality: string): string {
+  const norm = normalizeQuality(quality)
+  if (norm == "32k") {
+    return "32K"
+  }
+  if (norm == "64k") {
+    return "64K"
+  }
+  if (norm == "96k") {
+    return "96K"
+  }
+  if (norm == "128k") {
+    return "128K"
+  }
+  if (norm == "192k") {
+    return "192K"
+  }
+  if (norm == "256k") {
+    return "256K"
+  }
+  if (norm == "320k") {
+    return "320K"
+  }
+  if (norm == "flac") {
+    return "FLAC"
+  }
+  if (norm == "flac24bit") {
+    return "24bit"
+  }
+  if (norm == "hires") {
+    return "Hi-Res"
+  }
+  if (norm == "vinyl") {
+    return "Vinyl"
+  }
+  if (norm == "dolby") {
+    return "Dolby"
+  }
+  if (norm == "atmos") {
+    return "Atmos"
+  }
+  if (norm == "atmos_plus") {
+    return "Atmos+"
+  }
+  if (norm == "master") {
+    return "母带"
+  }
+  return norm == "" ? "音质" : norm
+}
+
+export function pluginSupportedQualities(
+  plugins: Array<PluginInfo>,
+  platform: string,
+): Array<string> uses alloc {
+  for (const p of plugins) {
+    if (p.platform == platform) {
+      return sortQualities(p.supportedQualities)
+    }
+  }
+  return []
+}
+
+function ladderIndex(quality: string): int {
+  for (const #[idx, q] of Arrays.entries(QUALITY_LADDER)) {
+    if (q == quality) {
+      return idx
+    }
+  }
+  return Arrays.length(QUALITY_LADDER)
+}
+
+function containsQuality(list: Array<string>, target: string): bool {
+  for (const q of list) {
+    if (q == target) {
+      return true
+    }
+  }
+  return false
+}
+
+export function sortQualities(list: Array<string>): Array<string> uses alloc {
+  let out: Array<string> = []
+  for (const raw of list) {
+    if (raw == "") {
+      continue
+    }
+    const norm = normalizeQuality(raw)
+    if (!containsQuality(out, norm)) {
+      Arrays.push(mutable out, norm)
+    }
+  }
+  let i = 1
+  const len = Arrays.length(out)
+  while (i < len) {
+    const cur = out[i]
+    const curRank = ladderIndex(cur)
+    let j = i - 1
+    while (j >= 0 && ladderIndex(out[j]) > curRank) {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = cur
+    i = i + 1
+  }
+  return out
+}
+
+export function commonQualities(plugins: Array<PluginInfo>): Array<string> uses alloc {
+  let candidates: Array<Array<string>> = []
+  for (const p of plugins) {
+    if (p.enabled && Arrays.length(p.supportedQualities) > 0) {
+      Arrays.push(mutable candidates, sortQualities(p.supportedQualities))
+    }
+  }
+  if (Arrays.length(candidates) == 0) {
+    for (const p of plugins) {
+      if (Arrays.length(p.supportedQualities) > 0) {
+        Arrays.push(mutable candidates, sortQualities(p.supportedQualities))
+      }
+    }
+  }
+  if (Arrays.length(candidates) == 0) {
+    return []
+  }
+
+  let acc = copy(candidates[0])
+  let idx = 1
+  const count = Arrays.length(candidates)
+  while (idx < count) {
+    let next: Array<string> = []
+    for (const q of acc) {
+      if (containsQuality(candidates[idx], q)) {
+        Arrays.push(mutable next, q)
+      }
+    }
+    acc = copy(next)
+    idx = idx + 1
+  }
+  if (Arrays.length(acc) > 0) {
+    return acc
+  }
+
+  let unionList: Array<string> = []
+  for (const list of candidates) {
+    for (const q of list) {
+      Arrays.push(mutable unionList, q)
+    }
+  }
+  return sortQualities(unionList)
+}
+
+export function resolveEffectiveDefault(savedDefault: string, common: Array<string>): string {
+  const norm = savedDefault == "" ? "320k" : normalizeQuality(savedDefault)
+  if (Arrays.length(common) == 0 || containsQuality(common, norm)) {
+    return norm
+  }
+  const targetRank = ladderIndex(norm)
+  let best = common[0]
+  for (const q of common) {
+    if (ladderIndex(q) <= targetRank) {
+      best = q
+    }
+  }
+  return best
+}
+
+export function resolveTrackQuality(
+  settings: AppSettings,
+  plugins: Array<PluginInfo>,
+  platform: string,
+): string uses alloc {
+  for (const p of plugins) {
+    if (p.platform == platform) {
+      if (p.preferredQuality is Some(pq)) {
+        if (pq != "") {
+          return normalizeQuality(pq)
+        }
+      }
+    }
+  }
+  return resolveEffectiveDefault(settings.defaultQuality, commonQualities(plugins))
+}
+
+function makePlugin(
+  platform: string,
+  enabled: bool,
+  qualities: Array<string>,
+  preferred: Option<string> = None,
+): PluginInfo {
+  return PluginInfo {
+    platform,
+    version: None,
+    author: None,
+    kind: "js",
+    enabled,
+    userVariables: [],
+    variables: [],
+    supportedQualities: copy(qualities),
+    preferredQuality: preferred,
+    updatable: false,
+    error: None,
+  }
+}
+
+test "commonQualities returns empty with no quality-capable sources and intersects enabled ones" {
+  Test.eq(Arrays.length(commonQualities([])), 0)
+  Test.eq(Arrays.length(commonQualities([makePlugin("Wasm", true, [])])), 0)
+
+  const wy = makePlugin("wy", true, [
+    "128k",
+    "320k",
+    "flac",
+    "hires",
+    "atmos",
+    "master",
+    "flac24bit",
+  ])
+  const qs = makePlugin("qs", true, ["32k", "64k", "128k", "256k", "320k", "flac"])
+  const common = commonQualities([wy, qs])
+  Test.eq(common, ["128k", "320k", "flac"])
+  Test.eq(resolveEffectiveDefault("high", common), "flac")
+  Test.eq(resolveEffectiveDefault("master", common), "flac")
+  Test.eq(resolveEffectiveDefault("32k", common), "128k")
+}
+
+test "resolveTrackQuality prefers per-plugin override over shared default" {
+  const p1 = makePlugin("wy", true, ["128k", "320k", "flac", "master"], Some("master"))
+  const p2 = makePlugin("qs", true, ["128k", "320k", "flac"], None)
+  const settings = AppSettings { defaultQuality: "high" }
+  Test.eq(resolveTrackQuality(settings, [p1, p2], "wy"), "master")
+  Test.eq(resolveTrackQuality(settings, [p1, p2], "qs"), "flac")
+}

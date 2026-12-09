@@ -1,0 +1,17 @@
+[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+sapling = { workspace = true }
+
+[c]
+sources = ["native/*.m"]
+include = ["native"]
+
+[link]
+search = ["../target/release"]
+
+[[binary]]
+name = "UniMusic"
+entry = "main.run"

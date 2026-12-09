@@ -1,0 +1,375 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Format from "app/format"
+import * as Hotkey from "app/hotkey"
+import { HotkeyBinding } from "app/hotkey"
+import * as Storage from "app/library/storage"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import * as Dialogs from "sapling/dialogs"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import { Alignment, ButtonStyle, ColorRole, Insets, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+function findQualityIndex(list: Array<string>, target: string): int {
+  for (const #[idx, q] of Arrays.entries(list)) {
+    if (q == target) {
+      return idx
+    }
+  }
+  return 0
+}
+
+function toggleSettingRow(
+  ui: Scope,
+  title: string,
+  escaping checked: () => bool uses alloc,
+  escaping onChange: (on: bool) => void uses (io, alloc),
+): View uses io, alloc {
+  return Layout.hstack(ui, spacing: 12.0, children: [
+    Controls.text(ui, value: () => title),
+    Layout.spacer(ui),
+    Controls.toggle(ui, checked: checked, onChange: onChange),
+  ])
+}
+
+function renderLocalPathRow(
+  rowScope: Scope,
+  symbolName: string,
+  escaping pathAcc: () => string uses alloc,
+  escaping showDivider: () => bool uses alloc,
+  escaping onRemove: (path: string) => void uses (io, alloc),
+): View uses io, alloc {
+  const initialPath = Ui.untrack(rowScope, pathAcc)
+  const icon = Controls.imageSymbol(rowScope, symbol: () => symbolName, size: 15.0)
+  const pathText = Controls.text(
+    rowScope,
+    value: pathAcc,
+    size: 13.0,
+    color: ColorRole.Primary,
+    maxLines: 1,
+  )
+  Modifiers.setTooltip(pathText, initialPath)
+
+  const openBtn = Controls.button(
+    rowScope,
+    title: () => "打开",
+    style: ButtonStyle.Borderless,
+    onClick: () => {
+      const _opened = Dialogs.revealInFinder(initialPath)
+    },
+  )
+  const removeBtn = Controls.button(
+    rowScope,
+    title: () => "移除",
+    style: ButtonStyle.Borderless,
+    onClick: () => onRemove(initialPath),
+  )
+
+  const row = Layout.hstack(
+    rowScope,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 }),
+    children: [icon, pathText, Layout.spacer(rowScope), openBtn, removeBtn],
+  )
+  const sep = Layout.divider(rowScope)
+  Modifiers.setHidden(rowScope, sep, () => !showDivider())
+  return Layout.vstack(rowScope, spacing: 0.0, children: [row, sep])
+}
+
+export function buildGeneralTab(
+  ui: Scope,
+  state: AppState,
+  hotkeys: HotkeyBinding,
+): View uses io, alloc {
+  const st = copy(state)
+  const loginRow = toggleSettingRow(
+    ui,
+    "开机启动",
+    () => st.library.settings().launchAtLogin,
+    (on) => LibraryActions.setLaunchAtLogin(st, on),
+  )
+  const lyricRow = toggleSettingRow(
+    ui,
+    "状态栏显示歌词",
+    () => st.library.settings().statusBarLyrics,
+    (on) => LibraryActions.toggleStatusBarLyrics(st, on),
+  )
+  const lyricTransRow = toggleSettingRow(
+    ui,
+    "状态栏歌词显示翻译",
+    () => st.library.settings().statusBarLyricTranslation,
+    (on) => LibraryActions.toggleStatusBarTranslation(st, on),
+  )
+  const lyricTransSection = Glass.collapsible(
+    ui,
+    lyricTransRow,
+    expanded: () => st.library.settings().statusBarLyrics,
+  )
+
+  const commonMemo = Ui.memo(ui, () => Quality.commonQualities(st.plugins.list()))
+  const qualityRow = Layout.hstack(ui, spacing: 12.0, children: [
+    Controls.text(ui, value: () => "默认音质"),
+    Layout.spacer(ui),
+    Controls.popup(
+      ui,
+      items: () => {
+        let labels: Array<string> = []
+        for (const q of commonMemo()) {
+          Arrays.push(mutable labels, Quality.qualityLabel(q))
+        }
+        return labels
+      },
+      selected: () => {
+        const list = commonMemo()
+        const effective = Quality.resolveEffectiveDefault(
+          st.library.settings().defaultQuality,
+          list,
+        )
+        return findQualityIndex(list, effective)
+      },
+      onSelect: (idx) => {
+        const list = commonMemo()
+        if (idx >= 0 && idx < Arrays.length(list)) {
+          LibraryActions.setDefaultQuality(st, list[idx])
+        }
+      },
+    ),
+  ])
+  Modifiers.setHidden(ui, qualityRow, () => Arrays.length(commonMemo()) == 0)
+
+  const dlDirRow = Layout.hstack(ui, spacing: 8.0, children: [
+    Controls.text(ui, value: () => "下载保存目录"),
+    Layout.spacer(ui),
+    Controls.text(
+      ui,
+      value: () => Storage.effectiveDownloadDir(st.library.settings()),
+      size: 12.5,
+      color: ColorRole.Secondary,
+      maxLines: 1,
+    ),
+    Controls.button(
+      ui,
+      title: () => "更改…",
+      style: ButtonStyle.Accessory,
+      onClick: () => {
+        if (Dialogs.pickDirectory(title: "选择下载保存目录", canCreate: true) is Some(dir)) {
+          LibraryActions.setDownloadDir(st, dir)
+        }
+      },
+    ),
+    Controls.button(
+      ui,
+      title: () => "打开",
+      style: ButtonStyle.Borderless,
+      onClick: () => {
+        const _opened = Dialogs.revealInFinder(Storage.effectiveDownloadDir(st.library.settings()))
+      },
+    ),
+  ])
+
+  const cacheDecreaseBtn = Controls.button(
+    ui,
+    title: () => "−",
+    style: ButtonStyle.Accessory,
+    onClick: () => LibraryActions.adjustCacheLimit(st, -1),
+  )
+  Controls.setButtonEnabled(ui, cacheDecreaseBtn, () => st.library.cacheStats().maxBytes > 0)
+  Modifiers.setTooltip(cacheDecreaseBtn, "减小缓存上限")
+
+  const cacheIncreaseBtn = Controls.button(
+    ui,
+    title: () => "+",
+    style: ButtonStyle.Accessory,
+    onClick: () => LibraryActions.adjustCacheLimit(st, 1),
+  )
+  Controls.setButtonEnabled(
+    ui,
+    cacheIncreaseBtn,
+    () => st.library.cacheStats().maxBytes < Format.MAX_CACHE_LIMIT_BYTES,
+  )
+  Modifiers.setTooltip(cacheIncreaseBtn, "增大缓存上限")
+
+  const cacheClearBtn = Controls.button(
+    ui,
+    title: () => "清空",
+    style: ButtonStyle.Borderless,
+    onClick: () => LibraryActions.clearAudioCache(st),
+  )
+  Controls.setButtonEnabled(ui, cacheClearBtn, () => st.library.cacheStats().entryCount > 0)
+
+  const cacheRow = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.text(ui, value: () => "播放缓存"),
+      Controls.text(
+        ui,
+        value: () => Format.formatCacheUsage(st.library.cacheStats()),
+        size: 12.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      ),
+      Layout.spacer(ui),
+      Controls.text(
+        ui,
+        value: () => {
+          const maxBytes = st.library.cacheStats().maxBytes
+          return maxBytes <= 0 ? "已关闭" : `上限 ${Format.formatCacheLimit(maxBytes)}`
+        },
+        size: 12.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      ),
+      cacheDecreaseBtn,
+      cacheIncreaseBtn,
+      cacheClearBtn,
+    ],
+  )
+  const cacheHint = Controls.text(
+    ui,
+    value: () => "首次缓存保留 3 天，每次播放自动续期；播放满 20 次晋升为 180 天长效缓存",
+    size: 11.5,
+    color: ColorRole.Tertiary,
+    maxLines: 1,
+  )
+  const cacheSection = Layout.vstack(ui, spacing: 6.0, children: [cacheRow, cacheHint])
+
+  const hasCustomLocal = Ui.memo(
+    ui,
+    () =>
+      (Arrays.length(st.library.settings().localFolders) > 0 ||
+        Arrays.length(st.library.settings().localFiles) > 0),
+  )
+
+  const localClearBtn = Controls.button(
+    ui,
+    title: () => "清空",
+    style: ButtonStyle.Borderless,
+    onClick: () => LibraryActions.clearLocalSources(st),
+  )
+  Modifiers.setHidden(ui, localClearBtn, () => !hasCustomLocal())
+
+  const localHeaderRow = Layout.hstack(ui, spacing: 8.0, children: [
+    Controls.text(ui, value: () => "本地音乐目录"),
+    Controls.text(
+      ui,
+      value: () => (
+        st.library.localScanning()
+          ? "正在后台扫描…"
+          : `共 ${Int.toString(Arrays.length(st.library.localTracks()))} 首`
+      ),
+      size: 12.5,
+      color: ColorRole.Secondary,
+      maxLines: 1,
+    ),
+    Layout.spacer(ui),
+    Controls.button(
+      ui,
+      title: () => "添加目录…",
+      style: ButtonStyle.Accessory,
+      onClick: () => {
+        if (Dialogs.pickDirectory(title: "选择本地音乐目录", canCreate: false) is Some(dir)) {
+          LibraryActions.addLocalFolder(st, dir)
+        }
+      },
+    ),
+    localClearBtn,
+  ])
+
+  const localListBody = Flow.showOr(
+    ui,
+    when: hasCustomLocal,
+    child: (listScope) => {
+      const foldersView = Flow.each(
+        listScope,
+        items: () => st.library.settings().localFolders,
+        key: (dir) => dir,
+        render: (rowScope, dirAcc, idxAcc) => renderLocalPathRow(
+          rowScope,
+          "folder",
+          dirAcc,
+          () =>
+            (idxAcc() + 1 < Arrays.length(st.library.settings().localFolders) ||
+              Arrays.length(st.library.settings().localFiles) > 0),
+          (p) => LibraryActions.removeLocalFolder(st, p),
+        ),
+      )
+      const filesView = Flow.each(
+        listScope,
+        items: () => st.library.settings().localFiles,
+        key: (filePath) => filePath,
+        render: (rowScope, fileAcc, idxAcc) => renderLocalPathRow(
+          rowScope,
+          "music.note",
+          fileAcc,
+          () => idxAcc() + 1 < Arrays.length(st.library.settings().localFiles),
+          (p) => LibraryActions.removeLocalFile(st, p),
+        ),
+      )
+      return Glass.surface(
+        listScope,
+        child: Layout.vstack(listScope, spacing: 0.0, children: [foldersView, filesView]),
+        cornerRadius: 10.0,
+      )
+    },
+    fallback: (emptyScope) => Controls.text(
+      emptyScope,
+      value: () => "默认扫描下载保存目录，点击「添加目录…」可管理多个本地音乐文件夹",
+      size: 11.5,
+      color: ColorRole.Tertiary,
+      maxLines: 1,
+    ),
+  )
+
+  const hk = copy(hotkeys)
+  const hotkeyRow = Layout.hstack(ui, spacing: 12.0, children: [
+    Controls.text(ui, value: () => "全局搜索快捷键"),
+    Layout.spacer(ui),
+    Controls.shortcutRecorder(
+      ui,
+      display: () => {
+        const cur = st.library.settings()
+        return Hotkey.formatHotkey(cur.hotkeyModifiers, cur.hotkeyLabel)
+      },
+      prompt: "请按下快捷键…",
+      onRecord: (code, mods, label) => {
+        const cur = st.library.settings()
+        if (code == cur.hotkeyKeyCode && mods == cur.hotkeyModifiers) {
+          return
+        }
+        if (Hotkey.register(hk, code, mods)) {
+          LibraryActions.setHotkey(st, code, mods, label)
+        } else {
+          Dialogs.showAlert("快捷键不可用", message: "该组合键可能已被系统或其他应用占用")
+        }
+      },
+    ),
+  ])
+
+  const formStack = Layout.vstack(
+    ui,
+    spacing: 14.0,
+    insets: Some(Insets { top: 20.0, right: 24.0, bottom: 20.0, left: 24.0 }),
+    children: [
+      loginRow,
+      lyricRow,
+      lyricTransSection,
+      qualityRow,
+      dlDirRow,
+      cacheSection,
+      Layout.vstack(ui, spacing: 6.0, children: [localHeaderRow, localListBody]),
+      hotkeyRow,
+      Layout.spacer(ui),
+    ],
+  )
+  return Layout.scroll(ui, child: formStack, maxHeight: 380.0)
+}

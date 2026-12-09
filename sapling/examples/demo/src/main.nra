@@ -1,0 +1,137 @@
+import * as Int from "std/int"
+import * as App from "sapling/app"
+import * as Ui from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets } from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+import * as Windows from "sapling/windows"
+
+export function run(args: Array<string>): int {
+  App.init(policy: App.ActivationPolicy.Regular)
+  App.installStandardMenu()
+
+  const ui = Ui.root((s) => {
+    const #[count, setCount] = Ui.signal(s, 0)
+    const #[step, setStep] = Ui.signal(s, 1)
+    const decrement = () => setCount(count() - step())
+    const increment = () => setCount(count() + step())
+    const resetCount = () => setCount(0)
+    const summary = Ui.memo(s, () => `Step ±${Int.toString(step())} · Shortcuts: ⌘-  ⌘=  ⌘0`)
+
+    const stepStrip = Components.pillStrip(
+      s,
+      items: [#[1, "±1"], #[5, "±5"], #[10, "±10"]],
+      selected: step,
+      onSelect: (nextStep) => setStep(nextStep),
+      cornerRadius: 12.0,
+    )
+    const stepRow = Layout.hstack(
+      s,
+      spacing: 8.0,
+      alignment: Alignment.Center,
+      children: [Layout.spacer(s), stepStrip, Layout.spacer(s)],
+    )
+
+    const countLabel = Controls.text(
+      s,
+      value: () => Int.toString(count()),
+      font: FontStyle.Monospaced,
+      size: 44.0,
+      maxLines: 1,
+    )
+
+    const decBtn = Glass.glassIconButton(s, symbol: () => "minus", onClick: decrement, size: 36.0)
+    Modifiers.setTooltip(decBtn, "Decrement (⌘-)")
+
+    const resetBtn = Controls.button(
+      s,
+      title: () => "Reset",
+      style: ButtonStyle.Accessory,
+      onClick: resetCount,
+    )
+    Controls.setButtonEnabled(s, resetBtn, () => count() != 0)
+
+    const incBtn = Glass.glassIconButton(
+      s,
+      symbol: () => "plus",
+      onClick: increment,
+      size: 36.0,
+      prominent: true,
+    )
+    Modifiers.setTooltip(incBtn, "Increment (⌘=)")
+
+    const actions = Layout.hstack(
+      s,
+      spacing: 12.0,
+      alignment: Alignment.Center,
+      children: [decBtn, resetBtn, incBtn],
+    )
+
+    const cardBody = Layout.vstack(
+      s,
+      spacing: 12.0,
+      alignment: Alignment.Center,
+      insets: Some(Insets { top: 18.0, right: 24.0, bottom: 18.0, left: 24.0 }),
+      children: [countLabel, actions],
+    )
+    const card = Glass.glass(s, cardBody, cornerRadius: 20.0)
+
+    const caption = Controls.text(
+      s,
+      value: summary,
+      size: 11.5,
+      color: ColorRole.Secondary,
+      maxLines: 1,
+    )
+    const captionRow = Layout.hstack(s, alignment: Alignment.Center, children: [
+      Layout.spacer(s),
+      caption,
+      Layout.spacer(s),
+    ])
+
+    const rootView = Layout.vstack(
+      s,
+      spacing: 10.0,
+      insets: Some(Views.padding(16.0)),
+      children: [stepRow, card, Layout.spacer(s), captionRow],
+    )
+
+    Modifiers.onKeyEquivalent(
+      s,
+      rootView,
+      [
+        Views.keyCombo("-", App.MOD_CMD),
+        Views.keyCombo("=", App.MOD_CMD),
+        Views.keyCombo("0", App.MOD_CMD),
+      ],
+      (key, _mods) => {
+        if (key == "-") {
+          decrement()
+        } else if (key == "=") {
+          increment()
+        } else if (key == "0") {
+          resetCount()
+        }
+      },
+    )
+
+    const win = Windows.window(
+      s,
+      title: "Sapling Counter",
+      content: rootView,
+      width: 360.0,
+      height: 250.0,
+      resizable: false,
+      onClose: Some(() => App.quit()),
+    )
+    Windows.showWindow(win)
+  })
+
+  App.run(ui)
+  Ui.dispose(ui)
+  return 0
+}

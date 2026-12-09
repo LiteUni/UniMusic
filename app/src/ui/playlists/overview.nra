@@ -1,0 +1,241 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Catalog from "app/core/catalog"
+import * as Errors from "app/errors"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Playlist } from "app/types"
+import * as MediaRow from "app/ui/components/media_row"
+import * as SectionPane from "app/ui/components/section_pane"
+import * as Dialogs from "sapling/dialogs"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+import { ButtonStyle, Insets, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const PLAYLIST_ROW_HEIGHT = 54.0
+
+export struct PlaylistsOverview {
+  view: View
+  scrollHeight: Accessor<f64>
+}
+
+export function importIntoPlaylist(
+  ui: Scope,
+  state: AppState,
+  targetPlaylistId: Option<string>,
+  escaping setBusy: (bool) => void uses (io, alloc),
+) uses io, alloc {
+  const inputOpt = Dialogs.promptText(
+    "导入外部歌单",
+    message: "请输入支持平台的歌单链接或歌单 ID（需已启用支持 importPlaylist 的音源）",
+    placeholder: "https://...",
+    confirmLabel: "导入",
+    cancelLabel: "取消",
+  )
+  const input = match (inputOpt) { Some(s) => Str.trim(s), None => "" }
+  if (input == "") {
+    return
+  }
+  setBusy(true)
+  const st = copy(state)
+  Catalog.importPlaylist(ui, "*", input, (res) => {
+    setBusy(false)
+    match (res) {
+      Ok(tracks) => {
+        const count = Arrays.length(tracks)
+        if (count == 0) {
+          Dialogs.showAlert("导入失败", message: "未解析到任何歌曲")
+          return
+        }
+        if (targetPlaylistId is Some(pid)) {
+          const added = LibraryActions.addTracksToPlaylist(st, pid, tracks)
+          State.showNotice(st, `已成功导入 ${Int.toString(added)} 首歌曲`)
+        } else {
+          const nameOpt = Dialogs.promptText(
+            "保存导入歌单",
+            message: `已解析 ${Int.toString(count)} 首歌曲，请为歌单命名：`,
+            placeholder: "导入的歌单",
+            initial: "导入的歌单",
+            confirmLabel: "保存",
+            cancelLabel: "取消",
+          )
+          const rawName = match (nameOpt) { Some(s) => Str.trim(s), None => "" }
+          const finalName = rawName == "" ? "导入的歌单" : rawName
+          if (LibraryActions.createPlaylist(st, finalName) is Some(created)) {
+            const added = LibraryActions.addTracksToPlaylist(st, created.id, tracks)
+            State.showNotice(st, `已创建歌单「${created.name}」并导入 ${Int.toString(added)} 首歌曲`)
+          }
+        }
+      }
+      Err(msg) => Dialogs.showAlert("导入外部歌单失败", message: Errors.formatUserError(msg))
+    }
+  })
+}
+
+export function filterPlaylists(list: Array<Playlist>, query: string): Array<Playlist> uses alloc {
+  if (Str.trim(query) == "") {
+    return copy(list)
+  }
+  let out: Array<Playlist> = []
+  for (const pl of list) {
+    if (Library.matchesTextFilter(pl.name, query)) {
+      Arrays.push(mutable out, copy(pl))
+    }
+  }
+  return out
+}
+
+export function buildPlaylistsOverview(
+  ui: Scope,
+  state: AppState,
+  filteredPlaylists: Accessor<Array<Playlist>>,
+  listMaxHeight: Accessor<f64>,
+  filterQuery: Accessor<string>,
+  importing: Accessor<bool>,
+  setImporting: Setter<bool>,
+  setActiveId: Setter<Option<string>>,
+): PlaylistsOverview uses io, alloc {
+  const st = copy(state)
+  const createBtn = Controls.button(
+    ui,
+    title: () => "＋ 新建歌单",
+    style: ButtonStyle.Accessory,
+    onClick: () => {
+      if (
+        Dialogs.promptText(
+          "新建歌单",
+          message: "请输入新歌单名称",
+          placeholder: "我的歌单",
+          confirmLabel: "确定",
+          cancelLabel: "取消",
+        ) is Some(raw)
+      ) {
+        const name = Str.trim(raw)
+        if (name != "") {
+          if (LibraryActions.createPlaylist(st, name) is Some(created)) {
+            setActiveId(Some(created.id))
+          }
+        }
+      }
+    },
+  )
+  const importNewBtn = Controls.button(
+    ui,
+    title: () => importing() ? "正在导入…" : "导入外部歌单…",
+    style: ButtonStyle.Borderless,
+    onClick: () => importIntoPlaylist(ui, st, None, setImporting),
+  )
+  Controls.setButtonEnabled(ui, importNewBtn, () => !importing())
+
+  const toolbar = SectionPane.buildSectionToolbar(ui, title: () => "我的歌单", trailing: [
+    importNewBtn,
+    createBtn,
+  ])
+
+  const playlistsList = Flow.each(
+    ui,
+    items: filteredPlaylists,
+    key: (pl) => pl.id,
+    render: (rowScope, plAcc, _idx) => {
+      const pid = Ui.untrack(rowScope, () => plAcc().id)
+      const playBtn = Glass.glassIconButton(
+        rowScope,
+        symbol: () => "play.fill",
+        onClick: () => {
+          const pl = plAcc()
+          if (Arrays.length(pl.tracks) > 0) {
+            Transport.playTrack(st, copy(pl.tracks[0]), copy(pl.tracks))
+          }
+        },
+        size: 28.0,
+        glyphOffsetX: 1.0,
+      )
+      Modifiers.setHidden(rowScope, playBtn, () => Arrays.length(plAcc().tracks) == 0)
+      Modifiers.setTooltip(playBtn, "播放歌单")
+
+      const renameBtn = Controls.button(
+        rowScope,
+        title: () => "重命名",
+        style: ButtonStyle.Borderless,
+        onClick: () => {
+          const cur = plAcc().name
+          if (
+            Dialogs.promptText(
+              "重命名歌单",
+              message: "请输入新的歌单名称",
+              placeholder: cur,
+              initial: cur,
+              confirmLabel: "保存",
+              cancelLabel: "取消",
+            ) is Some(raw)
+          ) {
+            const nextName = Str.trim(raw)
+            if (nextName != "") {
+              LibraryActions.renamePlaylist(st, pid, nextName)
+            }
+          }
+        },
+      )
+      const deleteBtn = Controls.button(
+        rowScope,
+        title: () => "删除",
+        style: ButtonStyle.Borderless,
+        onClick: () => LibraryActions.deletePlaylist(st, pid),
+      )
+
+      const row = MediaRow.buildMediaRow(
+        rowScope,
+        artworkUrl: None,
+        placeholderSymbol: "music.note.list",
+        symbolSize: 20.0,
+        cornerRadius: 6.0,
+        title: () => plAcc().name,
+        subtitle: () => `${Int.toString(Arrays.length(plAcc().tracks))} 首歌曲`,
+        trailing: [playBtn, renameBtn, deleteBtn],
+        rowHeight: PLAYLIST_ROW_HEIGHT,
+        insets: Some(Insets { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }),
+      )
+      Modifiers.onPress(rowScope, row, () => setActiveId(Some(pid)))
+      return row
+    },
+  )
+  Modifiers.enableFluidHover(playlistsList, cornerRadius: 10.0)
+
+  const scrollHeight = Ui.memo(ui, (): f64 => {
+    const count = Arrays.length(filteredPlaylists())
+    if (count == 0) {
+      return 0.0
+    }
+    const maxH = listMaxHeight()
+    const needed = Float.fromInt(count) * PLAYLIST_ROW_HEIGHT
+    return needed > maxH ? maxH : needed
+  })
+  const overviewScroll = Layout.scroll(ui, child: playlistsList, maxHeight: 340.0)
+  Layout.bindScrollHeight(ui, overviewScroll, scrollHeight)
+
+  const emptyBox = SectionPane.buildEmptyBox(ui, () => (
+    Str.trim(filterQuery()) != ""
+      ? "没有匹配的歌单"
+      : "还没有自定义歌单，点击右上角新建，或直接导入外部歌单链接"
+  ))
+  const body = Flow.switchView(
+    ui,
+    () => Arrays.length(filteredPlaylists()) > 0,
+    overviewScroll,
+    emptyBox,
+  )
+  return PlaylistsOverview {
+    view: Layout.vstack(ui, spacing: 8.0, children: [toolbar, body]),
+    scrollHeight,
+  }
+}

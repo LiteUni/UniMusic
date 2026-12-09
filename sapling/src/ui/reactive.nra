@@ -1,0 +1,350 @@
+import * as Arenas from "std/arena"
+import { Handle } from "std/arena"
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Sets from "std/set"
+import {
+  Accessor,
+  CompNode,
+  Dep,
+  NodeState,
+  ObserverFrame,
+  Runtime,
+  Scope,
+  Setter,
+  SourceNode,
+} from "sapling/ui/model"
+import * as Model from "sapling/ui/model"
+
+function setCompState(runtime: Runtime, compHandle: Handle<CompNode>, state: NodeState) uses alloc {
+  Cells.update(runtime.comps, (arena) => {
+    let next = copy(arena)
+    Arenas.update(mutable next, compHandle, (comp) => {
+      let updated = copy(comp)
+      updated.state = state
+      return updated
+    })
+    return next
+  })
+}
+
+export function bumpSourceVersion(runtime: Runtime, sourceHandle: Handle<SourceNode>) uses alloc {
+  let directSubscribers: Array<Handle<CompNode>> = []
+  Cells.update(runtime.sources, (arena) => {
+    let next = copy(arena)
+    Arenas.update(mutable next, sourceHandle, (src) => {
+      directSubscribers = Sets.values(src.subscribers)
+      let updated = copy(src)
+      updated.version = src.version + 1
+      return updated
+    })
+    return next
+  })
+  propagateDirty(runtime, directSubscribers)
+}
+
+function propagateDirty(runtime: Runtime, directSubscribers: Array<Handle<CompNode>>) uses alloc {
+  let queue: Array<#[Handle<CompNode>, bool]> = []
+  for (const sub of directSubscribers) {
+    Arrays.push(mutable queue, #[sub, true])
+  }
+  let head = 0
+  let queuedEffects: Array<Handle<CompNode>> = []
+  let nextSourcesToVisit: Array<Handle<SourceNode>> = []
+
+  while (head < Arrays.length(queue)) {
+    const #[compHandle, isDirect] = queue[head]
+    head = head + 1
+    let downstreamSource: Option<Handle<SourceNode>> = None
+    Cells.update(runtime.comps, (arena) => {
+      let next = copy(arena)
+      Arenas.update(mutable next, compHandle, (node) => {
+        const nextState = isDirect ? NodeState.Dirty : NodeState.Check
+        const shouldMark = match (node.state) {
+          NodeState.Clean => true
+          NodeState.Check => isDirect
+          NodeState.Dirty => false
+        }
+        if (!shouldMark) {
+          return copy(node)
+        }
+        if (node.isEffect) {
+          Arrays.push(mutable queuedEffects, copy(compHandle))
+        }
+        if (node.memoSource is Some(srcHandle)) {
+          downstreamSource = Some(srcHandle)
+        }
+        let updated = copy(node)
+        updated.state = nextState
+        return copy(updated)
+      })
+      return next
+    })
+    if (downstreamSource is Some(srcHandle)) {
+      Arrays.push(mutable nextSourcesToVisit, srcHandle)
+    }
+    if (head == Arrays.length(queue) && Arrays.length(nextSourcesToVisit) > 0) {
+      const batchSources = copy(nextSourcesToVisit)
+      nextSourcesToVisit = []
+      const sources = Cells.get(runtime.sources)
+      for (const srcHandle of batchSources) {
+        if (Arenas.get(sources, srcHandle) is Some(src)) {
+          for (const sub of Sets.values(src.subscribers)) {
+            Arrays.push(mutable queue, #[sub, false])
+          }
+        }
+      }
+    }
+  }
+
+  Model.enqueuePendingEffects(runtime, queuedEffects)
+}
+
+function needsRecompute(runtime: Runtime, compHandle: Handle<CompNode>): bool uses alloc {
+  let state = NodeState.Clean
+  let deps: Array<Dep> = []
+  const comps = Cells.get(runtime.comps)
+  if (Arenas.get(comps, compHandle) is Some(comp)) {
+    state = comp.state
+    deps = copy(comp.deps)
+  } else {
+    return false
+  }
+  if (state is NodeState.Dirty) {
+    return true
+  }
+  if (state is NodeState.Clean) {
+    return false
+  }
+  for (const dep of deps) {
+    let refreshFn: Option<() => void uses alloc> = None
+    const sources = Cells.get(runtime.sources)
+    if (Arenas.get(sources, dep.source) is Some(src)) {
+      refreshFn = src.refresh
+    }
+    if (refreshFn is Some(refresh)) {
+      refresh()
+    }
+    let currentVersion = dep.version
+    let alive = false
+    const updatedSources = Cells.get(runtime.sources)
+    if (Arenas.get(updatedSources, dep.source) is Some(src)) {
+      currentVersion = src.version
+      alive = true
+    }
+    if (!alive || currentVersion != dep.version) {
+      return true
+    }
+  }
+  setCompState(runtime, compHandle, NodeState.Clean)
+  return false
+}
+
+export function flushEffects(runtime: Runtime) uses io, alloc {
+  if (Cells.get(runtime.flushing)) {
+    return
+  }
+  Cells.set(runtime.flushing, true)
+  let rounds = 0
+  let batch = Model.drainPendingEffects(runtime)
+  while (Arrays.length(batch) > 0) {
+    rounds = rounds + 1
+    if (rounds > 1000) {
+      Cells.set(runtime.flushing, false)
+      panic("reactive cycle exceeded 1000 flush rounds")
+    }
+    for (const effHandle of batch) {
+      if (needsRecompute(runtime, effHandle)) {
+        let callback: Option<() => void uses (io, alloc)> = None
+        const comps = Cells.get(runtime.comps)
+        if (Arenas.get(comps, effHandle) is Some(comp)) {
+          callback = comp.runEffect
+        }
+        if (callback is Some(run)) {
+          run()
+        }
+      }
+    }
+    batch = Model.drainPendingEffects(runtime)
+  }
+  Cells.set(runtime.flushing, false)
+}
+
+export function flushIfUnbatched(runtime: Runtime) uses io, alloc {
+  if (Cells.get(runtime.batchDepth) == 0 && !Cells.get(runtime.flushing)) {
+    flushEffects(runtime)
+  }
+}
+
+function takeObserverStack(runtime: Runtime): Array<ObserverFrame> uses alloc {
+  let saved: Array<ObserverFrame> = []
+  Cells.update(runtime.observerStack, (stack) => {
+    saved = copy(stack)
+    return []
+  })
+  return saved
+}
+
+export function untrack<T, effect E>(ui: Scope, action: () => T uses E): T uses alloc, E {
+  const saved = takeObserverStack(ui.runtime)
+  const result = action()
+  Cells.set(ui.runtime.observerStack, saved)
+  return result
+}
+
+export function batch<effect E>(ui: Scope, action: () => void uses E) uses io, alloc, E {
+  Cells.update(ui.runtime.batchDepth, (depth) => depth + 1)
+  action()
+  let shouldFlush = false
+  Cells.update(ui.runtime.batchDepth, (depth) => {
+    const next = depth - 1
+    if (next == 0) {
+      shouldFlush = true
+    }
+    return next
+  })
+  if (shouldFlush) {
+    flushIfUnbatched(ui.runtime)
+  }
+}
+
+export function signal<T: Equatable>(ui: Scope, initial: T): #[Accessor<T>, Setter<T>] uses alloc {
+  const runtime = copy(ui.runtime)
+  const slot = Cells.create(initial)
+  const sourceHandle = Model.addSourceHandle(runtime, ui.owner, SourceNode {
+    version: 0,
+    subscribers: Sets.create(),
+    refresh: None,
+    onZeroSubscribers: None,
+  })
+  const readRuntime = copy(runtime)
+  const read = (): T => {
+    Model.recordObservedSource(readRuntime, sourceHandle)
+    return copy(Cells.get(slot))
+  }
+  const writeRuntime = copy(runtime)
+  const write = (nextValue: T) => {
+    if (Cells.get(slot) == nextValue) {
+      return
+    }
+    Cells.set(slot, nextValue)
+    bumpSourceVersion(writeRuntime, sourceHandle)
+    flushIfUnbatched(writeRuntime)
+  }
+  return #[read, write]
+}
+
+export function memo<T: Equatable>(
+  ui: Scope,
+  escaping compute: () => T uses alloc,
+): Accessor<T> uses alloc {
+  const runtime = copy(ui.runtime)
+  const cached: Cell<Option<T>> = Cells.create(None)
+  const sourceHandle = Model.addSourceHandle(runtime, ui.owner, SourceNode {
+    version: 0,
+    subscribers: Sets.create(),
+    refresh: None,
+    onZeroSubscribers: None,
+  })
+  const compHandle = Model.addCompHandle(runtime, ui.owner, CompNode {
+    owner: ui.owner,
+    isEffect: false,
+    memoSource: Some(sourceHandle),
+    state: NodeState.Dirty,
+    deps: [],
+    runEffect: None,
+  })
+
+  const refreshRuntime = copy(runtime)
+  const refresh = () => {
+    if (!needsRecompute(refreshRuntime, compHandle)) {
+      return
+    }
+    Model.pushObserver(refreshRuntime, compHandle)
+    const nextValue = compute()
+    const observed = Model.popObserver(refreshRuntime)
+    Model.commitDeps(refreshRuntime, compHandle, observed)
+
+    let changed = true
+    if (Cells.get(cached) is Some(previous)) {
+      changed = previous != nextValue
+    }
+    if (changed) {
+      Cells.set(cached, Some(nextValue))
+      Cells.update(refreshRuntime.sources, (arena) => {
+        let next = copy(arena)
+        Arenas.update(mutable next, sourceHandle, (src) => {
+          let updated = copy(src)
+          updated.version = src.version + 1
+          return updated
+        })
+        return next
+      })
+    }
+  }
+
+  Cells.update(runtime.sources, (arena) => {
+    let next = copy(arena)
+    Arenas.update(mutable next, sourceHandle, (src) => {
+      let updated = copy(src)
+      updated.refresh = Some(refresh)
+      return updated
+    })
+    return next
+  })
+
+  const readRuntime = copy(runtime)
+  return (): T => {
+    refresh()
+    Model.recordObservedSource(readRuntime, sourceHandle)
+    if (Cells.get(cached) is Some(value)) {
+      return copy(value)
+    }
+    panic("memo value missing after refresh")
+  }
+}
+
+export function effect<T: Equatable>(
+  ui: Scope,
+  escaping compute: () => T uses alloc,
+  escaping apply: (value: T) => void uses (io, alloc),
+) uses io, alloc {
+  const runtime = copy(ui.runtime)
+  const compHandle = Model.addCompHandle(runtime, ui.owner, CompNode {
+    owner: ui.owner,
+    isEffect: true,
+    memoSource: None,
+    state: NodeState.Dirty,
+    deps: [],
+    runEffect: None,
+  })
+  const lastValue: Cell<Option<T>> = Cells.create(None)
+  const runScope = copy(ui)
+  const runRuntime = copy(runtime)
+  const run = () => {
+    Model.pushObserver(runRuntime, compHandle)
+    const value = compute()
+    const observed = Model.popObserver(runRuntime)
+    Model.commitDeps(runRuntime, compHandle, observed)
+    if (Cells.get(lastValue) is Some(prev)) {
+      if (prev == value) {
+        return
+      }
+    }
+    Cells.set(lastValue, Some(copy(value)))
+    const savedObservers = takeObserverStack(runRuntime)
+    batch(runScope, () => apply(value))
+    Cells.set(runRuntime.observerStack, savedObservers)
+  }
+  Cells.update(runtime.comps, (arena) => {
+    let next = copy(arena)
+    Arenas.update(mutable next, compHandle, (comp) => {
+      let updated = copy(comp)
+      updated.runEffect = Some(run)
+      return updated
+    })
+    return next
+  })
+  run()
+}

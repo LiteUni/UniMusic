@@ -1,0 +1,282 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Format from "app/format"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import * as Queue from "app/player/queue"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import * as Playlists from "app/playlists"
+import { Track } from "app/types"
+import * as StatusLyric from "app/ui/status_lyric"
+import { APP_VERSION } from "app/version"
+import * as App from "sapling/app"
+import * as Menus from "sapling/menus"
+import { MenuItem } from "sapling/menus"
+import { Scope } from "sapling/ui"
+
+const MAX_MENU_TRACKS = 40
+
+function menuSlice(tracks: Array<Track>): #[Array<Track>, int] uses alloc {
+  const total = Arrays.length(tracks)
+  const limit = total > MAX_MENU_TRACKS ? MAX_MENU_TRACKS : total
+  const visible = match (Arrays.slice(tracks, 0, limit)) { Some(items) => items, None => [] }
+  return #[visible, total]
+}
+
+function buildTrackSubmenuItems(
+  scope: Scope,
+  state: AppState,
+  visibleTracks: Array<Track>,
+  totalCount: int,
+  emptyLabel: string,
+  escaping getQueue: () => Array<Track> uses alloc,
+  escaping onOpenPanel: () => void uses (io, alloc),
+): Array<MenuItem> uses io, alloc {
+  if (totalCount == 0) {
+    return [Menus.staticLabel(scope, () => emptyLabel)]
+  }
+  let items: Array<MenuItem> = []
+  for (const item of visibleTracks) {
+    const chosen = copy(item)
+    const label = Format.formatTrackLabel(chosen)
+    const st = copy(state)
+    Arrays.push(
+      mutable items,
+      Menus.item(scope, () => label, () => Transport.playTrack(st, copy(chosen), getQueue())),
+    )
+  }
+  if (totalCount > MAX_MENU_TRACKS) {
+    Arrays.push(mutable items, Menus.separator(scope))
+    Arrays.push(
+      mutable items,
+      Menus.item(scope, () => `在面板中查看全部 (${Int.toString(totalCount)} 首)…`, onOpenPanel),
+    )
+  }
+  return items
+}
+
+export function buildStatusUI(
+  ui: Scope,
+  state: AppState,
+  escaping onOpenSearch: () => void uses (io, alloc),
+  escaping onOpenSettings: () => void uses (io, alloc),
+) uses io, alloc {
+  const stHeader = copy(state)
+  const headerItem = Menus.staticLabel(ui, () => (match (stHeader.playback.currentTrack()) {
+    Some(track) => Format.formatTrackLabel(track)
+    None => "UniMusic"
+  }))
+
+  const stPlay = copy(state)
+  const playItem = Menus.item(
+    ui,
+    () => stPlay.playback.isPlaying() ? "暂停" : "播放",
+    () => Transport.togglePause(stPlay),
+  )
+  Menus.bindItemEnabled(ui, playItem, () => Arrays.length(stPlay.playback.queue().tracks) > 0)
+
+  const stPrev = copy(state)
+  const prevItem = Menus.item(ui, () => "上一曲", () => Transport.prev(stPrev))
+  Menus.bindItemEnabled(ui, prevItem, () => Arrays.length(stPrev.playback.queue().tracks) > 0)
+
+  const stNext = copy(state)
+  const nextItem = Menus.item(ui, () => "下一曲", () => Transport.next(stNext, true))
+  Menus.bindItemEnabled(ui, nextItem, () => Arrays.length(stNext.playback.queue().tracks) > 0)
+
+  const browseItem = Menus.item(ui, () => "浏览歌曲", onOpenSearch, key: "f", modifiers: Menus.MOD_CMD)
+
+  const stMode = copy(state)
+  let modeItems: Array<MenuItem> = []
+  for (const mode of Queue.allPlayModes()) {
+    const label = Queue.modeLabel(mode)
+    const m = Menus.item(ui, () => label, () => Transport.setMode(stMode, mode))
+    Menus.bindItemState(ui, m, () => stMode.playback.queue().mode == mode ? 1 : 0)
+    Arrays.push(mutable modeItems, m)
+  }
+  const modeSub = Menus.submenu(ui, () => "播放模式", Menus.menu(ui, modeItems))
+
+  const stLib = copy(state)
+  const favCurrentItem = Menus.item(
+    ui,
+    () => {
+      if (stLib.playback.currentTrack() is Some(track)) {
+        if (LibraryActions.isTrackFavoriteKey(stLib, Library.trackKey(track))) {
+          return "取消收藏当前歌曲"
+        }
+      }
+      return "收藏当前歌曲"
+    },
+    () => {
+      if (stLib.playback.currentTrack() is Some(track)) {
+        LibraryActions.toggleFavoriteTrack(stLib, track)
+      }
+    },
+  )
+  Menus.bindItemEnabled(ui, favCurrentItem, () => stLib.playback.currentTrack() is Some)
+  Menus.bindItemState(ui, favCurrentItem, () => {
+    if (stLib.playback.currentTrack() is Some(track)) {
+      if (LibraryActions.isTrackFavoriteKey(stLib, Library.trackKey(track))) {
+        return 1
+      }
+    }
+    return 0
+  })
+
+  const favSubItem = Menus.submenu(
+    ui,
+    () => `我的收藏 (${Int.toString(Arrays.length(stLib.library.favorites()))})`,
+    Menus.dynamicMenu(
+      ui,
+      () => menuSlice(stLib.library.favorites()),
+      (subScope, slice) => {
+        const #[visible, total] = slice
+        return buildTrackSubmenuItems(
+          subScope,
+          stLib,
+          visible,
+          total,
+          "暂无收藏",
+          () => copy(stLib.library.favorites()),
+          onOpenSearch,
+        )
+      },
+    ),
+  )
+
+  const localSubItem = Menus.submenu(
+    ui,
+    () => `本地音乐 (${Int.toString(Arrays.length(stLib.library.localTracks()))})`,
+    Menus.dynamicMenu(
+      ui,
+      () => #[menuSlice(stLib.library.localTracks()), stLib.library.localScanning()],
+      (subScope, pair) => {
+        const #[slice, scanning] = pair
+        const #[visible, total] = slice
+        return buildTrackSubmenuItems(
+          subScope,
+          stLib,
+          visible,
+          total,
+          scanning ? "正在扫描本地音乐…" : "暂无本地音乐",
+          () => stLib.library.localTracks(),
+          onOpenSearch,
+        )
+      },
+    ),
+  )
+
+  const recentSubItem = Menus.submenu(
+    ui,
+    () => `最近播放 (${Int.toString(Arrays.length(stLib.library.recent()))})`,
+    Menus.dynamicMenu(
+      ui,
+      () => menuSlice(stLib.library.recent()),
+      (subScope, slice) => {
+        const #[visible, total] = slice
+        return buildTrackSubmenuItems(
+          subScope,
+          stLib,
+          visible,
+          total,
+          "暂无最近播放",
+          () => copy(stLib.library.recent()),
+          onOpenSearch,
+        )
+      },
+    ),
+  )
+
+  const librarySub = Menus.submenu(
+    ui,
+    () => "音乐库",
+    Menus.menu(ui, [favCurrentItem, Menus.separator(ui), favSubItem, localSubItem, recentSubItem]),
+  )
+
+  const stPlaylists = copy(state)
+  const playlistsSub = Menus.submenu(
+    ui,
+    () => `歌单 (${Int.toString(Arrays.length(stPlaylists.library.playlists().playlists))})`,
+    Menus.dynamicMenu(
+      ui,
+      stPlaylists.library.playlists,
+      (plScope, playlistsData) => {
+        const lists = playlistsData.playlists
+        if (Arrays.length(lists) == 0) {
+          return [Menus.staticLabel(plScope, () => "暂无自定义歌单")]
+        }
+        let entries: Array<MenuItem> = []
+        for (const pl of lists) {
+          const pid = pl.id
+          const stPl = copy(stPlaylists)
+          const #[visible, total] = menuSlice(pl.tracks)
+          const subMenu = Menus.menu(
+            plScope,
+            buildTrackSubmenuItems(
+              plScope,
+              stPlaylists,
+              visible,
+              total,
+              "歌单为空",
+              () => match (Playlists.findPlaylist(stPl.library.playlists(), pid)) {
+                Some(found) => copy(found.tracks)
+                None => []
+              },
+              onOpenSearch,
+            ),
+          )
+          const title = `${pl.name} (${Int.toString(Arrays.length(pl.tracks))})`
+          Arrays.push(mutable entries, Menus.submenu(plScope, () => title, subMenu))
+        }
+        return entries
+      },
+    ),
+  )
+
+  const stLogin = copy(state)
+  const launchItem = Menus.item(ui, () => "开机启动", () => LibraryActions.setLaunchAtLogin(
+    stLogin,
+    !stLogin.library.settings().launchAtLogin,
+  ))
+  Menus.bindItemState(ui, launchItem, () => stLogin.library.settings().launchAtLogin ? 1 : 0)
+
+  const settingsItem = Menus.item(
+    ui,
+    () => "设置",
+    onOpenSettings,
+    key: "s",
+    modifiers: Menus.MOD_CMD,
+  )
+  const versionItem = Menus.staticLabel(ui, () => `Version ${APP_VERSION}`)
+  const quitItem = Menus.item(ui, () => "退出", () => App.quit(), key: "q", modifiers: Menus.MOD_CMD)
+
+  const rootMenu = Menus.menu(ui, [
+    headerItem,
+    Menus.separator(ui),
+    playItem,
+    prevItem,
+    nextItem,
+    Menus.separator(ui),
+    browseItem,
+    modeSub,
+    librarySub,
+    playlistsSub,
+    Menus.separator(ui),
+    launchItem,
+    settingsItem,
+    Menus.separator(ui),
+    versionItem,
+    quitItem,
+  ])
+
+  const lyric = StatusLyric.buildStatusLyric(ui, state)
+  const _status = Menus.statusItem(
+    ui,
+    title: () => "",
+    symbol: () => "music.note",
+    attachedMenu: rootMenu,
+    tooltip: Some(() => "UniMusic"),
+    customView: Some(lyric.view),
+    customWidth: Some(lyric.width),
+  )
+}

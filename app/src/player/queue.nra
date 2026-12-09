@@ -1,0 +1,314 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Random from "std/random"
+import * as Test from "std/test"
+import * as Library from "app/library/tracks"
+import { PlayMode, Track } from "app/types"
+
+export struct QueueState derives Equatable, Show {
+  tracks: Array<Track>
+  currentIndex: int = -1
+  mode: PlayMode = PlayMode.RepeatAll
+  failedCount: int = 0
+}
+
+function pickOtherRandom(len: int, currentIndex: int, seed: int): int {
+  if (len <= 1) {
+    return 0
+  }
+  let rng = Random.seeded(seed)
+  let pick = match (Random.nextInt(mutable rng, 0, len - 1)) { Some(n) => n, None => 0 }
+  if (pick >= currentIndex) {
+    pick = pick + 1
+  }
+  return pick % len
+}
+
+export function nextIndex(state: QueueState, seed: int, userInitiated: bool): Option<int> {
+  const len = Arrays.length(state.tracks)
+  if (len == 0) {
+    return None
+  }
+  if (state.currentIndex < 0 || state.currentIndex >= len) {
+    return Some(0)
+  }
+  return match (state.mode) {
+    PlayMode.Sequential => {
+      if (state.currentIndex + 1 < len) {
+        return Some(state.currentIndex + 1)
+      }
+      const empty: Option<int> = None
+      return empty
+    }
+    PlayMode.RepeatAll => Some((state.currentIndex + 1) % len)
+    PlayMode.RepeatOne => {
+      if (userInitiated) {
+        return Some((state.currentIndex + 1) % len)
+      }
+      return Some(state.currentIndex)
+    }
+    PlayMode.Shuffle => Some(pickOtherRandom(len, state.currentIndex, seed))
+  }
+}
+
+export function prevIndex(state: QueueState, seed: int): Option<int> {
+  const len = Arrays.length(state.tracks)
+  if (len == 0) {
+    return None
+  }
+  if (state.currentIndex < 0 || state.currentIndex >= len) {
+    return Some(0)
+  }
+  return match (state.mode) {
+    PlayMode.Sequential => {
+      if (state.currentIndex > 0) {
+        return Some(state.currentIndex - 1)
+      }
+      return Some(0)
+    }
+    PlayMode.RepeatAll | PlayMode.RepeatOne => Some((state.currentIndex - 1 + len) % len)
+    PlayMode.Shuffle => Some(pickOtherRandom(len, state.currentIndex, seed))
+  }
+}
+
+export function cycleMode(mode: PlayMode): PlayMode {
+  return match (mode) {
+    PlayMode.RepeatAll => PlayMode.Shuffle
+    PlayMode.Shuffle => PlayMode.RepeatOne
+    PlayMode.RepeatOne => PlayMode.Sequential
+    PlayMode.Sequential => PlayMode.RepeatAll
+  }
+}
+
+export function modeLabel(mode: PlayMode): string {
+  return match (mode) {
+    PlayMode.Sequential => "顺序播放"
+    PlayMode.RepeatAll => "列表循环"
+    PlayMode.RepeatOne => "单曲循环"
+    PlayMode.Shuffle => "随机播放"
+  }
+}
+
+export function allPlayModes(): Array<PlayMode> uses alloc {
+  return [PlayMode.RepeatAll, PlayMode.Shuffle, PlayMode.RepeatOne, PlayMode.Sequential]
+}
+
+export function modeMenuIndex(mode: PlayMode): int uses alloc {
+  for (const #[idx, m] of Arrays.entries(allPlayModes())) {
+    if (m == mode) {
+      return idx
+    }
+  }
+  return 0
+}
+
+export function modeFromMenuIndex(index: int): Option<PlayMode> uses alloc {
+  const modes = allPlayModes()
+  if (index >= 0 && index < Arrays.length(modes)) {
+    return Some(modes[index])
+  }
+  const empty: Option<PlayMode> = None
+  return empty
+}
+
+function findTrackIndex(tracks: Array<Track>, targetKey: string): Option<int> uses alloc {
+  for (const #[idx, item] of Arrays.entries(tracks)) {
+    if (Library.trackKey(item) == targetKey) {
+      return Some(idx)
+    }
+  }
+  return None
+}
+
+export function insertNext(
+  mutable tracks: Array<Track>,
+  currentIndex: int,
+  nextTrack: Track,
+): int uses alloc {
+  const len = Arrays.length(tracks)
+  if (len == 0 || currentIndex < 0 || currentIndex >= len) {
+    Arrays.push(mutable tracks, nextTrack)
+    return 0
+  }
+  let adjustedCurrent = currentIndex
+  const key = Library.trackKey(nextTrack)
+  if (findTrackIndex(tracks, key) is Some(existingIdx)) {
+    if (existingIdx == currentIndex) {
+      return currentIndex
+    }
+    const _removed = Library.removeTrackAt(mutable tracks, existingIdx)
+    if (existingIdx < adjustedCurrent) {
+      adjustedCurrent = adjustedCurrent - 1
+    }
+  }
+  Arrays.push(mutable tracks, copy(nextTrack))
+  let i = Arrays.length(tracks) - 1
+  while (i > adjustedCurrent + 1) {
+    tracks[i] = copy(tracks[i - 1])
+    i = i - 1
+  }
+  tracks[adjustedCurrent + 1] = copy(nextTrack)
+  return adjustedCurrent
+}
+
+export function appendTrack(state: QueueState, track: Track): QueueState uses alloc {
+  let nextTracks = copy(state.tracks)
+  let nextCur = state.currentIndex
+  if (Arrays.length(nextTracks) == 0 || nextCur < 0) {
+    return QueueState {
+      tracks: [copy(track)],
+      currentIndex: 0,
+      mode: state.mode,
+      failedCount: 0,
+    }
+  }
+  const key = Library.trackKey(track)
+  if (findTrackIndex(nextTracks, key) is Some(existingIdx)) {
+    if (existingIdx == nextCur) {
+      return copy(state)
+    }
+    const _removed = Library.removeTrackAt(mutable nextTracks, existingIdx)
+    if (existingIdx < nextCur) {
+      nextCur = nextCur - 1
+    }
+  }
+  Arrays.push(mutable nextTracks, copy(track))
+  return QueueState {
+    tracks: nextTracks,
+    currentIndex: nextCur,
+    mode: state.mode,
+    failedCount: state.failedCount,
+  }
+}
+
+export function removeAt(state: QueueState, index: int): QueueState uses alloc {
+  let nextTracks = copy(state.tracks)
+  if (!Library.removeTrackAt(mutable nextTracks, index)) {
+    return copy(state)
+  }
+  const newLen = Arrays.length(nextTracks)
+  let nextCur = state.currentIndex
+  if (newLen == 0) {
+    nextCur = -1
+  } else if (index < state.currentIndex) {
+    nextCur = state.currentIndex - 1
+  } else if (index == state.currentIndex && nextCur >= newLen) {
+    nextCur = newLen - 1
+  }
+  return QueueState {
+    tracks: nextTracks,
+    currentIndex: nextCur,
+    mode: state.mode,
+    failedCount: state.failedCount,
+  }
+}
+
+export function moveTrack(state: QueueState, fromIndex: int, toIndex: int): QueueState {
+  let nextTracks = copy(state.tracks)
+  if (!Library.reorderTracks(mutable nextTracks, fromIndex, toIndex)) {
+    return copy(state)
+  }
+  let nextCur = state.currentIndex
+  if (state.currentIndex == fromIndex) {
+    nextCur = toIndex
+  } else if (fromIndex < state.currentIndex && toIndex >= state.currentIndex) {
+    nextCur = state.currentIndex - 1
+  } else if (fromIndex > state.currentIndex && toIndex <= state.currentIndex) {
+    nextCur = state.currentIndex + 1
+  }
+  return QueueState {
+    tracks: nextTracks,
+    currentIndex: nextCur,
+    mode: state.mode,
+    failedCount: state.failedCount,
+  }
+}
+
+function makeTracks(count: int): Array<Track> uses alloc {
+  let list: Array<Track> = []
+  let i = 0
+  while (i < count) {
+    const idText = Int.toString(i)
+    Arrays.push(mutable list, Track {
+      platform: "Mock",
+      id: idText,
+      title: `Song ${idText}`,
+      artist: "Artist",
+    })
+    i = i + 1
+  }
+  return list
+}
+
+test "nextIndex and prevIndex implement all 4 play modes" {
+  const tracks = makeTracks(3)
+
+  const seqEnd = QueueState { tracks: copy(tracks), currentIndex: 2, mode: PlayMode.Sequential }
+  assert(nextIndex(seqEnd, 7, false) is None)
+  Test.eq(prevIndex(seqEnd, 7), Some(1))
+
+  const repeatAllEnd = QueueState {
+    tracks: copy(tracks),
+    currentIndex: 2,
+    mode: PlayMode.RepeatAll,
+  }
+  Test.eq(nextIndex(repeatAllEnd, 7, false), Some(0))
+
+  const repeatOne = QueueState {
+    tracks: copy(tracks),
+    currentIndex: 1,
+    mode: PlayMode.RepeatOne,
+  }
+  Test.eq(nextIndex(repeatOne, 7, false), Some(1))
+  Test.eq(nextIndex(repeatOne, 7, true), Some(2))
+
+  const shuffle = QueueState { tracks: copy(tracks), currentIndex: 1, mode: PlayMode.Shuffle }
+  const picked = nextIndex(shuffle, 42, false)
+  assert(picked is Some)
+  assert(picked != Some(1))
+}
+
+test "insertNext places track immediately after current track" {
+  let tracks = makeTracks(2)
+  const idx = insertNext(mutable tracks, 0, Track {
+    platform: "Mock",
+    id: "X",
+    title: "Next",
+    artist: "Artist",
+  })
+  Test.eq(idx, 0)
+  Test.eq(Arrays.length(tracks), 3)
+  Test.eq(tracks[1].id, "X")
+}
+
+test "appendTrack, removeAt, moveTrack, and cycleMode maintain currentIndex cleanly" {
+  let q = QueueState { tracks: makeTracks(3), currentIndex: 1, mode: PlayMode.RepeatAll }
+  q = appendTrack(q, Track { platform: "Mock", id: "3", title: "Song 3", artist: "A" })
+  Test.eq(Arrays.length(q.tracks), 4)
+  Test.eq(q.tracks[3].id, "3")
+
+  q = moveTrack(q, 1, 3)
+  Test.eq(q.currentIndex, 3)
+  Test.eq(q.tracks[q.currentIndex].id, "1")
+
+  q = moveTrack(q, 0, 3)
+  Test.eq(q.currentIndex, 2)
+  Test.eq(q.tracks[q.currentIndex].id, "1")
+
+  q = removeAt(q, 0)
+  Test.eq(q.currentIndex, 1)
+  Test.eq(q.tracks[q.currentIndex].id, "1")
+
+  Test.eq(cycleMode(PlayMode.RepeatAll), PlayMode.Shuffle)
+  Test.eq(cycleMode(PlayMode.Shuffle), PlayMode.RepeatOne)
+  Test.eq(cycleMode(PlayMode.RepeatOne), PlayMode.Sequential)
+  Test.eq(cycleMode(PlayMode.Sequential), PlayMode.RepeatAll)
+
+  const modes = allPlayModes()
+  Test.eq(Arrays.length(modes), 4)
+  for (const #[idx, m] of Arrays.entries(modes)) {
+    Test.eq(modeMenuIndex(m), idx)
+    Test.eq(modeFromMenuIndex(idx), Some(m))
+  }
+  assert(modeFromMenuIndex(99) is None)
+}

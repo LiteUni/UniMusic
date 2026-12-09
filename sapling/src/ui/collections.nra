@@ -1,0 +1,97 @@
+import { Handle } from "std/arena"
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Maps from "std/map"
+import { Runtime, Scope, SourceNode } from "sapling/ui/model"
+import * as Model from "sapling/ui/model"
+import * as Reactive from "sapling/ui/reactive"
+import * as ScopeMod from "sapling/ui/scope"
+
+export function trackKeyBucket<K: Equatable & Hashable>(
+  runtime: Runtime,
+  buckets: Cell<Map<K, Handle<SourceNode>>>,
+  key: K,
+) uses alloc {
+  if (!Model.isTracking(runtime)) {
+    return
+  }
+  if (Cells.get(buckets)[key] is Some(existing)) {
+    Model.recordObservedSource(runtime, existing)
+    return
+  }
+  const keyCopy = copy(key)
+  // Capture only buckets and keyCopy here so SourceNode cleanup never forms a Cell cycle with Runtime
+  const created = Model.addTransientSourceHandle(runtime, () => {
+    Cells.update(buckets, (m) => {
+      let next = copy(m)
+      const _removed = Maps.remove(mutable next, keyCopy)
+      return copy(next)
+    })
+  })
+  Cells.update(buckets, (m) => {
+    let next = copy(m)
+    next[copy(keyCopy)] = copy(created)
+    return next
+  })
+  Model.recordObservedSource(runtime, created)
+}
+
+export function registerBucketCleanup<K: Equatable & Hashable>(
+  ui: Scope,
+  buckets: Cell<Map<K, Handle<SourceNode>>>,
+) uses alloc {
+  const cleanupRuntime = copy(ui.runtime)
+  ScopeMod.onCleanup(ui, () => {
+    for (const #[_k, handle] of Maps.entries(Cells.get(buckets))) {
+      Model.removeSourceHandle(cleanupRuntime, handle)
+    }
+    Cells.set(buckets, Map<K, Handle<SourceNode>> {})
+  })
+}
+
+export function bumpWatchedKeys<K: Equatable & Hashable>(
+  runtime: Runtime,
+  buckets: Cell<Map<K, Handle<SourceNode>>>,
+  keys: Array<K>,
+): bool uses alloc {
+  let bumped = false
+  const map = Cells.get(buckets)
+  for (const k of keys) {
+    if (map[k] is Some(h)) {
+      Reactive.bumpSourceVersion(runtime, h)
+      bumped = true
+    }
+  }
+  return bumped
+}
+
+export function selector<T: Equatable & Hashable>(ui: Scope, escaping source: () => T uses alloc): (
+  key: T,
+) => bool uses alloc uses io, alloc {
+  const runtime = copy(ui.runtime)
+  const current: Cell<Option<T>> = Cells.create(None)
+  const buckets: Cell<Map<T, Handle<SourceNode>>> = Cells.create(Map<T, Handle<SourceNode>> {})
+  registerBucketCleanup(ui, buckets)
+
+  const notifyRuntime = copy(runtime)
+  Reactive.effect(ui, source, (nextVal) => {
+    const prevOpt = Cells.get(current)
+    Cells.set(current, Some(copy(nextVal)))
+    let keys = [copy(nextVal)]
+    if (prevOpt is Some(prevVal)) {
+      if (prevVal != nextVal) {
+        Arrays.push(mutable keys, prevVal)
+      }
+    }
+    if (bumpWatchedKeys(notifyRuntime, buckets, keys)) {
+      Reactive.flushIfUnbatched(notifyRuntime)
+    }
+  })
+
+  const readRuntime = copy(runtime)
+  return (key: T): bool => {
+    trackKeyBucket(readRuntime, buckets, copy(key))
+    return match (Cells.get(current)) { Some(cur) => cur == key, None => false }
+  }
+}

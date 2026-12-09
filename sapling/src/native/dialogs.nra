@@ -1,0 +1,136 @@
+import * as CStrings from "std/cstring"
+import * as Ptr from "std/ptr"
+import * as Test from "std/test"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLFreeString")
+  function spl_free_string(str: Ptr<u8>)
+  @extern("SPLDialogOpenFile")
+  function spl_dialog_open_file(title: Ptr<u8>, extensions_nl: Ptr<u8>): Ptr<u8>
+  @extern("SPLDialogPickDirectory")
+  function spl_dialog_pick_directory(title: Ptr<u8>, can_create: bool): Ptr<u8>
+  @extern("SPLDialogPickFiles")
+  function spl_dialog_pick_files(title: Ptr<u8>, extensions_nl: Ptr<u8>): Ptr<u8>
+  @extern("SPLDialogRevealInFinder")
+  function spl_dialog_reveal_in_finder(path: Ptr<u8>): bool
+  @extern("SPLDialogPromptText")
+  function spl_dialog_prompt_text(
+    title: Ptr<u8>,
+    message: Ptr<u8>,
+    placeholder: Ptr<u8>,
+    initial: Ptr<u8>,
+    confirm_label: Ptr<u8>,
+    cancel_label: Ptr<u8>,
+  ): Ptr<u8>
+  @extern("SPLDialogShowAlert")
+  function spl_dialog_show_alert(title: Ptr<u8>, message: Ptr<u8>, button_label: Ptr<u8>)
+} from "c"
+
+@trusted
+function consumeOwnedString(ptr: Ptr<u8>): Option<string> uses alloc {
+  if (Ptr.isNull(ptr)) {
+    return None
+  }
+  let out: Option<string> = None
+  unsafe {
+    if (CStrings.read(ptr) is Ok(text)) {
+      out = Some(text)
+    }
+    spl_free_string(ptr)
+  }
+  return out
+}
+
+@trusted
+export function openFile(title: string, extensionsNl: string): Option<string> uses alloc {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cExts = Ffi.cstrOrEmpty(extensionsNl)
+  let ptr: Ptr<u8> = Ptr.null()
+  unsafe {
+    ptr = spl_dialog_open_file(CStrings.pointer(cTitle), CStrings.pointer(cExts))
+  }
+  return consumeOwnedString(ptr)
+}
+
+@trusted
+export function pickDirectory(title: string, canCreate: bool): Option<string> uses alloc {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  let ptr: Ptr<u8> = Ptr.null()
+  unsafe {
+    ptr = spl_dialog_pick_directory(CStrings.pointer(cTitle), canCreate)
+  }
+  return consumeOwnedString(ptr)
+}
+
+@trusted
+export function pickFiles(title: string, extensionsNl: string): string uses alloc {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cExts = Ffi.cstrOrEmpty(extensionsNl)
+  let ptr: Ptr<u8> = Ptr.null()
+  unsafe {
+    ptr = spl_dialog_pick_files(CStrings.pointer(cTitle), CStrings.pointer(cExts))
+  }
+  if (consumeOwnedString(ptr) is Some(pathsNl)) {
+    return pathsNl
+  }
+  return ""
+}
+
+@trusted
+export function revealInFinder(path: string): bool {
+  const cPath = Ffi.cstrOrEmpty(path)
+  let revealed = false
+  unsafe {
+    revealed = spl_dialog_reveal_in_finder(CStrings.pointer(cPath))
+  }
+  return revealed
+}
+
+@trusted
+export function promptText(
+  title: string,
+  message: string,
+  placeholder: string,
+  initial: string,
+  confirmLabel: string,
+  cancelLabel: string,
+): Option<string> uses alloc {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cMessage = Ffi.cstrOrEmpty(message)
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
+  const cInitial = Ffi.cstrOrEmpty(initial)
+  const cConfirm = Ffi.cstrOrEmpty(confirmLabel)
+  const cCancel = Ffi.cstrOrEmpty(cancelLabel)
+  let ptr: Ptr<u8> = Ptr.null()
+  unsafe {
+    ptr = spl_dialog_prompt_text(
+      CStrings.pointer(cTitle),
+      CStrings.pointer(cMessage),
+      CStrings.pointer(cPlaceholder),
+      CStrings.pointer(cInitial),
+      CStrings.pointer(cConfirm),
+      CStrings.pointer(cCancel),
+    )
+  }
+  return consumeOwnedString(ptr)
+}
+
+@trusted
+export function showAlert(title: string, message: string, buttonLabel: string) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cMessage = Ffi.cstrOrEmpty(message)
+  const cButton = Ffi.cstrOrEmpty(buttonLabel)
+  unsafe {
+    spl_dialog_show_alert(
+      CStrings.pointer(cTitle),
+      CStrings.pointer(cMessage),
+      CStrings.pointer(cButton),
+    )
+  }
+}
+
+test "consumeOwnedString returns None for null pointer without dereferencing" {
+  const noneStr: Option<string> = None
+  Test.eq(consumeOwnedString(Ptr.null()), noneStr)
+}

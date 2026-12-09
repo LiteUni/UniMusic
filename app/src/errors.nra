@@ -1,0 +1,322 @@
+import * as Char from "std/char"
+import * as Str from "std/string"
+import * as Unicode from "std/unicode"
+
+const CJK_MIN_CODE = 19968
+const CJK_MAX_CODE = 40959
+const MAX_RAW_SUMMARY_CHARS = 200
+const MAX_CJK_FALLBACK_CHARS = 120
+const MAX_ASCII_FALLBACK_CHARS = 96
+
+function truncateText(text: string, maxGraphemes: int): string uses alloc {
+  if (Unicode.graphemeCount(text) <= maxGraphemes) {
+    return text
+  }
+  let b = Str.builder()
+  let count = 0
+  for (const g of Unicode.graphemes(text)) {
+    if (count >= maxGraphemes) {
+      break
+    }
+    Str.append(mutable b, g)
+    count = count + 1
+  }
+  Str.append(mutable b, "…")
+  return Str.build(b)
+}
+
+function containsCjk(text: string): bool uses alloc {
+  for (const ch of Str.chars(text)) {
+    const code = Char.code(ch)
+    if (code >= CJK_MIN_CODE && code <= CJK_MAX_CODE) {
+      return true
+    }
+  }
+  return false
+}
+
+function containsAny(haystack: string, needles: Array<string>): bool {
+  for (const needle of needles) {
+    if (Str.contains(haystack, needle)) {
+      return true
+    }
+  }
+  return false
+}
+
+function stripLeadingPrefix(text: string, prefix: string): string uses alloc {
+  if (Str.startsWith(text, prefix)) {
+    const rest = Str.trim(Str.sliceFrom(text, Str.length(prefix)))
+    if (rest != "") {
+      return rest
+    }
+  }
+  return text
+}
+
+function stripBarePrefixes(text: string): string uses alloc {
+  let clean = Str.trim(text)
+  let changed = true
+  while (changed) {
+    const before = clean
+    for (const prefix of ["Uncaught ", "AxiosError:", "Error:"]) {
+      if (Str.startsWith(clean, prefix)) {
+        clean = Str.trim(Str.sliceFrom(clean, Str.length(prefix)))
+      }
+    }
+    changed = clean != before
+  }
+  return clean
+}
+
+function stripTransportWrapper(text: string): string uses alloc {
+  let clean = stripLeadingPrefix(text, "download track:")
+  for (const verb of ["download http", "read response http", "read http"]) {
+    if (Str.startsWith(Unicode.foldCase(clean), verb)) {
+      if (Str.indexOf(clean, "://") is Some(schemeIdx)) {
+        const afterScheme = Str.sliceFrom(clean, schemeIdx + 3)
+        if (Str.indexOf(afterScheme, ": ") is Some(sepIdx)) {
+          const tail = Str.trim(Str.sliceFrom(afterScheme, sepIdx + 2))
+          if (tail != "") {
+            clean = tail
+          }
+        }
+      }
+    }
+  }
+  if (Str.startsWith(Unicode.foldCase(clean), "wasm ")) {
+    if (Str.indexOf(clean, "failed:") is Some(failIdx)) {
+      const tail = Str.trim(Str.sliceFrom(clean, failIdx + 7))
+      if (tail != "") {
+        clean = tail
+      }
+    }
+  }
+  return clean
+}
+
+function extractStatusCode(folded: string, marker: string): string uses alloc {
+  if (Str.indexOf(folded, marker) is Some(idx)) {
+    const tail = Str.sliceFrom(folded, idx + Str.length(marker))
+    let digits = Str.builder()
+    let count = 0
+    for (const ch of Str.chars(tail)) {
+      if (!Char.isDigit(ch) || count >= 3) {
+        break
+      }
+      Str.appendChar(mutable digits, ch)
+      count = count + 1
+    }
+    return Str.build(digits)
+  }
+  return ""
+}
+
+export function stripPlatformTag(raw: string): #[string, string] uses alloc {
+  if (Str.startsWith(raw, "[")) {
+    if (Str.indexOf(raw, "] ") is Some(closeIdx)) {
+      if (closeIdx > 1) {
+        const inner = match (Str.slice(raw, 1, closeIdx)) { Some(s) => s, None => "" }
+        if (!Str.contains(inner, "\n")) {
+          return #[inner, Str.sliceFrom(raw, closeIdx + 2)]
+        }
+      }
+    }
+  }
+  return #["", raw]
+}
+
+function isJsStackFrameLine(line: string): bool uses alloc {
+  const trimmed = Str.trim(line)
+  if (!Str.startsWith(trimmed, "at ")) {
+    return false
+  }
+  return Str.contains(trimmed, "(") ||
+    Str.contains(trimmed, "<input>") ||
+    Str.contains(trimmed, ":")
+}
+
+export function summarizeRawError(raw: string): string uses alloc {
+  const lines = match (Str.split(raw, "\n")) { Some(parts) => parts, None => [raw] }
+  let seenNonEmpty = false
+  for (const line of lines) {
+    const trimmed = Str.trim(line)
+    if (trimmed == "") {
+      continue
+    }
+    if (isJsStackFrameLine(trimmed)) {
+      break
+    }
+    if (Str.startsWith(trimmed, "{") && seenNonEmpty) {
+      break
+    }
+    seenNonEmpty = true
+    const clean = stripBarePrefixes(trimmed)
+    if (clean != "") {
+      return truncateText(clean, MAX_RAW_SUMMARY_CHARS)
+    }
+  }
+  return truncateText(Str.trim(raw), MAX_RAW_SUMMARY_CHARS)
+}
+
+function classifyHttpStatus(folded: string): Option<string> uses alloc {
+  if (containsAny(folded, ["status code 401", "status code 403", "http 401", "http 403"])) {
+    return Some("音源鉴权失败或访问受限（HTTP 401/403），请检查插件配置或登录凭证")
+  }
+  if (containsAny(folded, ["status code 404", "http 404"])) {
+    return Some("音源接口或资源不存在（HTTP 404），可能需要更新插件")
+  }
+  if (containsAny(folded, ["status code 429", "http 429"])) {
+    return Some("请求过于频繁，已被音源暂时限流（HTTP 429），请稍后重试")
+  }
+  if (containsAny(folded, ["status code 5", "http 50"])) {
+    return Some("音源服务器暂时不可用（HTTP 5xx），请稍后重试")
+  }
+  const code = extractStatusCode(folded, "request failed with status code ")
+  if (code != "") {
+    return Some(`音源请求失败（HTTP ${code}）`)
+  }
+  return None
+}
+
+function classifyError(rawClean: string): string uses alloc {
+  const clean = stripTransportWrapper(rawClean)
+  if (clean == "") {
+    return "操作失败，请稍后重试"
+  }
+  const folded = Unicode.foldCase(clean)
+
+  if (containsAny(folded, ["is disabled", "unknown plugin"])) {
+    return "音源插件未启用或不存在"
+  }
+  if (containsAny(folded, ["is not allowed", "err_host_not_allowed"])) {
+    return "请求的目标域名未在插件白名单中"
+  }
+  if (containsAny(folded, ["proxy failed", "connect proxy", "proxy server"])) {
+    return "网络代理连接失败，请检查系统或终端代理设置"
+  }
+  if (containsAny(folded, ["connection refused", "os error 61", "os error 111", "econnrefused"])) {
+    return "无法连接服务器（连接被拒绝），请检查网络代理或音源服务状态"
+  }
+  if (
+    containsAny(folded, [
+      "timed out",
+      "timeout",
+      "econnaborted",
+      "etimedout",
+      "execution interrupted",
+    ])
+  ) {
+    return "请求超时，请检查网络后重试"
+  }
+  if (containsAny(folded, ["certificate", "tls", "ssl", "handshake", "rustls", "webpki"])) {
+    return "安全连接失败（TLS 证书校验异常），请检查网络或代理环境"
+  }
+  if (
+    containsAny(folded, [
+      "dns",
+      "failed to lookup",
+      "nodename nor servname",
+      "name or service not known",
+      "enotfound",
+      "network is unreachable",
+      "no route to host",
+      "os error 50",
+      "os error 51",
+      "connection reset",
+      "econnreset",
+      "broken pipe",
+      "unexpected eof",
+    ])
+  ) {
+    return "网络连接异常，请检查当前网络或代理设置"
+  }
+  if (classifyHttpStatus(folded) is Some(httpMsg)) {
+    return httpMsg
+  }
+
+  if (Str.contains(folded, "invalid url")) {
+    return "请求地址格式无效，请检查链接或插件配置"
+  }
+  if (
+    containsAny(folded, [
+      "invalid plugin json",
+      "invalid json",
+      "invalid raw item json",
+      "decode ",
+      "expected value",
+      "eof while parsing",
+      "missing field",
+      "invalid type",
+    ])
+  ) {
+    return "音源返回的数据格式异常，可能需要更新插件"
+  }
+  if (
+    containsAny(folded, [
+      "typeerror",
+      "referenceerror",
+      "syntaxerror",
+      "rangeerror",
+      "cannot read properties",
+      "undefined is not",
+      "not a function",
+      "wasm trap",
+      "unreachable executed",
+      "out of bounds memory",
+    ])
+  ) {
+    return "插件运行异常，请尝试更新该插件"
+  }
+  if (containsAny(folded, ["permission denied", "os error 13"])) {
+    return "没有文件读写权限，请检查目录权限设置"
+  }
+  if (containsAny(folded, ["no space left", "os error 28"])) {
+    return "磁盘空间不足，无法写入文件"
+  }
+  if (containsAny(folded, ["no such file", "os error 2"])) {
+    return "找不到对应的本地文件"
+  }
+
+  if (containsCjk(clean)) {
+    return truncateText(clean, MAX_CJK_FALLBACK_CHARS)
+  }
+  return truncateText(clean, MAX_ASCII_FALLBACK_CHARS)
+}
+
+export function formatUserError(raw: string, platform: string = ""): string uses alloc {
+  const #[taggedPlatform, body] = stripPlatformTag(raw)
+  const effectivePlatform = platform != "" ? platform : taggedPlatform
+  const clean = summarizeRawError(body)
+  const friendly = classifyError(clean)
+  if (effectivePlatform != "" && !Str.contains(friendly, effectivePlatform)) {
+    return `「${effectivePlatform}」${friendly}`
+  }
+  return friendly
+}
+
+test "formatUserError simplifies AxiosError stack traces and connection refused" {
+  const raw = "AxiosError: io: Connection refused (os error 61)\n    at AxiosError (<input>:42565:10)\n    at hostAxiosAdapter (<input>:40252:60)"
+  assert(summarizeRawError(raw) == "io: Connection refused (os error 61)")
+  assert(formatUserError(raw) == "无法连接服务器（连接被拒绝），请检查网络代理或音源服务状态")
+  assert(summarizeRawError("AxiosError:\nio: Connection refused") == "io: Connection refused")
+}
+
+test "formatUserError preserves platform tag and translates HTTP and network failures" {
+  const tagged403 = "[网易云音乐] AxiosError: Request failed with status code 403\n    at AxiosError (<input>:1:1)"
+  assert(formatUserError(tagged403) == "「网易云音乐」音源鉴权失败或访问受限（HTTP 401/403），请检查插件配置或登录凭证")
+  assert(formatUserError("timeout exceeded", "QQ 音乐") == "「QQ 音乐」请求超时，请检查网络后重试")
+  assert(
+    formatUserError("CONNECT proxy failed: proxy server responded 400/400") ==
+      "网络代理连接失败，请检查系统或终端代理设置",
+  )
+  assert(formatUserError("invalid TLS certificate for host") == "安全连接失败（TLS 证书校验异常），请检查网络或代理环境")
+  assert(formatUserError("invalid plugin JSON result: expected value") == "音源返回的数据格式异常，可能需要更新插件")
+  assert(formatUserError("HTTP request to https://evil.com is not allowed") == "请求的目标域名未在插件白名单中")
+}
+
+test "formatUserError keeps clear Chinese plugin messages intact" {
+  const nativeMsg = "目标地址返回了 HTML 网页而非插件或订阅源码"
+  assert(formatUserError(nativeMsg) == nativeMsg)
+  assert(formatUserError("wasm search failed: 会员/无版权") == "会员/无版权")
+}

@@ -1,0 +1,157 @@
+import * as NativeApp from "sapling/native/app"
+import * as NativeSurfaces from "sapling/native/surfaces"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { ColorRole, View } from "sapling/views"
+
+export function glass(ui: Scope, child: View, cornerRadius: f64 = 26.0): View uses alloc {
+  const handle = NativeSurfaces.glassCreate(cornerRadius, child.handle)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function surface(ui: Scope, child: View, cornerRadius: f64 = 14.0): View uses alloc {
+  const handle = NativeSurfaces.surfaceCreate(child.handle, cornerRadius)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function collapsible(
+  ui: Scope,
+  child: View,
+  escaping expanded: () => bool uses alloc,
+  targetHeight: Option<() => f64 uses alloc> = None,
+): View uses io, alloc {
+  const handle = NativeSurfaces.collapseCreate(child.handle)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  match (targetHeight) {
+    Some(heightAcc) => Ui.effect(
+      ui,
+      () => #[expanded(), heightAcc()],
+      (pair) => {
+        const #[isExpanded, nextHeight] = pair
+        NativeSurfaces.collapseSetState(handle, isExpanded, nextHeight)
+      },
+    )
+    None => Ui.effect(ui, expanded, (isExpanded) => NativeSurfaces.collapseSetState(
+      handle,
+      isExpanded,
+      -1.0,
+    ))
+  }
+  return View { handle }
+}
+
+export function fadeReveal(
+  ui: Scope,
+  child: View,
+  escaping visible: () => bool uses alloc,
+): View uses io, alloc {
+  const handle = NativeSurfaces.fadeCreate(child.handle)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, visible, (isVisible) => NativeSurfaces.fadeSetVisible(handle, isVisible))
+  return View { handle }
+}
+
+export function transitionBox(ui: Scope, child: View): View uses alloc {
+  const handle = NativeSurfaces.transitionBoxCreate(child.handle)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function prepareTransition(box: View, direction: int = 0) {
+  NativeSurfaces.transitionBoxPrepare(box.handle, direction)
+}
+
+export function commitTransition(box: View) {
+  NativeSurfaces.transitionBoxCommit(box.handle)
+}
+
+export function runTransition<effect E>(
+  box: View,
+  direction: int,
+  mutate: () => void uses E,
+) uses E {
+  NativeSurfaces.transitionBoxPrepare(box.handle, direction)
+  mutate()
+  NativeSurfaces.transitionBoxCommit(box.handle)
+}
+
+export function glassOrb(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  escaping active: () => bool uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+  size: f64 = 48.0,
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = NativeSurfaces.glassOrbCreate("", size, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, symbol, (nextSymbol) => NativeSurfaces.glassOrbSetSymbol(handle, nextSymbol))
+  Ui.effect(ui, active, (isActive) => NativeSurfaces.glassOrbSetActive(handle, isActive))
+  return View { handle }
+}
+
+export function glassIconButton(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+  size: f64 = 30.0,
+  prominent: bool = false,
+  glyphOffsetX: f64 = 0.0,
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = NativeSurfaces.glassButtonCreate("", size, prominent, glyphOffsetX, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, symbol, (nextSymbol) => NativeSurfaces.glassButtonSetSymbol(handle, nextSymbol))
+  return View { handle }
+}
+
+export function setGlassButtonTint(
+  ui: Scope,
+  view: View,
+  escaping tint: () => ColorRole uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, tint, (role) => NativeSurfaces.glassButtonSetTint(handle, Views.colorCode(role)))
+}
+
+export function setGlassButtonGlyphOffset(
+  ui: Scope,
+  view: View,
+  escaping offsetX: () => f64 uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, offsetX, (offset) => NativeSurfaces.glassButtonSetGlyphOffset(handle, offset))
+}
+
+export function glassPill(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  escaping active: () => bool uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = NativeSurfaces.glassPillCreate("", handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, title, (nextTitle) => NativeSurfaces.glassPillSetTitle(handle, nextTitle))
+  Ui.effect(ui, active, (isActive) => NativeSurfaces.glassPillSetActive(handle, isActive))
+  return View { handle }
+}
+
+export function scrubber(
+  ui: Scope,
+  escaping value: () => f64 uses alloc,
+  escaping onChange: (fraction: f64) => void uses (io, alloc),
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => {
+    if (Views.parseSeekFraction(payload) is Some(frac)) {
+      onChange(frac)
+    }
+  })
+  const handle = NativeSurfaces.scrubberCreate(handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, value, (fraction) => NativeSurfaces.scrubberSetProgress(handle, fraction))
+  return View { handle }
+}

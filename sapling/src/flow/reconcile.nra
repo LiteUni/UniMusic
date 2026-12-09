@@ -1,0 +1,250 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as NativeSurfaces from "sapling/native/surfaces"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+import { Axis, View } from "sapling/views"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+
+export enum ItemAction derives Equatable, Show {
+  Keep(oldIndex: int)
+  Create(newIndex: int)
+}
+
+export struct ReconcilePlan derives Equatable, Show {
+  actions: Array<ItemAction>
+  removedIndices: Array<int>
+}
+
+export function planReconcile<K: Equatable & Hashable>(
+  oldKeys: Array<K>,
+  newKeys: Array<K>,
+): ReconcilePlan uses alloc {
+  const oldLen = Arrays.length(oldKeys)
+  let buckets: Map<K, Array<int>> = Map {}
+  let used: Array<bool> = []
+  for (const #[oldIndex, oldKey] of Arrays.entries(oldKeys)) {
+    Arrays.push(mutable used, false)
+    if (buckets[oldKey] is Some(indices)) {
+      let next = copy(indices)
+      Arrays.push(mutable next, oldIndex)
+      buckets[copy(oldKey)] = next
+    } else {
+      buckets[copy(oldKey)] = [oldIndex]
+    }
+  }
+
+  let cursors: Map<K, int> = Map {}
+  let actions: Array<ItemAction> = []
+  for (const #[newIndex, newKey] of Arrays.entries(newKeys)) {
+    if (buckets[newKey] is Some(indices)) {
+      const cursor = match (cursors[newKey]) { Some(c) => c, None => 0 }
+      if (cursor < Arrays.length(indices)) {
+        const matchedOld = indices[cursor]
+        cursors[copy(newKey)] = cursor + 1
+        used[matchedOld] = true
+        Arrays.push(mutable actions, ItemAction.Keep(matchedOld))
+        continue
+      }
+    }
+    Arrays.push(mutable actions, ItemAction.Create(newIndex))
+  }
+
+  let removedIndices: Array<int> = []
+  let idx = 0
+  while (idx < oldLen) {
+    if (!used[idx]) {
+      Arrays.push(mutable removedIndices, idx)
+    }
+    idx = idx + 1
+  }
+
+  return ReconcilePlan { actions, removedIndices }
+}
+
+export function switchView(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  primary: View,
+  fallback: View,
+  directional: bool = false,
+): View uses io, alloc {
+  if (!directional) {
+    const container = Layout.vstack(ui, children: [copy(primary), copy(fallback)])
+    const primaryHandle = primary.handle
+    const fallbackHandle = fallback.handle
+    Ui.effect(ui, when, (showPrimary) => {
+      NativeSurfaces.viewSetHidden(primaryHandle, !showPrimary)
+      NativeSurfaces.viewSetHidden(fallbackHandle, showPrimary)
+    })
+    return container
+  }
+  const container = Layout.vstack(ui)
+  const box = Glass.transitionBox(ui, container)
+  const hasMounted: Cell<bool> = Cells.create(false)
+  const primaryView = copy(primary)
+  const fallbackView = copy(fallback)
+
+  Ui.effect(ui, when, (showPrimary) => {
+    const mounted = Cells.get(hasMounted)
+    if (mounted) {
+      Glass.prepareTransition(box, showPrimary ? 1 : -1)
+    }
+    Layout.setChildren(container, [showPrimary ? copy(primaryView) : copy(fallbackView)])
+    if (mounted) {
+      Glass.commitTransition(box)
+    } else {
+      Cells.set(hasMounted, true)
+    }
+  })
+  return box
+}
+
+export function show(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  escaping child: (scope: Scope) => View uses (io, alloc),
+): View uses io, alloc {
+  const container = Layout.vstack(ui)
+  const slot = Ui.createSlot(ui)
+
+  Ui.effect(ui, when, (visible) => {
+    if (visible) {
+      const view = Ui.replaceSlot(slot, (nextScope) => child(nextScope))
+      Layout.setChildren(container, [view])
+      NativeSurfaces.viewSetHidden(container.handle, false)
+    } else {
+      Ui.resetSlot(slot)
+      Layout.setChildren(container, [])
+      NativeSurfaces.viewSetHidden(container.handle, true)
+    }
+  })
+  return container
+}
+
+export function showOr(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  escaping child: (scope: Scope) => View uses (io, alloc),
+  escaping fallback: (scope: Scope) => View uses (io, alloc),
+  directional: bool = false,
+): View uses io, alloc {
+  const container = Layout.vstack(ui)
+  const box = Glass.transitionBox(ui, container)
+  const slot = Ui.createSlot(ui)
+  const hasMounted: Cell<bool> = Cells.create(false)
+
+  Ui.effect(ui, when, (visible) => {
+    const dir = directional ? (visible ? 1 : -1) : 0
+    const mounted = Cells.get(hasMounted)
+    if (mounted) {
+      Glass.prepareTransition(box, dir)
+    }
+    const view = Ui.replaceSlot(slot, (nextScope) => (
+      visible
+        ? child(nextScope)
+        : fallback(nextScope)
+    ))
+    Layout.setChildren(container, [view])
+    if (mounted) {
+      Glass.commitTransition(box)
+    } else {
+      Cells.set(hasMounted, true)
+    }
+  })
+  return box
+}
+
+struct Entry<T: Equatable, K: Equatable & Hashable> {
+  key: K
+  scope: Scope
+  view: View
+  setItem: Setter<T>
+  setIndex: Setter<int>
+}
+
+export function each<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  escaping render: (scope: Scope, item: Accessor<T>, index: Accessor<int>) => View uses (io, alloc),
+  axis: Axis = Axis.Vertical,
+  spacing: f64 = 0.0,
+): View uses io, alloc {
+  const container = match (axis) {
+    Axis.Vertical => Layout.vstack(ui, spacing: spacing)
+    Axis.Horizontal => Layout.hstack(ui, spacing: spacing)
+  }
+  const entries: Cell<Array<Entry<T, K>>> = Cells.create([])
+  const parentScope = copy(ui)
+
+  Ui.onCleanup(ui, () => {
+    for (const entry of Cells.get(entries)) {
+      Ui.dispose(entry.scope)
+    }
+    const empty: Array<Entry<T, K>> = []
+    Cells.set(entries, empty)
+  })
+
+  Ui.effect(ui, items, (nextItems) => {
+    const currentEntries = copy(Cells.get(entries))
+    let oldKeys: Array<K> = []
+    for (const entry of currentEntries) {
+      Arrays.push(mutable oldKeys, copy(entry.key))
+    }
+    let newKeys: Array<K> = []
+    for (const item of nextItems) {
+      Arrays.push(mutable newKeys, key(item))
+    }
+
+    const plan = planReconcile(oldKeys, newKeys)
+    for (const removedIndex of plan.removedIndices) {
+      Ui.dispose(currentEntries[removedIndex].scope)
+    }
+
+    let structureChanged =
+      (Arrays.length(plan.removedIndices) > 0 ||
+        Arrays.length(plan.actions) != Arrays.length(currentEntries))
+    let nextEntries: Array<Entry<T, K>> = []
+    let nextViews: Array<View> = []
+
+    for (const #[newIndex, action] of Arrays.entries(plan.actions)) {
+      const nextItem = nextItems[newIndex]
+      match (action) {
+        ItemAction.Keep(oldIndex) => {
+          if (oldIndex != newIndex) {
+            structureChanged = true
+          }
+          const existing = copy(currentEntries[oldIndex])
+          existing.setItem(nextItem)
+          existing.setIndex(newIndex)
+          Arrays.push(mutable nextViews, existing.view)
+          Arrays.push(mutable nextEntries, existing)
+        }
+        ItemAction.Create(createdIndex) => {
+          structureChanged = true
+          const itemScope = Ui.createChild(parentScope)
+          const #[readItem, setItem] = Ui.signal(itemScope, nextItems[createdIndex])
+          const #[readIndex, setIndex] = Ui.signal(itemScope, createdIndex)
+          const view = render(copy(itemScope), readItem, readIndex)
+          Arrays.push(mutable nextViews, view)
+          Arrays.push(mutable nextEntries, Entry {
+            key: copy(newKeys[createdIndex]),
+            scope: itemScope,
+            view,
+            setItem,
+            setIndex,
+          })
+        }
+      }
+    }
+
+    Cells.set(entries, nextEntries)
+    if (structureChanged) {
+      Layout.setChildren(container, nextViews)
+    }
+  })
+  return container
+}

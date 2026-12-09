@@ -1,0 +1,297 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Float from "std/float"
+import * as Storage from "app/library/storage"
+import * as Library from "app/library/tracks"
+import { LyricLine } from "app/lyrics/parser"
+import * as Timeline from "app/lyrics/timeline"
+import { StatusLyricFrame } from "app/lyrics/timeline"
+import * as Native from "app/native"
+import { QueueState } from "app/player/queue"
+import {
+  AppSettings,
+  CacheStats,
+  LibraryData,
+  PlaylistsData,
+  PluginInfo,
+  SubscriptionInfo,
+  Track,
+} from "app/types"
+import * as App from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Accessor, ReactiveSet, Scope, ScopeSlot, Setter } from "sapling/ui"
+
+export struct PlaybackState {
+  queue: Accessor<QueueState>
+  setQueue: Setter<QueueState>
+  currentQueueIndex: Accessor<int>
+  currentTrack: Accessor<Option<Track>>
+  isPlaying: Accessor<bool>
+  setPlaying: Setter<bool>
+  positionSec: Accessor<f64>
+  setPositionSec: Setter<f64>
+  durationSec: Accessor<f64>
+  setDurationSec: Setter<f64>
+  lyricLines: Accessor<Array<LyricLine>>
+  setLyricLines: Setter<Array<LyricLine>>
+  statusBarLyric: Accessor<StatusLyricFrame>
+  tempQualityOverride: Accessor<Option<string>>
+  setTempQualityOverride: Setter<Option<string>>
+  activeQuality: Accessor<string>
+  setActiveQuality: Setter<string>
+  fallbackPlatform: Accessor<string>
+  setFallbackPlatform: Setter<string>
+  requestSeq: Cell<int>
+  pendingSeekSec: Cell<Option<f64>>
+  pendingStartPaused: Cell<bool>
+  fallbackAttempted: Cell<bool>
+  fallbackSearchSlot: ScopeSlot
+}
+
+export struct LibraryState {
+  settings: Accessor<AppSettings>
+  setSettings: Setter<AppSettings>
+  favorites: Accessor<Array<Track>>
+  setFavorites: Setter<Array<Track>>
+  favoriteKeys: ReactiveSet<string>
+  recent: Accessor<Array<Track>>
+  setRecent: Setter<Array<Track>>
+  localTracks: Accessor<Array<Track>>
+  setLocalTracks: Setter<Array<Track>>
+  localScanning: Accessor<bool>
+  setLocalScanning: Setter<bool>
+  playlists: Accessor<PlaylistsData>
+  setPlaylists: Setter<PlaylistsData>
+  downloading: ReactiveSet<string>
+  cacheStats: Accessor<CacheStats>
+  setCacheStats: Setter<CacheStats>
+  localScanSlot: ScopeSlot
+  hydratingLocalPaths: Cell<Map<string, bool>>
+}
+
+export struct PluginState {
+  list: Accessor<Array<PluginInfo>>
+  setList: Setter<Array<PluginInfo>>
+  subscriptions: Accessor<Array<SubscriptionInfo>>
+  setSubscriptions: Setter<Array<SubscriptionInfo>>
+  busy: Accessor<string>
+  setBusy: Setter<string>
+}
+
+export struct UiState {
+  noticeText: Accessor<string>
+  setNoticeText: Setter<string>
+  noticeSlot: ScopeSlot
+  searchVisible: Accessor<bool>
+  setSearchVisible: Setter<bool>
+}
+
+export struct AppState {
+  scope: Scope
+  dataDir: string
+  playback: PlaybackState
+  library: LibraryState
+  plugins: PluginState
+  ui: UiState
+}
+
+export function bumpRequestSeq(seqCell: Cell<int>): int {
+  let next = 0
+  Cells.update(seqCell, (current) => {
+    next = current + 1
+    return next
+  })
+  return next
+}
+
+export function syncNowPlaying(state: AppState) uses alloc {
+  const pb = state.playback
+  if (pb.currentTrack() is Some(track)) {
+    Native.playerSetNowPlaying(
+      track.title,
+      track.artist,
+      track.album,
+      pb.durationSec(),
+      pb.positionSec(),
+      pb.isPlaying(),
+      track.artwork,
+    )
+  } else {
+    Native.playerSetNowPlaying("", "", "", 0.0, 0.0, false, "")
+  }
+}
+
+export function updateSettings(state: AppState, nextSettings: AppSettings) uses io, alloc {
+  state.library.setSettings(copy(nextSettings))
+  Storage.saveSettings(state.dataDir, nextSettings)
+}
+
+export function showNotice(state: AppState, message: string) uses io, alloc {
+  Ui.resetSlot(state.ui.noticeSlot)
+  state.ui.setNoticeText(message)
+  if (message == "") {
+    return
+  }
+  const st = copy(state)
+  const _t = Ui.replaceSlot(state.ui.noticeSlot, (
+    timerScope,
+  ) => App.timeout(timerScope, 2600, () => st.ui.setNoticeText("")))
+}
+
+function buildPlaybackState(
+  ui: Scope,
+  initialSettings: AppSettings,
+  settings: Accessor<AppSettings>,
+): PlaybackState uses alloc {
+  const initialQueue = QueueState {
+    tracks: [],
+    currentIndex: -1,
+    mode: initialSettings.playMode,
+    failedCount: 0,
+  }
+  const #[queue, setQueue] = Ui.signal(ui, initialQueue)
+  const currentQueueIndex = Ui.memo(ui, (): int => queue().currentIndex)
+  const currentTrack = Ui.memo(ui, (): Option<Track> => {
+    const q = queue()
+    if (q.currentIndex >= 0 && q.currentIndex < Arrays.length(q.tracks)) {
+      return Some(copy(q.tracks[q.currentIndex]))
+    }
+    const empty: Option<Track> = None
+    return empty
+  })
+  const #[isPlaying, setPlaying] = Ui.signal(ui, false)
+  const #[positionSec, setPositionSec] = Ui.signal(ui, 0.0)
+  const #[durationSec, setDurationSec] = Ui.signal(ui, 0.0)
+  const emptyLyrics: Array<LyricLine> = []
+  const #[lyricLines, setLyricLines] = Ui.signal(ui, emptyLyrics)
+  const noTempQ: Option<string> = None
+  const #[tempQualityOverride, setTempQualityOverride] = Ui.signal(ui, noTempQ)
+  const #[activeQuality, setActiveQuality] = Ui.signal(ui, "")
+  const #[fallbackPlatform, setFallbackPlatform] = Ui.signal(ui, "")
+
+  const statusBarLyric = Ui.memo(ui, (): StatusLyricFrame => {
+    const curSettings = settings()
+    if (!curSettings.statusBarLyrics) {
+      return StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 }
+    }
+    const posMs = match (Float.truncate(positionSec() * 1000.0)) { Some(ms) => ms, None => 0 }
+    return Timeline.computeStatusLyricFrame(
+      lyricLines(),
+      posMs,
+      curSettings.statusBarLyricTranslation,
+    )
+  })
+
+  return PlaybackState {
+    queue,
+    setQueue,
+    currentQueueIndex,
+    currentTrack,
+    isPlaying,
+    setPlaying,
+    positionSec,
+    setPositionSec,
+    durationSec,
+    setDurationSec,
+    lyricLines,
+    setLyricLines,
+    statusBarLyric,
+    tempQualityOverride,
+    setTempQualityOverride,
+    activeQuality,
+    setActiveQuality,
+    fallbackPlatform,
+    setFallbackPlatform,
+    requestSeq: Cells.create(0),
+    pendingSeekSec: Cells.create(None),
+    pendingStartPaused: Cells.create(false),
+    fallbackAttempted: Cells.create(false),
+    fallbackSearchSlot: Ui.createSlot(ui),
+  }
+}
+
+function buildLibraryState(
+  ui: Scope,
+  settings: Accessor<AppSettings>,
+  setSettings: Setter<AppSettings>,
+  initialLibrary: LibraryData,
+  initialPlaylists: PlaylistsData,
+): LibraryState uses alloc {
+  const #[favorites, setFavorites] = Ui.signal(ui, copy(initialLibrary.favorites))
+  let initialFavKeys: Array<string> = []
+  for (const fav of initialLibrary.favorites) {
+    Arrays.push(mutable initialFavKeys, Library.trackKey(fav))
+  }
+  const favoriteKeys = Ui.reactiveSet(ui, initialFavKeys)
+  const #[recent, setRecent] = Ui.signal(ui, copy(initialLibrary.recent))
+  const emptyLocal: Array<Track> = []
+  const #[localTracks, setLocalTracks] = Ui.signal(ui, emptyLocal)
+  const #[localScanning, setLocalScanning] = Ui.signal(ui, false)
+  const #[playlists, setPlaylists] = Ui.signal(ui, initialPlaylists)
+  const #[cacheStats, setCacheStats] = Ui.signal(ui, CacheStats {})
+  const downloading = Ui.reactiveSet<string>(ui, [])
+
+  return LibraryState {
+    settings,
+    setSettings,
+    favorites,
+    setFavorites,
+    favoriteKeys,
+    recent,
+    setRecent,
+    localTracks,
+    setLocalTracks,
+    localScanning,
+    setLocalScanning,
+    playlists,
+    setPlaylists,
+    downloading,
+    cacheStats,
+    setCacheStats,
+    localScanSlot: Ui.createSlot(ui),
+    hydratingLocalPaths: Cells.create(Map<string, bool> {}),
+  }
+}
+
+export function createState(
+  ui: Scope,
+  dataDir: string,
+  initialSettings: AppSettings,
+  initialLibrary: LibraryData,
+  initialPlaylists: PlaylistsData,
+): AppState uses io, alloc {
+  const #[settings, setSettings] = Ui.signal(ui, initialSettings)
+  const playback = buildPlaybackState(ui, initialSettings, settings)
+  const library = buildLibraryState(ui, settings, setSettings, initialLibrary, initialPlaylists)
+
+  const emptyPlugins: Array<PluginInfo> = []
+  const #[list, setList] = Ui.signal(ui, emptyPlugins)
+  const emptySubs: Array<SubscriptionInfo> = []
+  const #[subscriptions, setSubscriptions] = Ui.signal(ui, emptySubs)
+  const #[busy, setBusy] = Ui.signal(ui, "")
+  const #[noticeText, setNoticeText] = Ui.signal(ui, "")
+  const #[searchVisible, setSearchVisible] = Ui.signal(ui, false)
+
+  return AppState {
+    scope: copy(ui),
+    dataDir,
+    playback,
+    library,
+    plugins: PluginState {
+      list,
+      setList,
+      subscriptions,
+      setSubscriptions,
+      busy,
+      setBusy,
+    },
+    ui: UiState {
+      noticeText,
+      setNoticeText,
+      noticeSlot: Ui.createSlot(ui),
+      searchVisible,
+      setSearchVisible,
+    },
+  }
+}

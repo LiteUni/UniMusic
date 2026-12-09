@@ -1,0 +1,66 @@
+import * as Arrays from "std/array"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Native from "sapling/native/dialogs"
+
+function splitNonEmptyLines(raw: string): Array<string> uses alloc {
+  if (raw == "") {
+    return []
+  }
+  let out: Array<string> = []
+  if (Str.split(raw, "\n") is Some(parts)) {
+    for (const part of parts) {
+      if (part != "") {
+        Arrays.push(mutable out, part)
+      }
+    }
+  }
+  return out
+}
+
+export function openFile(
+  title: string = "",
+  extensions: Array<string> = [],
+): Option<string> uses io, alloc {
+  return Native.openFile(title, Str.join(extensions, "\n"))
+}
+
+export function pickDirectory(
+  title: string = "",
+  canCreate: bool = false,
+): Option<string> uses io, alloc {
+  return Native.pickDirectory(title, canCreate)
+}
+
+export function pickFiles(
+  title: string = "",
+  extensions: Array<string> = [],
+): Array<string> uses io, alloc {
+  return splitNonEmptyLines(Native.pickFiles(title, Str.join(extensions, "\n")))
+}
+
+export function revealInFinder(path: string): bool uses io {
+  return Native.revealInFinder(path)
+}
+
+export function promptText(
+  title: string,
+  message: string = "",
+  placeholder: string = "",
+  initial: string = "",
+  confirmLabel: string = "",
+  cancelLabel: string = "",
+): Option<string> uses io, alloc {
+  return Native.promptText(title, message, placeholder, initial, confirmLabel, cancelLabel)
+}
+
+export function showAlert(title: string, message: string = "", buttonLabel: string = "") uses io {
+  Native.showAlert(title, message, buttonLabel)
+}
+
+test "splitNonEmptyLines ignores blank lines and handles empty strings" {
+  const empty: Array<string> = []
+  Test.eq(splitNonEmptyLines(""), empty)
+  Test.eq(splitNonEmptyLines("\n"), empty)
+  Test.eq(splitNonEmptyLines("/a/b\n\n/c/d\n"), ["/a/b", "/c/d"])
+}

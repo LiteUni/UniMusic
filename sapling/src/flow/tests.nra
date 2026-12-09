@@ -1,0 +1,123 @@
+import * as Float from "std/float"
+import * as Test from "std/test"
+import * as Reconcile from "sapling/flow/reconcile"
+import { ItemAction } from "sapling/flow/reconcile"
+import * as VirtualPlan from "sapling/flow/virtual_plan"
+import { SlotReuse, VirtualRange } from "sapling/flow/virtual_plan"
+
+test "planReconcile handles reorder, insertion, and removal" {
+  const plan = Reconcile.planReconcile(["a", "b", "c"], ["c", "d", "a"])
+  Test.eq(plan.actions, [ItemAction.Keep(2), ItemAction.Create(1), ItemAction.Keep(0)])
+  Test.eq(plan.removedIndices, [1])
+}
+
+test "planReconcile handles duplicate keys positionally" {
+  const plan = Reconcile.planReconcile(["x", "x"], ["x", "x", "x"])
+  Test.eq(plan.actions, [ItemAction.Keep(0), ItemAction.Keep(1), ItemAction.Create(2)])
+  const noRemoved: Array<int> = []
+  Test.eq(plan.removedIndices, noRemoved)
+}
+
+test "planReconcile empties and populates" {
+  const noKeys: Array<string> = []
+  const noActions: Array<ItemAction> = []
+  const noRemoved: Array<int> = []
+  const emptyPlan = Reconcile.planReconcile(["a", "b"], noKeys)
+  Test.eq(emptyPlan.actions, noActions)
+  Test.eq(emptyPlan.removedIndices, [0, 1])
+  const fillPlan = Reconcile.planReconcile(noKeys, ["a", "b"])
+  Test.eq(fillPlan.actions, [ItemAction.Create(0), ItemAction.Create(1)])
+  Test.eq(fillPlan.removedIndices, noRemoved)
+}
+
+test "computeVirtualRange computes overscan window and preserves total height" {
+  Test.eq(
+    VirtualPlan.computeVirtualRange(0, 52.0, 0.0, 340.0, 6, 12),
+    VirtualRange { start: 0, end: 0, topPadding: 0.0, bottomPadding: 0.0 },
+  )
+  const top = VirtualPlan.computeVirtualRange(273, 52.0, 0.0, 340.0, 6, 12)
+  Test.eq(top.start, 0)
+  Test.eq(top.end, 19)
+  Test.eq(top.topPadding, 0.0)
+  Test.eq(top.bottomPadding, Float.fromInt(273 - 19) * 52.0)
+
+  const mid = VirtualPlan.computeVirtualRange(273, 52.0, 5200.0, 340.0, 6, 12)
+  Test.eq(mid.start, 94)
+  Test.eq(mid.end, 119)
+  Test.eq(
+    mid.topPadding + Float.fromInt(mid.end - mid.start) * 52.0 + mid.bottomPadding,
+    Float.fromInt(273) * 52.0,
+  )
+
+  const endR = VirtualPlan.computeVirtualRange(273, 52.0, 14000.0, 340.0, 6, 12)
+  Test.eq(endR.end, 273)
+  Test.eq(endR.bottomPadding, 0.0)
+}
+
+test "planVirtualSlots keeps surviving rows in place on scroll and recycles evicted slots" {
+  const noKeys: Array<string> = []
+  const plan = VirtualPlan.planVirtualSlots(
+    [true, true, true],
+    [0, 1, 2],
+    ["a", "b", "c"],
+    1,
+    3,
+    noKeys,
+    false,
+  )
+  Test.eq(plan.assignments, [SlotReuse.KeepSame(1), SlotReuse.KeepSame(2), SlotReuse.Reuse(0)])
+  const emptyDeact: Array<int> = []
+  Test.eq(plan.deactivatedSlots, emptyDeact)
+}
+
+test "planVirtualSlots preserves key-matched slots on data change and handles duplicates positionally" {
+  const plan = VirtualPlan.planVirtualSlots(
+    [true, true, true, false],
+    [0, 1, 2, -1],
+    ["a", "x", "b", "x"],
+    0,
+    5,
+    ["x", "x", "c", "a", "d"],
+    true,
+  )
+  Test.eq(plan.assignments, [
+    SlotReuse.KeepSame(1),
+    SlotReuse.Reuse(2),
+    SlotReuse.Reuse(3),
+    SlotReuse.KeepSame(0),
+    SlotReuse.CreateNew,
+  ])
+  const emptyDeact: Array<int> = []
+  Test.eq(plan.deactivatedSlots, emptyDeact)
+
+  const shrinkPlan = VirtualPlan.planVirtualSlots(
+    [true, true, true],
+    [0, 1, 2],
+    ["a", "b", "c"],
+    0,
+    1,
+    ["b"],
+    true,
+  )
+  Test.eq(shrinkPlan.assignments, [SlotReuse.KeepSame(1)])
+  Test.eq(shrinkPlan.deactivatedSlots, [0, 2])
+}
+
+test "clampScrollHeight and globalReorderIndices compute bounded heights and global offsets" {
+  Test.eq(VirtualPlan.clampScrollHeight(0, 52.0, 340.0), 0.0)
+  Test.eq(VirtualPlan.clampScrollHeight(3, 52.0, 340.0), 156.0)
+  Test.eq(VirtualPlan.clampScrollHeight(20, 52.0, 340.0), 340.0)
+  Test.eq(VirtualPlan.globalReorderIndices(0, 2, 5), #[2, 5])
+  Test.eq(VirtualPlan.globalReorderIndices(40, 2, 5), #[42, 45])
+}
+
+test "planReconcile creates new item when duplicate key count grows beyond existing entries" {
+  const plan = Reconcile.planReconcile(["a", "dup", "dup", "b"], ["dup", "dup", "dup", "a"])
+  Test.eq(plan.actions, [
+    ItemAction.Keep(1),
+    ItemAction.Keep(2),
+    ItemAction.Create(2),
+    ItemAction.Keep(0),
+  ])
+  Test.eq(plan.removedIndices, [3])
+}

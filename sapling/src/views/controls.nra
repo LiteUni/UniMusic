@@ -1,0 +1,231 @@
+import * as Str from "std/string"
+import * as NativeApp from "sapling/native/app"
+import * as NativeControls from "sapling/native/controls"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { ButtonStyle, ColorRole, FontStyle, SearchCommand, View } from "sapling/views"
+
+export function text(
+  ui: Scope,
+  escaping value: () => string uses alloc,
+  font: FontStyle = FontStyle.Regular,
+  size: f64 = 13.0,
+  color: ColorRole = ColorRole.Primary,
+  maxLines: int = 0,
+): View uses io, alloc {
+  const handle = NativeControls.textCreate(
+    "",
+    Views.fontCode(font),
+    size,
+    Views.colorCode(color),
+    maxLines,
+  )
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, value, (nextText) => NativeControls.textSetString(handle, nextText))
+  return View { handle }
+}
+
+export function setTextColor(
+  ui: Scope,
+  view: View,
+  escaping color: () => ColorRole uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, color, (nextColor) => NativeControls.textSetColor(
+    handle,
+    Views.colorCode(nextColor),
+  ))
+}
+
+export function imageUrl(
+  ui: Scope,
+  escaping url: () => string uses alloc,
+  size: f64 = 40.0,
+  cornerRadius: f64 = 6.0,
+  placeholderSymbol: string = "",
+): View uses io, alloc {
+  const handle = NativeControls.imageCreate(size, cornerRadius, placeholderSymbol)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, url, (nextUrl) => NativeControls.imageSetUrl(handle, nextUrl))
+  return View { handle }
+}
+
+export function imageSymbol(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  size: f64 = 16.0,
+  cornerRadius: f64 = 0.0,
+): View uses io, alloc {
+  const handle = NativeControls.imageCreate(size, cornerRadius, "")
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, symbol, (nextSymbol) => NativeControls.imageSetSymbol(handle, nextSymbol))
+  return View { handle }
+}
+
+export function button(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+  style: ButtonStyle = ButtonStyle.Push,
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = NativeControls.buttonCreate("", "", Views.buttonCode(style), handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, title, (nextTitle) => NativeControls.buttonSetTitle(handle, nextTitle))
+  return View { handle }
+}
+
+export function iconButton(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  escaping onClick: () => void uses (io, alloc),
+  style: ButtonStyle = ButtonStyle.Borderless,
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onClick())
+  const handle = NativeControls.buttonCreate("", "", Views.buttonCode(style), handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, symbol, (nextSymbol) => NativeControls.buttonSetSymbol(handle, nextSymbol))
+  return View { handle }
+}
+
+export function setButtonEnabled(
+  ui: Scope,
+  view: View,
+  escaping enabled: () => bool uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, enabled, (isEnabled) => NativeControls.buttonSetEnabled(handle, isEnabled))
+}
+
+export function searchField(
+  ui: Scope,
+  escaping onChange: (text: string) => void uses (io, alloc),
+  escaping onCommand: (command: SearchCommand) => void uses (io, alloc),
+  placeholder: string = "",
+  fontSize: f64 = 22.0,
+): View uses alloc {
+  const changeId = Ui.registerHandler(ui, (payload) => onChange(payload))
+  const cmdId = Ui.registerHandler(ui, (payload) => onCommand(Views.parseCommand(payload)))
+  const handle = NativeControls.searchFieldCreate(placeholder, fontSize, changeId, cmdId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function bindSearchText(
+  ui: Scope,
+  view: View,
+  escaping value: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, value, (textValue) => NativeControls.searchFieldSetText(handle, textValue))
+}
+
+export function setSearchText(view: View, textValue: string) {
+  NativeControls.searchFieldSetText(view.handle, textValue)
+}
+
+export function setSearchPlaceholder(
+  ui: Scope,
+  view: View,
+  escaping placeholder: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, placeholder, (textValue) => NativeControls.searchFieldSetPlaceholder(
+    handle,
+    textValue,
+  ))
+}
+
+export function textField(
+  ui: Scope,
+  escaping onChange: (text: string) => void uses (io, alloc),
+  escaping onCommit: (text: string) => void uses (io, alloc),
+  placeholder: string = "",
+  initial: string = "",
+): View uses alloc {
+  const changeId = Ui.registerHandler(ui, (payload) => onChange(payload))
+  const commitId = Ui.registerHandler(ui, (payload) => onCommit(payload))
+  const handle = NativeControls.textFieldCreate(placeholder, initial, changeId, commitId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function bindTextField(
+  ui: Scope,
+  view: View,
+  escaping value: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, value, (textValue) => NativeControls.textFieldSetText(handle, textValue))
+}
+
+export function toggle(
+  ui: Scope,
+  escaping checked: () => bool uses alloc,
+  escaping onChange: (value: bool) => void uses (io, alloc),
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => onChange(payload == "1"))
+  const handle = NativeControls.toggleCreate(false, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, checked, (isChecked) => NativeControls.toggleSetState(handle, isChecked))
+  return View { handle }
+}
+
+export function popup(
+  ui: Scope,
+  escaping items: () => Array<string> uses alloc,
+  escaping selected: () => int uses alloc,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => onSelect(Views.parseIndexPayload(payload)))
+  const handle = NativeControls.popupCreate(handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  const selScope = copy(ui)
+  Ui.effect(ui, items, (labels) => NativeControls.popupSetItems(
+    handle,
+    Str.join(labels, "\n"),
+    Ui.untrack(selScope, selected),
+  ))
+  Ui.effect(ui, selected, (current) => NativeControls.popupSetSelected(handle, current))
+  return View { handle }
+}
+
+export function segmented(
+  ui: Scope,
+  escaping items: () => Array<string> uses alloc,
+  escaping selected: () => int uses alloc,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => onSelect(Views.parseIndexPayload(payload)))
+  const handle = NativeControls.segmentedCreate(handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  const selScope = copy(ui)
+  Ui.effect(ui, items, (labels) => NativeControls.segmentedSetItems(
+    handle,
+    Str.join(labels, "\n"),
+    Ui.untrack(selScope, selected),
+  ))
+  Ui.effect(ui, selected, (current) => NativeControls.segmentedSetSelected(handle, current))
+  return View { handle }
+}
+
+export function shortcutRecorder(
+  ui: Scope,
+  escaping display: () => string uses alloc,
+  escaping onRecord: (keyCode: int, modifiers: int, label: string) => void uses (io, alloc),
+  prompt: string = "Type shortcut…",
+): View uses io, alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => {
+    if (Views.parseShortcut(payload) is Some(#[code, mods, label])) {
+      onRecord(code, mods, label)
+    }
+  })
+  const handle = NativeControls.shortcutRecorderCreate(prompt, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, display, (nextDisplay) => NativeControls.shortcutRecorderSetDisplay(
+    handle,
+    nextDisplay,
+  ))
+  return View { handle }
+}

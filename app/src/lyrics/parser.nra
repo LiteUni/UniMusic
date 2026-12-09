@@ -1,0 +1,387 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+
+export struct LyricWord derives Equatable, Show {
+  startMs: int
+  endMs: int
+  text: string
+}
+
+export struct LyricLine derives Equatable, Show {
+  timeMs: int
+  endMs: int = 0
+  text: string
+  translation: string
+  words: Array<LyricWord> = []
+}
+
+struct TimedEntry {
+  timeMs: int
+  endMs: int
+  text: string
+  words: Array<LyricWord>
+}
+
+function parseFractionMs(raw: string): int uses alloc {
+  const clean = Str.trim(raw)
+  const len = Str.length(clean)
+  if (len == 0) {
+    return 0
+  }
+  let sliced = clean
+  if (len > 3) {
+    if (Str.slice(clean, 0, 3) is Some(s)) {
+      sliced = s
+    }
+  }
+  if (Int.parse(sliced, 10) is Ok(val)) {
+    const sLen = Str.length(sliced)
+    if (sLen == 1) {
+      return val * 100
+    }
+    if (sLen == 2) {
+      return val * 10
+    }
+    return val
+  }
+  return 0
+}
+
+function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
+  if (Str.indexOf(tag, ":") is None) {
+    if (Str.indexOf(tag, ",") is Some(commaIdx)) {
+      const startStr = match (Str.slice(tag, 0, commaIdx)) { Some(s) => s, None => "" }
+      const durStr = Str.sliceFrom(tag, commaIdx + 1)
+      if (Int.parse(Str.trim(startStr), 10) is Ok(startMs)) {
+        if (Int.parse(Str.trim(durStr), 10) is Ok(durMs)) {
+          if (startMs >= 0 && durMs >= 0) {
+            return Some(#[startMs, startMs + durMs])
+          }
+        }
+      }
+    }
+    return None
+  }
+  const partsOpt = Str.split(tag, ":")
+  if (partsOpt is None) {
+    return None
+  }
+  const parts = partsOpt.value
+  const count = Arrays.length(parts)
+  if (count != 2 && count != 3) {
+    return None
+  }
+  const minRes = Int.parse(Str.trim(parts[0]), 10)
+  if (minRes is Err) {
+    return None
+  }
+  const mins = minRes.value
+  if (mins < 0) {
+    return None
+  }
+
+  let secs = 0
+  let ms = 0
+  if (count == 2) {
+    if (Str.indexOf(parts[1], ".") is Some(dotIdx)) {
+      const secPart = match (Str.slice(parts[1], 0, dotIdx)) { Some(s) => s, None => "" }
+      const fracPart = Str.sliceFrom(parts[1], dotIdx + 1)
+      if (Int.parse(Str.trim(secPart), 10) is Ok(sVal)) {
+        secs = sVal
+      } else {
+        return None
+      }
+      ms = parseFractionMs(fracPart)
+    } else if (Int.parse(Str.trim(parts[1]), 10) is Ok(sVal)) {
+      secs = sVal
+    } else {
+      return None
+    }
+  } else {
+    if (Int.parse(Str.trim(parts[1]), 10) is Ok(sVal)) {
+      secs = sVal
+    } else {
+      return None
+    }
+    ms = parseFractionMs(parts[2])
+  }
+  if (secs < 0) {
+    return None
+  }
+  return Some(#[mins * 60000 + secs * 1000 + ms, 0])
+}
+
+function parseOffsetMs(tag: string): Option<int> uses alloc {
+  const lower = Unicode.toLowerCase(Str.trim(tag))
+  if (!Str.startsWith(lower, "offset:")) {
+    return None
+  }
+  const rawVal = Str.trim(Str.sliceFrom(lower, 7))
+  if (Str.startsWith(rawVal, "+")) {
+    if (Int.parse(Str.sliceFrom(rawVal, 1), 10) is Ok(pos)) {
+      return Some(pos)
+    }
+    return None
+  }
+  if (Int.parse(rawVal, 10) is Ok(signed)) {
+    return Some(signed)
+  }
+  return None
+}
+
+function isInlineTimingSpan(text: string, start: int, end: int, isAngle: bool): bool {
+  let hasSep = false
+  let i = start
+  while (i < end) {
+    const b = Str.byteAt(text, i)
+    if (isAngle) {
+      if (b == 58) {
+        hasSep = true
+      } else if (b != 46 && (b < 48 || b > 57)) {
+        return false
+      }
+    } else {
+      if (b == 44) {
+        hasSep = true
+      } else if (b < 48 || b > 57) {
+        return false
+      }
+    }
+    i = i + 1
+  }
+  return hasSep && end > start
+}
+
+function parseParenTiming(span: string): Option<#[int, int]> uses alloc {
+  if (Str.indexOf(span, ",") is Some(commaIdx)) {
+    const startStr = match (Str.slice(span, 0, commaIdx)) { Some(s) => s, None => "" }
+    const durStr = Str.sliceFrom(span, commaIdx + 1)
+    if (Int.parse(Str.trim(startStr), 10) is Ok(startMs)) {
+      if (Int.parse(Str.trim(durStr), 10) is Ok(durMs)) {
+        if (startMs >= 0 && durMs >= 0) {
+          return Some(#[startMs, startMs + durMs])
+        }
+      }
+    }
+  }
+  return None
+}
+
+function shiftMs(ms: int, offsetMs: int): int {
+  const shifted = ms - offsetMs
+  return shifted < 0 ? 0 : shifted
+}
+
+function stripAndExtractWords(text: string, lineEndMs: int, offsetMs: int): #[
+  string,
+  Array<LyricWord>,
+] uses alloc {
+  const len = Str.length(text)
+  const sb = Str.builder()
+  let words: Array<LyricWord> = []
+  let hasInlineTags = false
+  let pendingAngleStart = -1
+  let pendingAngleChunkStart = 0
+  let chunkStart = 0
+  let i = 0
+
+  while (i < len) {
+    const b = Str.byteAt(text, i)
+    if (b == 40 || b == 60) {
+      const closeByte = b == 40 ? 41 : 62
+      let closeIdx = -1
+      let j = i + 1
+      while (j < len) {
+        if (Str.byteAt(text, j) == closeByte) {
+          closeIdx = j
+          break
+        }
+        j = j + 1
+      }
+      if (closeIdx > i + 1 && isInlineTimingSpan(text, i + 1, closeIdx, b == 60)) {
+        hasInlineTags = true
+        const seg = match (Str.slice(text, chunkStart, i)) { Some(s) => s, None => "" }
+        const tagInner = match (Str.slice(text, i + 1, closeIdx)) { Some(s) => s, None => "" }
+        Str.append(mutable sb, seg)
+        if (b == 40) {
+          if (parseParenTiming(tagInner) is Some(#[wStart, wEnd])) {
+            if (seg != "") {
+              Arrays.push(mutable words, LyricWord {
+                startMs: shiftMs(wStart, offsetMs),
+                endMs: shiftMs(wEnd, offsetMs),
+                text: seg,
+              })
+            }
+          }
+        } else {
+          if (parseTimestampMs(tagInner) is Some(#[tagMs, _])) {
+            const shiftedTag = shiftMs(tagMs, offsetMs)
+            if (pendingAngleStart >= 0) {
+              const prevSeg = match (Str.slice(text, pendingAngleChunkStart, i)) {
+                Some(s) => s
+                None => ""
+              }
+              if (prevSeg != "") {
+                Arrays.push(mutable words, LyricWord {
+                  startMs: pendingAngleStart,
+                  endMs: shiftedTag,
+                  text: prevSeg,
+                })
+              }
+            }
+            pendingAngleStart = shiftedTag
+            pendingAngleChunkStart = closeIdx + 1
+          }
+        }
+        chunkStart = closeIdx + 1
+        i = closeIdx + 1
+        continue
+      }
+    }
+    i = i + 1
+  }
+
+  if (!hasInlineTags) {
+    return #[text, []]
+  }
+  const tail = Str.sliceFrom(text, chunkStart)
+  Str.append(mutable sb, tail)
+  if (pendingAngleStart >= 0) {
+    const tailSeg = Str.sliceFrom(text, pendingAngleChunkStart)
+    if (tailSeg != "") {
+      const shiftedEnd = lineEndMs > pendingAngleStart ? lineEndMs : pendingAngleStart + 500
+      Arrays.push(mutable words, LyricWord {
+        startMs: pendingAngleStart,
+        endMs: shiftedEnd,
+        text: tailSeg,
+      })
+    }
+  }
+  return #[Str.build(sb), words]
+}
+
+function parseTimedEntries(raw: string): Array<TimedEntry> uses alloc {
+  const normalized = Str.replace(raw, "\r\n", "\n")
+  const rawLines = match (Str.split(normalized, "\n")) { Some(list) => list, None => [] }
+
+  let offsetMs = 0
+  let entries: Array<TimedEntry> = []
+
+  for (const rawLine of rawLines) {
+    let rest = Str.trim(rawLine)
+    let lineTimes: Array<#[int, int]> = []
+
+    while (Str.startsWith(rest, "[")) {
+      const closeOpt = Str.indexOf(rest, "]")
+      if (closeOpt is None) {
+        break
+      }
+      const closeIdx = closeOpt.value
+      const tag = match (Str.slice(rest, 1, closeIdx)) { Some(inner) => inner, None => "" }
+      rest = Str.trimStart(Str.sliceFrom(rest, closeIdx + 1))
+
+      if (parseOffsetMs(tag) is Some(nextOffset)) {
+        offsetMs = nextOffset
+      } else if (parseTimestampMs(tag) is Some(tsPair)) {
+        Arrays.push(mutable lineTimes, tsPair)
+      }
+    }
+
+    if (Arrays.length(lineTimes) > 0) {
+      for (const #[rawStart, rawEnd] of lineTimes) {
+        const lineStart = shiftMs(rawStart, offsetMs)
+        const lineEnd = rawEnd > 0 ? shiftMs(rawEnd, offsetMs) : 0
+        const #[cleanRaw, words] = stripAndExtractWords(rest, lineEnd, offsetMs)
+        const body = Str.trim(cleanRaw)
+        if (body != "") {
+          Arrays.push(mutable entries, TimedEntry {
+            timeMs: lineStart,
+            endMs: lineEnd,
+            text: body,
+            words,
+          })
+        }
+      }
+    }
+  }
+
+  let i = 1
+  const len = Arrays.length(entries)
+  while (i < len) {
+    const key = copy(entries[i])
+    let j = i - 1
+    while (j >= 0 && entries[j].timeMs > key.timeMs) {
+      entries[j + 1] = copy(entries[j])
+      j = j - 1
+    }
+    entries[j + 1] = key
+    i = i + 1
+  }
+  return entries
+}
+
+function findNearestTranslation(trans: Array<TimedEntry>, targetMs: int): string uses alloc {
+  let bestDist = 201
+  let bestText = ""
+  for (const item of trans) {
+    const diff = item.timeMs - targetMs
+    const dist = diff < 0 ? -diff : diff
+    if (dist < bestDist) {
+      bestDist = dist
+      bestText = item.text
+    }
+  }
+  return bestText
+}
+
+export function parseLrc(rawLrc: string, rawTranslation: string = ""): Array<LyricLine> uses alloc {
+  const mainEntries = parseTimedEntries(rawLrc)
+  let transEntries: Array<TimedEntry> = []
+  if (rawTranslation != "") {
+    transEntries = parseTimedEntries(rawTranslation)
+  }
+  let lines: Array<LyricLine> = []
+  for (const entry of mainEntries) {
+    let trans = ""
+    if (Arrays.length(transEntries) > 0) {
+      trans = findNearestTranslation(transEntries, entry.timeMs)
+    }
+    Arrays.push(mutable lines, LyricLine {
+      timeMs: entry.timeMs,
+      endMs: entry.endMs,
+      text: entry.text,
+      translation: trans,
+      words: copy(entry.words),
+    })
+  }
+  return lines
+}
+
+test "parseLrc handles multiple timestamps, offset, sorting, and translations" {
+  const raw = "[offset:500]\n[ti:Test]\n[00:10.00][00:30.50]Chorus\n[00:05.00]Verse"
+  const trans = "[00:04.50]第一句\n[00:10.00]副歌"
+  const lines = parseLrc(raw, trans)
+  Test.eq(Arrays.length(lines), 3)
+  Test.eq(lines[0].timeMs, 4500)
+  Test.eq(lines[0].text, "Verse")
+  Test.eq(lines[0].translation, "第一句")
+  Test.eq(lines[1].timeMs, 9500)
+  Test.eq(lines[1].text, "Chorus")
+  Test.eq(lines[2].timeMs, 30000)
+}
+
+test "parseLrc strips QRC and inline angle-bracket word timings while preserving lyric parens" {
+  const qrc = "[12340,3200]晴(12340,400)天 (合: 啦啦)(12740,500)\n[00:05.00]<00:05.00>词<00:05.50>句"
+  const lines = parseLrc(qrc)
+  Test.eq(Arrays.length(lines), 2)
+  Test.eq(lines[0].timeMs, 5000)
+  Test.eq(lines[0].text, "词句")
+  Test.eq(Arrays.length(lines[0].words), 2)
+  Test.eq(lines[1].timeMs, 12340)
+  Test.eq(lines[1].endMs, 15540)
+  Test.eq(lines[1].text, "晴天 (合: 啦啦)")
+  Test.eq(Arrays.length(lines[1].words), 2)
+}

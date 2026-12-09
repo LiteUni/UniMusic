@@ -1,0 +1,80 @@
+import * as PluginsCore from "app/core/plugins"
+import * as Hotkey from "app/hotkey"
+import * as Storage from "app/library/storage"
+import * as Native from "app/native"
+import * as Events from "app/player/events"
+import * as LibraryActions from "app/player/library_actions"
+import * as PluginActions from "app/player/plugin_actions"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Playlists from "app/playlists"
+import * as SettingsUI from "app/ui/settings/window"
+import * as SpotlightPanel from "app/ui/spotlight/panel"
+import * as StatusUI from "app/ui/status"
+import * as App from "sapling/app"
+import * as Dialogs from "sapling/dialogs"
+import * as Ui from "sapling/ui"
+import * as Windows from "sapling/windows"
+import { SettingsWindow } from "sapling/windows"
+
+function openSettings(state: AppState, win: SettingsWindow) uses io, alloc {
+  LibraryActions.refreshCacheStats(state)
+  Windows.showSettingsWindow(win)
+}
+
+export function run(_args: Array<string>): int {
+  App.init()
+  App.installStandardMenu(
+    quitTitle: "退出 UniMusic",
+    editTitle: "编辑",
+    undoTitle: "撤销",
+    redoTitle: "重做",
+    cutTitle: "剪切",
+    copyTitle: "拷贝",
+    pasteTitle: "粘贴",
+    selectAllTitle: "全选",
+  )
+
+  const dataDir = Native.dataDir()
+  PluginsCore.init(dataDir)
+
+  let initialSettings = Storage.loadSettings(dataDir)
+  initialSettings.launchAtLogin = Native.launchAtLoginGet()
+  const initialLibrary = Storage.loadLibrary(dataDir)
+  const initialPlaylists = Playlists.loadPlaylists(dataDir)
+
+  const ui = Ui.root((s) => {
+    const state = State.createState(s, dataDir, initialSettings, initialLibrary, initialPlaylists)
+    Events.bindPlayer(s, state)
+    PluginActions.refreshPlugins(state)
+    PluginActions.refreshSubscriptions(state)
+    LibraryActions.refreshLocalTracks(state)
+    LibraryActions.refreshCacheStats(state)
+
+    const stHotkey = copy(state)
+    const hotkeys = Hotkey.binding(s, () => stHotkey.ui.setSearchVisible(
+      !stHotkey.ui.searchVisible(),
+    ))
+    if (!Hotkey.register(hotkeys, initialSettings.hotkeyKeyCode, initialSettings.hotkeyModifiers)) {
+      Dialogs.showAlert("全局快捷键注册失败", message: "当前组合键可能已被系统或其他应用占用，请在设置中更换")
+    }
+
+    const settingsWin = SettingsUI.buildSettingsWindow(s, state, hotkeys)
+    const stPanel = copy(state)
+    const panelWin = copy(settingsWin)
+    SpotlightPanel.buildSearchUI(s, state, onOpenSettings: () => openSettings(stPanel, panelWin))
+
+    const stStatus = copy(state)
+    const statusWin = copy(settingsWin)
+    StatusUI.buildStatusUI(
+      s,
+      state,
+      onOpenSearch: () => stStatus.ui.setSearchVisible(true),
+      onOpenSettings: () => openSettings(stStatus, statusWin),
+    )
+  })
+
+  App.run(ui)
+  Ui.dispose(ui)
+  return 0
+}

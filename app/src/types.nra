@@ -1,0 +1,131 @@
+export const LOCAL_PLATFORM: string = "本地音乐"
+
+export enum PlayMode derives Equatable, Show, Shape {
+  Sequential
+  RepeatAll
+  RepeatOne
+  Shuffle
+}
+
+export struct Track derives Equatable, Show, Shape {
+  platform: string
+  id: string
+  title: string
+  artist: string
+  album: string = ""
+  artwork: string = ""
+  duration: int = 0
+  raw: string = ""
+}
+
+export struct UserVariableDef derives Equatable, Show, Shape {
+  key: string
+  name: Option<string>
+  hint: Option<string>
+}
+
+export struct VarEntry derives Equatable, Show {
+  key: string
+  value: string
+}
+
+export struct PluginInfo derives Equatable, Show {
+  platform: string
+  version: Option<string>
+  author: Option<string>
+  kind: string
+  enabled: bool
+  userVariables: Array<UserVariableDef>
+  variables: Array<VarEntry>
+  supportedQualities: Array<string> = []
+  supportedMethods: Array<string> = []
+  preferredQuality: Option<string> = None
+  updatable: bool = false
+  error: Option<string>
+}
+
+export struct SubscriptionInfo derives Equatable, Show, Shape {
+  name: string = ""
+  url: string
+}
+
+export struct SubscriptionSyncResult {
+  subscriptions: Array<SubscriptionInfo>
+  plugins: Array<PluginInfo>
+}
+
+export struct SearchChunk derives Equatable, Show, Shape {
+  platform: string
+  isEnd: bool = false
+  data: Array<Track>
+}
+
+export struct TopListItem derives Equatable, Show, Shape {
+  platform: string
+  id: string
+  title: string
+  description: string = ""
+  artwork: string = ""
+  raw: string = ""
+}
+
+export struct TopListGroup derives Equatable, Show, Shape {
+  title: string = ""
+  data: Array<TopListItem>
+}
+
+export struct CacheStats derives Equatable, Show, Shape {
+  usedBytes: int = 0
+  maxBytes: int = 2147483648
+  entryCount: int = 0
+  promotedCount: int = 0
+}
+
+export struct DownloadOutcome derives Equatable, Show, Shape {
+  path: string
+  quality: Option<string> = None
+}
+
+export struct MediaSource derives Equatable, Show {
+  url: string
+  headersJson: string
+  userAgent: Option<string>
+  quality: Option<string>
+}
+
+export struct LyricData derives Equatable, Show, Shape {
+  rawLrc: Option<string>
+  translation: Option<string>
+}
+
+export struct AppSettings derives Equatable, Show, Shape {
+  statusBarLyrics: bool = true
+  statusBarLyricTranslation: bool = true
+  defaultQuality: string = "320k"
+  playMode: PlayMode = PlayMode.RepeatAll
+  volume: f64 = 1.0
+  muted: bool = false
+  downloadDir: string = ""
+  localFolders: Array<string> = []
+  localFiles: Array<string> = []
+  launchAtLogin: bool = false
+  hotkeyKeyCode: int = 49
+  hotkeyModifiers: int = 2
+  hotkeyLabel: string = "Space"
+}
+
+export struct LibraryData derives Equatable, Show, Shape {
+  favorites: Array<Track>
+  recent: Array<Track>
+}
+
+export struct Playlist derives Equatable, Show, Shape {
+  id: string
+  name: string
+  tracks: Array<Track> = []
+}
+
+export struct PlaylistsData derives Equatable, Show, Shape {
+  playlists: Array<Playlist> = []
+  nextId: int = 1
+}

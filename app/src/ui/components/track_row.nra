@@ -1,0 +1,99 @@
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Track } from "app/types"
+import * as MediaRow from "app/ui/components/media_row"
+import * as TrackActions from "app/ui/components/track_actions"
+import { Scope } from "sapling/ui"
+import { Alignment, ColorRole, FontStyle, RowState, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export const ROW_HEIGHT = 56.0
+
+export function renderTrackRow(
+  rowScope: Scope,
+  state: AppState,
+  escaping trackAcc: () => Track uses alloc,
+  escaping isSelected: () => bool uses alloc,
+  escaping isHovered: () => bool uses alloc,
+  escaping onSelect: () => void uses (io, alloc),
+  escaping onDoubleClick: () => void uses (io, alloc),
+  escaping onRemove: () => void uses (io, alloc),
+  canRemove: bool = false,
+): View uses io, alloc {
+  const st = copy(state)
+  const currentOpt = () => Some(trackAcc())
+  const favBtn = TrackActions.favoriteIconButton(rowScope, st, currentOpt)
+
+  const nextBtn = Glass.glassIconButton(
+    rowScope,
+    symbol: () => "text.insert",
+    onClick: () => Transport.playNext(st, trackAcc()),
+    size: 28.0,
+  )
+  Modifiers.setTooltip(nextBtn, "下一首播放 (⌘↩)")
+
+  const appendBtn = Glass.glassIconButton(
+    rowScope,
+    symbol: () => "text.append",
+    onClick: () => Transport.appendToQueue(st, trackAcc()),
+    size: 28.0,
+  )
+  Modifiers.setTooltip(appendBtn, "加入播放列表末尾")
+
+  const plBtn = TrackActions.playlistMenuButton(rowScope, st, trackAcc)
+  const dlBtn = TrackActions.downloadIconButton(rowScope, st, currentOpt)
+
+  const rmBtn = Glass.glassIconButton(
+    rowScope,
+    symbol: () => "xmark",
+    onClick: onRemove,
+    size: 28.0,
+  )
+  Modifiers.setHidden(rowScope, rmBtn, () => !canRemove)
+  Modifiers.setTooltip(rmBtn, "从当前列表移除")
+
+  const actionsBar = Layout.hstack(
+    rowScope,
+    spacing: 4.0,
+    alignment: Alignment.Center,
+    children: [favBtn, nextBtn, appendBtn, plBtn, dlBtn, rmBtn],
+  )
+  const actionsReveal = Glass.fadeReveal(rowScope, actionsBar, () => isSelected() || isHovered())
+
+  const sourceBadge = Controls.text(
+    rowScope,
+    value: () => trackAcc().platform,
+    font: FontStyle.Regular,
+    size: 11.5,
+    color: ColorRole.Tertiary,
+    maxLines: 1,
+  )
+
+  const row = MediaRow.buildMediaRow(
+    rowScope,
+    artworkUrl: Some(() => trackAcc().artwork),
+    placeholderSymbol: "music.note",
+    symbolSize: 42.0,
+    cornerRadius: 8.0,
+    title: () => trackAcc().title,
+    subtitle: () => {
+      const t = trackAcc()
+      return t.album != "" ? `${t.artist} · ${t.album}` : t.artist
+    },
+    trailing: [actionsReveal, sourceBadge],
+    rowHeight: ROW_HEIGHT,
+  )
+
+  Modifiers.setRowState(
+    rowScope,
+    row,
+    () => isSelected() ? RowState.Selected : RowState.Idle,
+    cornerRadius: 10.0,
+  )
+  Modifiers.onPress(rowScope, row, onSelect)
+  Modifiers.onDoubleClick(rowScope, row, onDoubleClick)
+  return row
+}

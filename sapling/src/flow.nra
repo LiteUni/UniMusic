@@ -1,0 +1,161 @@
+import * as Reconcile from "sapling/flow/reconcile"
+import * as Virtual from "sapling/flow/virtual"
+import * as VirtualPlan from "sapling/flow/virtual_plan"
+import { Accessor, Scope } from "sapling/ui"
+import { Axis, View } from "sapling/views"
+
+export type ItemAction = Reconcile.ItemAction
+export type ReconcilePlan = Reconcile.ReconcilePlan
+export type VirtualRange = VirtualPlan.VirtualRange
+export type VirtualList = Virtual.VirtualList
+export type VirtualScrollList = Virtual.VirtualScrollList
+export type SlotReuse = VirtualPlan.SlotReuse
+export type VirtualSlotPlan = VirtualPlan.VirtualSlotPlan
+
+export function planReconcile<K: Equatable & Hashable>(
+  oldKeys: Array<K>,
+  newKeys: Array<K>,
+): ReconcilePlan uses alloc {
+  return Reconcile.planReconcile(oldKeys, newKeys)
+}
+
+export function switchView(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  primary: View,
+  fallback: View,
+  directional: bool = false,
+): View uses io, alloc {
+  return Reconcile.switchView(ui, when, primary, fallback, directional)
+}
+
+export function show(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  escaping child: (scope: Scope) => View uses (io, alloc),
+): View uses io, alloc {
+  return Reconcile.show(ui, when, child)
+}
+
+export function showOr(
+  ui: Scope,
+  escaping when: () => bool uses alloc,
+  escaping child: (scope: Scope) => View uses (io, alloc),
+  escaping fallback: (scope: Scope) => View uses (io, alloc),
+  directional: bool = false,
+): View uses io, alloc {
+  return Reconcile.showOr(ui, when, child, fallback, directional)
+}
+
+export function each<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  escaping render: (scope: Scope, item: Accessor<T>, index: Accessor<int>) => View uses (io, alloc),
+  axis: Axis = Axis.Vertical,
+  spacing: f64 = 0.0,
+): View uses io, alloc {
+  return Reconcile.each(ui, items, key, render, axis: axis, spacing: spacing)
+}
+
+export function computeVirtualRange(
+  totalCount: int,
+  rowHeight: f64,
+  offsetY: f64,
+  viewportHeight: f64,
+  overscanBehind: int,
+  overscanAhead: int,
+): VirtualRange uses alloc {
+  return VirtualPlan.computeVirtualRange(
+    totalCount,
+    rowHeight,
+    offsetY,
+    viewportHeight,
+    overscanBehind,
+    overscanAhead,
+  )
+}
+
+export function planVirtualSlots<K: Equatable & Hashable>(
+  slotActive: Array<bool>,
+  slotIndices: Array<int>,
+  slotKeys: Array<K>,
+  windowStart: int,
+  windowCount: int,
+  newKeys: Array<K>,
+  dataChanged: bool,
+): VirtualSlotPlan uses alloc {
+  return VirtualPlan.planVirtualSlots(
+    slotActive,
+    slotIndices,
+    slotKeys,
+    windowStart,
+    windowCount,
+    newKeys,
+    dataChanged,
+  )
+}
+
+export function virtualEach<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  rowHeight: f64,
+  escaping render: (
+    scope: Scope,
+    item: Accessor<T>,
+    index: Accessor<int>,
+    hovered: Accessor<bool>,
+  ) => View uses (io, alloc),
+  overscanBehind: int = 8,
+  overscanAhead: int = 14,
+  initialViewportHeight: f64 = 340.0,
+  hoverRadius: f64 = 10.0,
+): VirtualList uses io, alloc {
+  return Virtual.virtualEach(
+    ui,
+    items,
+    key,
+    rowHeight,
+    render,
+    overscanBehind: overscanBehind,
+    overscanAhead: overscanAhead,
+    initialViewportHeight: initialViewportHeight,
+    hoverRadius: hoverRadius,
+  )
+}
+
+export function virtualScrollList<T: Equatable, K: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<T> uses alloc,
+  escaping key: (item: T) => K uses alloc,
+  rowHeight: f64,
+  escaping render: (
+    scope: Scope,
+    item: Accessor<T>,
+    index: Accessor<int>,
+    hovered: Accessor<bool>,
+  ) => View uses (io, alloc),
+  maxHeight: f64 = 340.0,
+  hoverRadius: f64 = 10.0,
+  overscanBehind: int = 8,
+  overscanAhead: int = 14,
+  onBottom: Option<() => void uses (io, alloc)> = None,
+  onReorder: Option<(fromIndex: int, toIndex: int) => void uses (io, alloc)> = None,
+  scrollResetKey: Option<() => int uses alloc> = None,
+): VirtualScrollList uses io, alloc {
+  return Virtual.virtualScrollList(
+    ui,
+    items,
+    key,
+    rowHeight,
+    render,
+    maxHeight: maxHeight,
+    hoverRadius: hoverRadius,
+    overscanBehind: overscanBehind,
+    overscanAhead: overscanAhead,
+    onBottom: onBottom,
+    onReorder: onReorder,
+    scrollResetKey: scrollResetKey,
+  )
+}

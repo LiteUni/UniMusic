@@ -1,0 +1,249 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import { View } from "sapling/views"
+
+extern {
+  @extern("UNIPlayerSetup")
+  function uni_player_setup(handler: u64)
+  @extern("UNIPlayerPlayURL")
+  function uni_player_play_url(url: Ptr<u8>, headers_json: Ptr<u8>, user_agent: Ptr<u8>)
+  @extern("UNIPlayerSetPaused")
+  function uni_player_set_paused(paused: bool)
+  @extern("UNIPlayerStop")
+  function uni_player_stop()
+  @extern("UNIPlayerSeek")
+  function uni_player_seek(seconds: f64)
+  @extern("UNIPlayerSetVolume")
+  function uni_player_set_volume(volume: f64)
+  @extern("UNIPlayerSetNowPlaying")
+  function uni_player_set_now_playing(
+    title: Ptr<u8>,
+    artist: Ptr<u8>,
+    album: Ptr<u8>,
+    duration: f64,
+    elapsed: f64,
+    playing: bool,
+    artwork_url: Ptr<u8>,
+  )
+  @extern("UNIStatusLyricViewCreate")
+  function uni_status_lyric_view_create(): int
+  @extern("UNIStatusLyricViewUpdate")
+  function uni_status_lyric_view_update(handle: int, line_index: i32, text: Ptr<u8>, progress: f64)
+  @extern("UNIDataDir")
+  function uni_data_dir(): Ptr<u8>
+  @extern("UNIDefaultMusicDir")
+  function uni_default_music_dir(): Ptr<u8>
+  @extern("UNILaunchAtLoginGet")
+  function uni_launch_at_login_get(): bool
+  @extern("UNILaunchAtLoginSet")
+  function uni_launch_at_login_set(enabled: bool): bool
+  @extern("UNIScanLocalAudioAsync")
+  function uni_scan_local_audio_async(paths_nl: Ptr<u8>, cache_dir: Ptr<u8>, handler: u64)
+  @extern("UNIHydrateLocalTracksAsync")
+  function uni_hydrate_local_tracks_async(paths_nl: Ptr<u8>, cache_dir: Ptr<u8>, handler: u64)
+  @extern("UNIReadLocalLyricAsync")
+  function uni_read_local_lyric_async(audio_path: Ptr<u8>, handler: u64)
+} from "c"
+
+export function cstrOrEmpty(text: string): CStrings.CString {
+  if (CStrings.from(text) is Some(cstr)) {
+    return cstr
+  }
+  if (CStrings.from("") is Some(empty)) {
+    return empty
+  }
+  panic("empty CString failed")
+}
+
+@trusted
+export function playerSetup(
+  ui: Scope,
+  escaping onEvent: (payload: string) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, onEvent)
+  unsafe {
+    uni_player_setup(U64.wrap(handlerId))
+  }
+}
+
+@trusted
+export function playerPlayUrl(url: string, headersJson: string, userAgent: string) {
+  const cUrl = cstrOrEmpty(url)
+  const cHeaders = cstrOrEmpty(headersJson)
+  const cUa = cstrOrEmpty(userAgent)
+  unsafe {
+    uni_player_play_url(CStrings.pointer(cUrl), CStrings.pointer(cHeaders), CStrings.pointer(cUa))
+  }
+}
+
+@trusted
+export function playerSetPaused(paused: bool) {
+  unsafe {
+    uni_player_set_paused(paused)
+  }
+}
+
+@trusted
+export function playerStop() {
+  unsafe {
+    uni_player_stop()
+  }
+}
+
+@trusted
+export function playerSeek(seconds: f64) {
+  unsafe {
+    uni_player_seek(seconds)
+  }
+}
+
+@trusted
+export function playerSetVolume(volume: f64) {
+  unsafe {
+    uni_player_set_volume(volume)
+  }
+}
+
+@trusted
+export function playerSetNowPlaying(
+  title: string,
+  artist: string,
+  album: string,
+  duration: f64,
+  elapsed: f64,
+  playing: bool,
+  artworkUrl: string,
+) {
+  const cTitle = cstrOrEmpty(title)
+  const cArtist = cstrOrEmpty(artist)
+  const cAlbum = cstrOrEmpty(album)
+  const cArtwork = cstrOrEmpty(artworkUrl)
+  unsafe {
+    uni_player_set_now_playing(
+      CStrings.pointer(cTitle),
+      CStrings.pointer(cArtist),
+      CStrings.pointer(cAlbum),
+      duration,
+      elapsed,
+      playing,
+      CStrings.pointer(cArtwork),
+    )
+  }
+}
+
+@trusted
+export function statusLyricViewCreate(): View {
+  let handle = 0
+  unsafe {
+    handle = uni_status_lyric_view_create()
+  }
+  return View { handle }
+}
+
+@trusted
+export function statusLyricViewUpdate(view: View, lineIndex: int, text: string, progress: f64) {
+  const cText = cstrOrEmpty(text)
+  unsafe {
+    uni_status_lyric_view_update(
+      view.handle,
+      I32.wrap(lineIndex),
+      CStrings.pointer(cText),
+      progress,
+    )
+  }
+}
+
+@trusted
+export function dataDir(): string uses alloc {
+  let path = ""
+  unsafe {
+    if (CStrings.read(uni_data_dir()) is Ok(readPath)) {
+      path = readPath
+    }
+  }
+  return path
+}
+
+@trusted
+export function defaultMusicDir(): string uses alloc {
+  let path = ""
+  unsafe {
+    if (CStrings.read(uni_default_music_dir()) is Ok(readPath)) {
+      path = readPath
+    }
+  }
+  return path
+}
+
+@trusted
+export function launchAtLoginGet(): bool {
+  let enabled = false
+  unsafe {
+    enabled = uni_launch_at_login_get()
+  }
+  return enabled
+}
+
+@trusted
+export function launchAtLoginSet(enabled: bool): bool {
+  let result = false
+  unsafe {
+    result = uni_launch_at_login_set(enabled)
+  }
+  return result
+}
+
+@trusted
+export function scanLocalAudioAsync(
+  ui: Scope,
+  pathsNl: string,
+  cacheDir: string,
+  escaping onDone: (jsonPayload: string) => void uses (io, alloc),
+) uses alloc {
+  const cPaths = cstrOrEmpty(pathsNl)
+  const cCache = cstrOrEmpty(cacheDir)
+  const handlerId = Ui.registerOnceHandler(ui, onDone)
+  unsafe {
+    uni_scan_local_audio_async(
+      CStrings.pointer(cPaths),
+      CStrings.pointer(cCache),
+      U64.wrap(handlerId),
+    )
+  }
+}
+
+@trusted
+export function hydrateLocalTracksAsync(
+  ui: Scope,
+  pathsNl: string,
+  cacheDir: string,
+  escaping onDone: (jsonPayload: string) => void uses (io, alloc),
+) uses alloc {
+  const cPaths = cstrOrEmpty(pathsNl)
+  const cCache = cstrOrEmpty(cacheDir)
+  const handlerId = Ui.registerOnceHandler(ui, onDone)
+  unsafe {
+    uni_hydrate_local_tracks_async(
+      CStrings.pointer(cPaths),
+      CStrings.pointer(cCache),
+      U64.wrap(handlerId),
+    )
+  }
+}
+
+@trusted
+export function readLocalLyricAsync(
+  ui: Scope,
+  audioPath: string,
+  escaping onDone: (lyric: string) => void uses (io, alloc),
+) uses alloc {
+  const cPath = cstrOrEmpty(audioPath)
+  const handlerId = Ui.registerOnceHandler(ui, onDone)
+  unsafe {
+    uni_read_local_lyric_async(CStrings.pointer(cPath), U64.wrap(handlerId))
+  }
+}

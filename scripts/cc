@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Compiler wrapper for narrac that injects strict Objective-C flags and Apple frameworks
+
+set -euo pipefail
+
+main() {
+  local has_compile=0
+  local has_objc=0
+  local arg
+
+  for arg in "$@"; do
+    if [[ ${arg} == "--version" ]]; then
+      exec xcrun clang --version
+    fi
+    if [[ ${arg} == "-c" ]]; then
+      has_compile=1
+    fi
+    if [[ ${arg} == *.m ]]; then
+      has_objc=1
+    fi
+  done
+
+  local script_dir
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  local repo_root
+  repo_root="$(cd -- "${script_dir}/.." && pwd)"
+
+  if ((has_compile == 1)); then
+    if ((has_objc == 1)); then
+      exec xcrun clang \
+        -fobjc-arc \
+        -mmacosx-version-min=26.0 \
+        -I"${repo_root}/sapling/include" \
+        -Wall \
+        -Wextra \
+        -Wpedantic \
+        -Wshadow \
+        -Wstrict-prototypes \
+        -Wimplicit-retain-self \
+        -Wunreachable-code \
+        -Werror \
+        "$@"
+    fi
+    exec xcrun clang -mmacosx-version-min=26.0 "$@"
+  fi
+
+  local -a frameworks=(
+    -framework AppKit
+    -framework AVFoundation
+    -framework CoreMedia
+    -framework MediaPlayer
+    -framework Carbon
+    -framework ServiceManagement
+    -framework Security
+    -framework SystemConfiguration
+    -framework CoreFoundation
+    -framework QuartzCore
+    -framework ImageIO
+    -framework UniformTypeIdentifiers
+  )
+  local -a libs=(
+    -liconv
+    -lSystem
+    -lc
+    -lm
+  )
+
+  exec xcrun clang -mmacosx-version-min=26.0 -Wl,-dead_strip "$@" "${frameworks[@]}" "${libs[@]}"
+}
+
+main "$@"

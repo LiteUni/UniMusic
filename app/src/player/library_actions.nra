@@ -1,0 +1,419 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import * as Float from "std/float"
+import * as Maps from "std/map"
+import * as Str from "std/string"
+import * as Catalog from "app/core/catalog"
+import * as Errors from "app/errors"
+import * as Format from "app/format"
+import * as Storage from "app/library/storage"
+import * as Library from "app/library/tracks"
+import * as Native from "app/native"
+import { QueueState } from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Playlists from "app/playlists"
+import * as Quality from "app/quality"
+import { AppSettings, LOCAL_PLATFORM, LibraryData, Playlist, PlaylistsData, Track } from "app/types"
+import * as Dialogs from "sapling/dialogs"
+import * as Ui from "sapling/ui"
+
+function persistLibrary(state: AppState) uses io, alloc {
+  Storage.saveLibrary(state.dataDir, LibraryData {
+    favorites: copy(state.library.favorites()),
+    recent: copy(state.library.recent()),
+  })
+}
+
+export function recordTrackRecent(state: AppState, track: Track) uses io, alloc {
+  let nextLib = LibraryData { favorites: [], recent: copy(state.library.recent()) }
+  Library.recordRecent(mutable nextLib, track)
+  state.library.setRecent(nextLib.recent)
+  persistLibrary(state)
+}
+
+export function preloadLocalRange(
+  state: AppState,
+  tracks: Array<Track>,
+  start: int,
+  end: int,
+) uses io, alloc {
+  const paths = Storage.collectUnhydratedPaths(
+    tracks,
+    start,
+    end,
+    Cells.get(state.library.hydratingLocalPaths),
+  )
+  if (Arrays.length(paths) == 0) {
+    return
+  }
+  Cells.update(
+    state.library.hydratingLocalPaths,
+    (m) => {
+      let next = copy(m)
+      for (const p of paths) {
+        next[p] = true
+      }
+      return next
+    },
+  )
+  const st = copy(state)
+  Storage.hydrateLocalTracksAsync(
+    state.scope,
+    state.dataDir,
+    paths,
+    (hydrated) => {
+      Cells.update(st.library.hydratingLocalPaths, (m) => {
+        let next = copy(m)
+        for (const p of paths) {
+          const _ = Maps.remove(mutable next, p)
+        }
+        return next
+      })
+      if (Arrays.length(hydrated) == 0) {
+        return
+      }
+      let saveNeeded = false
+      Ui.batch(st.scope, () => {
+        const #[nextLocal, localChanged] = Storage.mergeHydratedTracks(
+          st.library.localTracks(),
+          hydrated,
+        )
+        if (localChanged) {
+          st.library.setLocalTracks(nextLocal)
+        }
+        const q = st.playback.queue()
+        const #[nextQueueTracks, qChanged] = Storage.mergeHydratedTracks(q.tracks, hydrated)
+        if (qChanged) {
+          st.playback.setQueue(QueueState {
+            tracks: nextQueueTracks,
+            currentIndex: q.currentIndex,
+            mode: q.mode,
+            failedCount: q.failedCount,
+          })
+          if (st.playback.currentTrack() is Some(cur)) {
+            if (cur.platform == LOCAL_PLATFORM) {
+              if (st.playback.durationSec() <= 0.0 && cur.duration > 0) {
+                st.playback.setDurationSec(Float.fromInt(cur.duration))
+              }
+              State.syncNowPlaying(st)
+            }
+          }
+        }
+        const #[nextFavs, favChanged] = Storage.mergeHydratedTracks(
+          st.library.favorites(),
+          hydrated,
+        )
+        if (favChanged) {
+          st.library.setFavorites(nextFavs)
+          saveNeeded = true
+        }
+        const #[nextRecent, recentChanged] = Storage.mergeHydratedTracks(
+          st.library.recent(),
+          hydrated,
+        )
+        if (recentChanged) {
+          st.library.setRecent(nextRecent)
+          saveNeeded = true
+        }
+      })
+      if (saveNeeded) {
+        persistLibrary(st)
+      }
+    },
+  )
+}
+
+export function refreshLocalTracks(state: AppState) uses io, alloc {
+  Cells.set(state.library.hydratingLocalPaths, Map<string, bool> {})
+  state.library.setLocalScanning(true)
+  const st = copy(state)
+  const _started = Ui.replaceSlot(state.library.localScanSlot, (scanScope) => {
+    Storage.scanLocalTracksAsync(
+      scanScope,
+      st.dataDir,
+      st.library.settings(),
+      (tracks) => Ui.batch(st.scope, () => {
+        st.library.setLocalTracks(tracks)
+        st.library.setLocalScanning(false)
+      }),
+    )
+    return 0
+  })
+}
+
+function saveLocalSettingsAndRefresh(state: AppState, nextSettings: AppSettings) uses io, alloc {
+  State.updateSettings(state, nextSettings)
+  refreshLocalTracks(state)
+}
+
+export function setDownloadDir(state: AppState, dir: string) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.downloadDir = dir
+  saveLocalSettingsAndRefresh(state, nextSettings)
+}
+
+export function addLocalFolder(state: AppState, dir: string) uses io, alloc {
+  if (dir == "") {
+    return
+  }
+  let nextSettings = copy(state.library.settings())
+  if (!Arrays.contains(nextSettings.localFolders, dir)) {
+    Arrays.push(mutable nextSettings.localFolders, dir)
+    saveLocalSettingsAndRefresh(state, nextSettings)
+  }
+}
+
+export function removeLocalFolder(state: AppState, dir: string) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  const #[kept, removed] = Library.withoutString(nextSettings.localFolders, dir)
+  if (!removed) {
+    return
+  }
+  nextSettings.localFolders = kept
+  saveLocalSettingsAndRefresh(state, nextSettings)
+}
+
+export function clearLocalSources(state: AppState) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  if (
+    Arrays.length(nextSettings.localFolders) == 0 && Arrays.length(nextSettings.localFiles) == 0
+  ) {
+    return
+  }
+  nextSettings.localFolders = []
+  nextSettings.localFiles = []
+  saveLocalSettingsAndRefresh(state, nextSettings)
+}
+
+export function addLocalFiles(state: AppState, paths: Array<string>) uses io, alloc {
+  if (Arrays.length(paths) == 0) {
+    return
+  }
+  let nextSettings = copy(state.library.settings())
+  let changed = false
+  for (const raw of paths) {
+    const path = Str.trim(raw)
+    if (path != "" && !Arrays.contains(nextSettings.localFiles, path)) {
+      Arrays.push(mutable nextSettings.localFiles, path)
+      changed = true
+    }
+  }
+  if (changed) {
+    saveLocalSettingsAndRefresh(state, nextSettings)
+  }
+}
+
+export function removeLocalFile(state: AppState, filePath: string) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  const #[kept, removed] = Library.withoutString(nextSettings.localFiles, filePath)
+  if (!removed) {
+    return
+  }
+  nextSettings.localFiles = kept
+  saveLocalSettingsAndRefresh(state, nextSettings)
+}
+
+export function toggleStatusBarLyrics(state: AppState, enabled: bool) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.statusBarLyrics = enabled
+  State.updateSettings(state, nextSettings)
+}
+
+export function toggleStatusBarTranslation(state: AppState, enabled: bool) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.statusBarLyricTranslation = enabled
+  State.updateSettings(state, nextSettings)
+}
+
+export function setDefaultQuality(state: AppState, quality: string) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.defaultQuality = quality
+  State.updateSettings(state, nextSettings)
+}
+
+export function setHotkey(
+  state: AppState,
+  keyCode: int,
+  modifiers: int,
+  label: string,
+) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.hotkeyKeyCode = keyCode
+  nextSettings.hotkeyModifiers = modifiers
+  nextSettings.hotkeyLabel = label
+  State.updateSettings(state, nextSettings)
+}
+
+export function setLaunchAtLogin(state: AppState, enabled: bool) uses io, alloc {
+  const actual = Native.launchAtLoginSet(enabled)
+  let nextSettings = copy(state.library.settings())
+  nextSettings.launchAtLogin = actual
+  State.updateSettings(state, nextSettings)
+}
+
+export function refreshCacheStats(state: AppState) uses io, alloc {
+  const st = copy(state)
+  Catalog.getCacheStats(state.scope, (res) => {
+    if (res is Ok(stats)) {
+      st.library.setCacheStats(stats)
+    }
+  })
+}
+
+export function adjustCacheLimit(state: AppState, delta: int) uses io, alloc {
+  const cur = state.library.cacheStats().maxBytes
+  const nextLimit = Format.stepCacheLimitBytes(cur, delta)
+  if (nextLimit == cur) {
+    return
+  }
+  const st = copy(state)
+  Catalog.setCacheMaxBytes(state.scope, nextLimit, (res) => {
+    match (res) {
+      Ok(stats) => {
+        st.library.setCacheStats(stats)
+        State.showNotice(st, `缓存上限：${Format.formatCacheLimit(stats.maxBytes)}`)
+      }
+      Err(msg) => Dialogs.showAlert("缓存设置失败", message: Errors.formatUserError(msg))
+    }
+  })
+}
+
+export function clearAudioCache(state: AppState) uses io, alloc {
+  const st = copy(state)
+  Catalog.clearCache(state.scope, (res) => {
+    match (res) {
+      Ok(stats) => {
+        st.library.setCacheStats(stats)
+        State.showNotice(st, "已清空播放缓存")
+      }
+      Err(msg) => Dialogs.showAlert("清空缓存失败", message: Errors.formatUserError(msg))
+    }
+  })
+}
+
+export function isTrackFavoriteKey(state: AppState, key: string): bool uses alloc {
+  return Ui.setHas(state.library.favoriteKeys, key)
+}
+
+export function isTrackDownloadingKey(state: AppState, key: string): bool uses alloc {
+  return Ui.setHas(state.library.downloading, key)
+}
+
+export function downloadTrack(state: AppState, track: Track) uses io, alloc {
+  if (track.platform == LOCAL_PLATFORM) {
+    return
+  }
+  const key = Library.trackKey(track)
+  if (!Ui.setAdd(state.library.downloading, key)) {
+    return
+  }
+
+  let q = Quality.resolveTrackQuality(
+    state.library.settings(),
+    state.plugins.list(),
+    track.platform,
+  )
+  if (state.playback.currentTrack() is Some(cur)) {
+    if (Library.trackKey(cur) == key) {
+      if (state.playback.tempQualityOverride() is Some(overQ)) {
+        q = overQ
+      }
+    }
+  }
+  const destDir = Storage.effectiveDownloadDir(state.library.settings())
+  const st = copy(state)
+  const trackCopy = copy(track)
+  Catalog.downloadTrack(state.scope, track, q, destDir, (res) => {
+    const _removed = Ui.setRemove(st.library.downloading, key)
+    match (res) {
+      Ok(_out) => {
+        refreshLocalTracks(st)
+        refreshCacheStats(st)
+        State.showNotice(st, `已下载：${trackCopy.title}`)
+      }
+      Err(msg) => Dialogs.showAlert(
+        "下载失败",
+        message: `「${trackCopy.title}」${Errors.formatUserError(msg, trackCopy.platform)}`,
+      )
+    }
+  })
+}
+
+export function toggleFavoriteTrack(state: AppState, track: Track) uses io, alloc {
+  let nextLib = LibraryData { favorites: copy(state.library.favorites()), recent: [] }
+  const added = Library.toggleFavorite(mutable nextLib, copy(track))
+  const key = Library.trackKey(track)
+  Ui.batch(state.scope, () => {
+    state.library.setFavorites(nextLib.favorites)
+    if (added) {
+      const _inserted = Ui.setAdd(state.library.favoriteKeys, key)
+    } else {
+      const _removed = Ui.setRemove(state.library.favoriteKeys, key)
+    }
+  })
+  persistLibrary(state)
+  State.showNotice(state, added ? `已收藏：${track.title}` : `已取消收藏：${track.title}`)
+}
+
+function savePlaylists(state: AppState, data: PlaylistsData) uses io, alloc {
+  state.library.setPlaylists(copy(data))
+  Playlists.savePlaylists(state.dataDir, data)
+}
+
+export function createPlaylist(state: AppState, name: string): Option<Playlist> uses io, alloc {
+  let next = copy(state.library.playlists())
+  const created = Playlists.createPlaylist(mutable next, name)
+  if (created is Some) {
+    savePlaylists(state, next)
+  }
+  return created
+}
+
+export function renamePlaylist(state: AppState, playlistId: string, name: string) uses io, alloc {
+  let next = copy(state.library.playlists())
+  if (Playlists.renamePlaylist(mutable next, playlistId, name)) {
+    savePlaylists(state, next)
+  }
+}
+
+export function deletePlaylist(state: AppState, playlistId: string) uses io, alloc {
+  let next = copy(state.library.playlists())
+  if (Playlists.deletePlaylist(mutable next, playlistId)) {
+    savePlaylists(state, next)
+  }
+}
+
+export function addTracksToPlaylist(
+  state: AppState,
+  playlistId: string,
+  tracks: Array<Track>,
+): int uses io, alloc {
+  let next = copy(state.library.playlists())
+  const added = Playlists.addTracks(mutable next, playlistId, tracks)
+  savePlaylists(state, next)
+  return added
+}
+
+export function removeTrackFromPlaylist(
+  state: AppState,
+  playlistId: string,
+  index: int,
+) uses io, alloc {
+  let next = copy(state.library.playlists())
+  if (Playlists.removeTrackAt(mutable next, playlistId, index)) {
+    savePlaylists(state, next)
+  }
+}
+
+export function moveTrackInPlaylist(
+  state: AppState,
+  playlistId: string,
+  fromIndex: int,
+  toIndex: int,
+) uses io, alloc {
+  let next = copy(state.library.playlists())
+  if (Playlists.moveTrack(mutable next, playlistId, fromIndex, toIndex)) {
+    savePlaylists(state, next)
+  }
+}

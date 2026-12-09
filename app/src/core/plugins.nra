@@ -1,0 +1,217 @@
+import * as CStrings from "std/cstring"
+import * as Json from "std/json"
+import * as U64 from "std/u64"
+import * as Ffi from "app/core/ffi"
+import * as Native from "app/native"
+import { PluginInfo, SubscriptionInfo, SubscriptionSyncResult, VarEntry } from "app/types"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+
+export function init(dataDir: string) {
+  Ffi.initCore(dataDir)
+}
+
+@trusted
+export function listPlugins(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  unsafe {
+    Ffi.uc_plugins_list(U64.wrap(handlerId))
+  }
+}
+
+@trusted
+export function installPlugin(
+  ui: Scope,
+  urlOrPath: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cInput = Native.cstrOrEmpty(urlOrPath)
+  unsafe {
+    Ffi.uc_plugin_install(U64.wrap(handlerId), CStrings.pointer(cInput))
+  }
+}
+
+@trusted
+export function setPluginEnabled(
+  ui: Scope,
+  platform: string,
+  enabled: bool,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  unsafe {
+    Ffi.uc_plugin_set_enabled(U64.wrap(handlerId), CStrings.pointer(cPlatform), enabled)
+  }
+}
+
+@trusted
+export function removePlugin(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  unsafe {
+    Ffi.uc_plugin_remove(U64.wrap(handlerId), CStrings.pointer(cPlatform))
+  }
+}
+
+@trusted
+export function updatePlugin(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  unsafe {
+    Ffi.uc_plugin_update(U64.wrap(handlerId), CStrings.pointer(cPlatform))
+  }
+}
+
+@trusted
+export function updateAllPlugins(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  unsafe {
+    Ffi.uc_plugins_update_all(U64.wrap(handlerId))
+  }
+}
+
+@trusted
+export function setPluginVariables(
+  ui: Scope,
+  platform: string,
+  vars: Array<VarEntry>,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  let map: Map<string, string> = Map {}
+  for (const entry of vars) {
+    map[entry.key] = entry.value
+  }
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  const cVars = Native.cstrOrEmpty(Json.encode(map))
+  unsafe {
+    Ffi.uc_plugin_set_variables(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cVars),
+    )
+  }
+}
+
+@trusted
+export function setPluginQuality(
+  ui: Scope,
+  platform: string,
+  quality: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  const cQuality = Native.cstrOrEmpty(quality)
+  unsafe {
+    Ffi.uc_plugin_set_quality(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cQuality),
+    )
+  }
+}
+
+@trusted
+export function movePlugin(
+  ui: Scope,
+  platform: string,
+  newIndex: int,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodePluginListReply(payload),
+  ))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  unsafe {
+    Ffi.uc_plugin_move(U64.wrap(handlerId), CStrings.pointer(cPlatform), newIndex)
+  }
+}
+
+@trusted
+export function listSubscriptions(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<SubscriptionInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  unsafe {
+    Ffi.uc_subscriptions_list(U64.wrap(handlerId))
+  }
+}
+
+@trusted
+export function addSubscription(
+  ui: Scope,
+  name: string,
+  url: string,
+  escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodeSubscriptionSyncReply(payload),
+  ))
+  const cName = Native.cstrOrEmpty(name)
+  const cUrl = Native.cstrOrEmpty(url)
+  unsafe {
+    Ffi.uc_subscription_add(U64.wrap(handlerId), CStrings.pointer(cName), CStrings.pointer(cUrl))
+  }
+}
+
+@trusted
+export function removeSubscription(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<Array<SubscriptionInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cUrl = Native.cstrOrEmpty(url)
+  unsafe {
+    Ffi.uc_subscription_remove(U64.wrap(handlerId), CStrings.pointer(cUrl))
+  }
+}
+
+@trusted
+export function syncSubscriptions(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
+    Ffi.decodeSubscriptionSyncReply(payload),
+  ))
+  const cUrl = Native.cstrOrEmpty(url)
+  unsafe {
+    Ffi.uc_subscription_sync(U64.wrap(handlerId), CStrings.pointer(cUrl))
+  }
+}

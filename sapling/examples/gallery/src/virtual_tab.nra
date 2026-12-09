@@ -1,0 +1,435 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Unicode from "std/unicode"
+import * as Model from "sapling_gallery/model"
+import { CatalogItem, GalleryState } from "sapling_gallery/model"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import {
+  Alignment,
+  ButtonStyle,
+  ColorRole,
+  FontStyle,
+  Insets,
+  RowState,
+  SearchCommand,
+  StatusAction,
+  View,
+} from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const ROW_HEIGHT = 46.0
+const LIST_HEIGHT = 280.0
+
+function selectedRowIndex(items: Array<CatalogItem>, selected: Option<int>): int {
+  if (selected is Some(targetId)) {
+    if (Model.indexById(items, targetId) is Some(idx)) {
+      return idx
+    }
+  }
+  return -1
+}
+
+function renderCatalogRow(
+  rowScope: Scope,
+  state: GalleryState,
+  escaping isSelectedItem: (id: int) => bool uses alloc,
+  escaping itemAcc: () => CatalogItem uses alloc,
+  escaping hoveredAcc: () => bool uses alloc,
+): View uses io, alloc {
+  const st = copy(state)
+  const isSelected = Ui.memo(rowScope, () => isSelectedItem(itemAcc().id))
+
+  const icon = Controls.imageSymbol(rowScope, () => itemAcc().symbol, size: 16.0)
+  Modifiers.setSize(icon, width: 22.0, height: 22.0)
+
+  const titleLabel = Controls.text(
+    rowScope,
+    value: () => itemAcc().title,
+    font: FontStyle.Medium,
+    size: 13.0,
+    color: ColorRole.Primary,
+    maxLines: 1,
+  )
+  const subLabel = Controls.text(
+    rowScope,
+    value: () => `${itemAcc().category} · ${itemAcc().detail}`,
+    font: FontStyle.Regular,
+    size: 11.5,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+  const textCol = Layout.vstack(
+    rowScope,
+    spacing: 1.0,
+    alignment: Alignment.Leading,
+    children: [titleLabel, subLabel],
+  )
+
+  const pinBtn = Glass.glassIconButton(
+    rowScope,
+    symbol: () => itemAcc().pinned ? "pin.fill" : "pin",
+    onClick: () => Model.togglePin(st, itemAcc().id),
+    size: 26.0,
+  )
+  Glass.setGlassButtonTint(rowScope, pinBtn, () => (
+    itemAcc().pinned
+      ? ColorRole.Accent
+      : ColorRole.Secondary
+  ))
+  Modifiers.setTooltip(pinBtn, "Pin or unpin item")
+  const pinReveal = Glass.fadeReveal(
+    rowScope,
+    pinBtn,
+    () => isSelected() || hoveredAcc() || itemAcc().pinned,
+  )
+
+  const idLabel = Controls.text(
+    rowScope,
+    value: () => `#${Int.toString(itemAcc().id)}`,
+    font: FontStyle.Monospaced,
+    size: 11.5,
+    color: ColorRole.Tertiary,
+    maxLines: 1,
+  )
+
+  const row = Layout.hstack(
+    rowScope,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 6.0, right: 12.0, bottom: 6.0, left: 10.0 }),
+    children: [icon, textCol, Layout.spacer(rowScope), pinReveal, idLabel],
+  )
+  Modifiers.setSize(row, height: ROW_HEIGHT)
+  Modifiers.setRowState(
+    rowScope,
+    row,
+    () => isSelected() ? RowState.Selected : RowState.Idle,
+    cornerRadius: 10.0,
+  )
+  Modifiers.onPress(rowScope, row, () => {
+    (st.setSelectedId)(Some(itemAcc().id))
+    (st.setInspectorOpen)(true)
+  })
+  return row
+}
+
+function buildInspector(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const selectedItem = Ui.memo(ui, (): Option<CatalogItem> => {
+    if ((st.selectedId)() is Some(targetId)) {
+      return Model.findItemById((st.items)(), targetId)
+    }
+    return None
+  })
+
+  const icon = Controls.imageSymbol(
+    ui,
+    () => match (selectedItem()) { Some(item) => item.symbol, None => "square.grid.2x2" },
+    size: 18.0,
+  )
+  Modifiers.setSize(icon, width: 24.0, height: 24.0)
+
+  const titleLabel = Controls.text(
+    ui,
+    value: () => match (selectedItem()) { Some(item) => item.title, None => "" },
+    font: FontStyle.Semibold,
+    size: 13.0,
+    maxLines: 1,
+  )
+  const detailLabel = Controls.text(
+    ui,
+    value: () => match (selectedItem()) { Some(item) => item.detail, None => "" },
+    size: 11.5,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+  const textCol = Layout.vstack(
+    ui,
+    spacing: 1.0,
+    alignment: Alignment.Leading,
+    children: [titleLabel, detailLabel],
+  )
+
+  const pinBtn = Controls.button(
+    ui,
+    title: () => match (selectedItem()) {
+      Some(item) => item.pinned ? "Unpin" : "Pin"
+      None => "Pin"
+    },
+    style: ButtonStyle.Accessory,
+    onClick: () => {
+      if ((st.selectedId)() is Some(selId)) {
+        Model.togglePin(st, selId)
+      }
+    },
+  )
+  const topBtn = Controls.button(
+    ui,
+    title: () => "Move to Top",
+    style: ButtonStyle.Accessory,
+    onClick: () => Model.moveSelectedToTop(st),
+  )
+  const closeBtn = Controls.iconButton(ui, symbol: () =>
+    "xmark", onClick: () => (st.setInspectorOpen)(false))
+  Modifiers.setTooltip(closeBtn, "Hide selection inspector")
+
+  const bar = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 10.0, right: 12.0, bottom: 10.0, left: 12.0 }),
+    children: [icon, textCol, Layout.spacer(ui), pinBtn, topBtn, closeBtn],
+  )
+  const card = Glass.surface(ui, bar, cornerRadius: 12.0)
+  return Glass.collapsible(ui, card, expanded: () => (st.inspectorOpen)() && selectedItem() is Some)
+}
+
+export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const filteredItems: Accessor<Array<CatalogItem>> = Ui.memo(ui, () => {
+    const q = Unicode.toLowerCase((st.query)())
+    const cat = (st.categoryFilter)()
+    let out: Array<CatalogItem> = []
+    for (const item of (st.items)()) {
+      let catOk = item.category == cat
+      if (cat == "All") {
+        catOk = true
+      } else if (cat == "Pinned") {
+        catOk = item.pinned
+      }
+      if (!catOk) {
+        continue
+      }
+      if (q == "") {
+        Arrays.push(mutable out, item)
+      } else {
+        const hay = Unicode.toLowerCase(`${item.title} ${item.category} ${item.detail}`)
+        if (Str.contains(hay, q)) {
+          Arrays.push(mutable out, item)
+        }
+      }
+    }
+    return out
+  })
+
+  const #[scrollResetVersion, setScrollResetVersion] = Ui.signal(ui, 0)
+  Ui.effect(
+    ui,
+    () => #[(st.query)(), (st.categoryFilter)()],
+    (_pair) => setScrollResetVersion(Ui.untrack(ui, scrollResetVersion) + 1),
+  )
+
+  const revealCell: Cell<Option<(index: int) => void>> = Cells.create(None)
+
+  const stepSelection = (delta: int) => {
+    const list = filteredItems()
+    const count = Arrays.length(list)
+    if (count == 0) {
+      return
+    }
+    const cur = selectedRowIndex(list, (st.selectedId)())
+    let next = cur < 0 ? 0 : cur + delta
+    if (next < 0) {
+      next = 0
+    }
+    if (next >= count) {
+      next = count - 1
+    }
+    (st.setSelectedId)(Some(list[next].id))
+    (st.setInspectorOpen)(true)
+    if (Cells.get(revealCell) is Some(reveal)) {
+      reveal(next)
+    }
+  }
+
+  const searchInput = Controls.searchField(
+    ui,
+    placeholder: "Search 10,000 items by title, category, or #id…",
+    fontSize: 13.5,
+    onChange: (text) => (st.setQuery)(text),
+    onCommand: (cmd) => {
+      match (cmd) {
+        SearchCommand.Up => stepSelection(-1)
+        SearchCommand.Down => stepSelection(1)
+        SearchCommand.Enter => {
+          if ((st.selectedId)() is Some(selId)) {
+            Model.togglePin(st, selId)
+          }
+        }
+        SearchCommand.Escape => {
+          if ((st.query)() != "") {
+            (st.setQuery)("")
+          }
+        }
+        _ => {}
+      }
+    },
+  )
+  Controls.bindSearchText(ui, searchInput, st.query)
+
+  const clearBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "xmark.circle.fill",
+    onClick: () => {
+      (st.setQuery)("")
+      Modifiers.focus(searchInput)
+    },
+    size: 22.0,
+  )
+  Glass.setGlassButtonTint(ui, clearBtn, () => ColorRole.Secondary)
+  Modifiers.setTooltip(clearBtn, "Clear search")
+  const clearReveal = Glass.fadeReveal(ui, clearBtn, () => (st.query)() != "")
+
+  const searchRow = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 0.0, right: 10.0, bottom: 0.0, left: 12.0 }),
+    children: [
+      Controls.imageSymbol(ui, () => "magnifyingglass", size: 14.0),
+      searchInput,
+      clearReveal,
+    ],
+  )
+  const searchBox = Glass.surface(ui, searchRow, cornerRadius: 10.0)
+  Modifiers.setSize(searchBox, height: 36.0)
+
+  const filterStrip = Components.pillStrip(
+    ui,
+    items: [
+      #["All", "All"],
+      #["Pinned", "Pinned"],
+      #["Layout", "Layout"],
+      #["Motion", "Motion"],
+      #["Surface", "Surface"],
+      #["Reactive", "Reactive"],
+    ],
+    selected: st.categoryFilter,
+    onSelect: (cat) => (st.setCategoryFilter)(cat),
+    cornerRadius: 12.0,
+  )
+
+  const selectedRawId = Ui.memo(ui, () => match ((st.selectedId)()) { Some(id) => id, None => -1 })
+  const isCatalogItemSelected = Ui.selector(ui, selectedRawId)
+
+  const vscroll = Flow.virtualScrollList(
+    ui,
+    items: filteredItems,
+    key: (item) => item.id,
+    rowHeight: ROW_HEIGHT,
+    maxHeight: LIST_HEIGHT,
+    hoverRadius: 10.0,
+    overscanBehind: 8,
+    overscanAhead: 14,
+    onReorder: Some((fromIdx, toIdx) => Model.reorderVisibleItems(
+      st,
+      filteredItems(),
+      fromIdx,
+      toIdx,
+    )),
+    scrollResetKey: Some(scrollResetVersion),
+    render: (rowScope, itemAcc, _idxAcc, hoveredAcc) => renderCatalogRow(
+      rowScope,
+      st,
+      isCatalogItemSelected,
+      itemAcc,
+      hoveredAcc,
+    ),
+  )
+  Cells.set(revealCell, Some(vscroll.revealIndex))
+  Cells.set(st.revealRowCell, Some(vscroll.revealIndex))
+
+  const rangeAcc = vscroll.list.range
+  const viewportSummary = Controls.text(
+    ui,
+    value: () => {
+      const total = Arrays.length(filteredItems())
+      if (total == 0) {
+        return "0 matching items"
+      }
+      const r = rangeAcc()
+      const mounted = r.end > r.start ? r.end - r.start : 0
+      const endShown = r.end > r.start ? r.end - 1 : r.start
+      return `${Int.toString(total)} items · Mounted slots ${Int.toString(r.start)}–${Int.toString(endShown)} (${Int.toString(mounted)} live) · Drag rows to reorder`
+    },
+    font: FontStyle.Monospaced,
+    size: 11.5,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+
+  const topJump = Controls.button(
+    ui,
+    title: () => "Top",
+    style: ButtonStyle.Accessory,
+    onClick: () => Model.jumpToRow(st, 0),
+  )
+  const midJump = Controls.button(
+    ui,
+    title: () => "Row 5,000",
+    style: ButtonStyle.Accessory,
+    onClick: () => Model.jumpToRow(st, 4999),
+  )
+  const endJump = Controls.button(
+    ui,
+    title: () => "End",
+    style: ButtonStyle.Accessory,
+    onClick: () => Model.jumpToRow(st, Arrays.length((st.items)()) - 1),
+  )
+  const resetBtn = Controls.button(
+    ui,
+    title: () => "Reset",
+    style: ButtonStyle.Borderless,
+    onClick: () => Model.resetCatalog(st),
+  )
+  Modifiers.setHidden(ui, resetBtn, () => !(st.orderModified)())
+
+  const statsBar = Layout.hstack(
+    ui,
+    spacing: 6.0,
+    alignment: Alignment.Center,
+    children: [viewportSummary, Layout.spacer(ui), resetBtn, topJump, midJump, endJump],
+  )
+  Modifiers.setSize(statsBar, height: 28.0)
+
+  const listSurface = Glass.surface(ui, copy(vscroll.view), cornerRadius: 12.0)
+  const emptyListCard = Glass.surface(
+    ui,
+    Components.statusPlaceholderRow(
+      ui,
+      title: () => "No matching catalog items",
+      subtitle: Some(() => "Clear or broaden the search query and category filter."),
+      symbol: "magnifyingglass",
+      action: Some(StatusAction {
+        label: "Clear Filters",
+        onClick: () => (st.clearFilters)(),
+      }),
+    ),
+    cornerRadius: 12.0,
+  )
+  const listArea = Flow.switchView(
+    ui,
+    () => Arrays.length(filteredItems()) > 0,
+    listSurface,
+    emptyListCard,
+  )
+
+  const inspector = buildInspector(ui, st)
+
+  return Layout.vstack(ui, spacing: 8.0, children: [
+    searchBox,
+    filterStrip,
+    statsBar,
+    listArea,
+    inspector,
+  ])
+}

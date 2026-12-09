@@ -1,0 +1,101 @@
+import * as Native from "sapling/native/windows"
+import * as NativeApp from "sapling/native/app"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import { View } from "sapling/views"
+
+export struct Panel derives Equatable {
+  handle: int
+}
+
+export struct Window derives Equatable {
+  handle: int
+}
+
+export struct SettingsWindow derives Equatable {
+  handle: int
+}
+
+export struct TabSpec {
+  title: string
+  symbol: string
+  view: View
+}
+
+export function panel(
+  ui: Scope,
+  content: View,
+  escaping visible: () => bool uses alloc,
+  escaping onDismiss: () => void uses (io, alloc),
+  width: f64 = 600.0,
+  topAnchorRatio: f64 = 0.78,
+): Panel uses io, alloc {
+  const dismissId = Ui.registerHandler(ui, (_payload) => onDismiss())
+  const handle = Native.panelCreate(width, topAnchorRatio, dismissId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Native.panelSetContent(handle, content.handle)
+  Ui.effect(ui, visible, (isVisible) => {
+    if (isVisible) {
+      Native.panelShow(handle, true)
+    } else {
+      Native.panelHide(handle)
+    }
+  })
+  return Panel { handle }
+}
+
+export function bindPanelHeight(
+  ui: Scope,
+  target: Panel,
+  escaping height: () => f64 uses alloc,
+  animated: bool = true,
+) uses io, alloc {
+  const handle = target.handle
+  Ui.effect(ui, height, (nextHeight) => Native.panelResizeHeight(handle, nextHeight, animated))
+}
+
+export function window(
+  ui: Scope,
+  title: string,
+  content: View,
+  width: f64 = 720.0,
+  height: f64 = 520.0,
+  resizable: bool = true,
+  onClose: Option<() => void uses (io, alloc)> = None,
+): Window uses alloc {
+  const closeId = match (onClose) {
+    Some(cb) => Ui.registerHandler(ui, (_payload) => cb())
+    None => 0
+  }
+  const handle = Native.windowCreate(title, width, height, resizable, closeId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Native.windowSetContent(handle, content.handle)
+  return Window { handle }
+}
+
+export function showWindow(window: Window) {
+  Native.windowShow(window.handle)
+}
+
+export function hideWindow(window: Window) {
+  Native.windowHide(window.handle)
+}
+
+export function settingsWindow(
+  ui: Scope,
+  title: string,
+  tabs: Array<TabSpec>,
+  width: f64 = 580.0,
+  height: f64 = 440.0,
+): SettingsWindow uses alloc {
+  const handle = Native.windowCreateSettings(title, width, height)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  for (const tab of tabs) {
+    Native.windowAddTab(handle, tab.title, tab.symbol, tab.view.handle)
+  }
+  return SettingsWindow { handle }
+}
+
+export function showSettingsWindow(window: SettingsWindow) {
+  Native.windowShow(window.handle)
+}

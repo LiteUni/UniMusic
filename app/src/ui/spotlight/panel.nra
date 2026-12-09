@@ -1,0 +1,307 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Float from "std/float"
+import { AppState } from "app/player/state"
+import * as ChartsView from "app/ui/charts/view"
+import * as LibraryView from "app/ui/library_view"
+import * as QueueDrawer from "app/ui/mini_bar/queue_drawer"
+import * as TransportBar from "app/ui/mini_bar/transport_bar"
+import * as PlaylistsView from "app/ui/playlists/view"
+import * as SearchPane from "app/ui/spotlight/search_pane"
+import * as SearchState from "app/ui/spotlight/search_state"
+import * as TopBar from "app/ui/spotlight/top_bar"
+import * as App from "sapling/app"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as ViewsComponents from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+import * as Windows from "sapling/windows"
+
+const PANEL_WIDTH = 680.0
+const BODY_GAP = 10.0
+const BODY_PAD_V = 24.0
+const DIVIDER_BLOCK_HEIGHT = 21.0
+const NOTICE_TOAST_HEIGHT = 36.0
+
+function buildNoticeToast(ui: Scope, state: AppState): #[
+  View,
+  () => bool uses alloc,
+] uses io, alloc {
+  const noticeVisible = Ui.memo(ui, () => state.ui.noticeText() != "")
+  const #[displayNotice, setDisplayNotice] = Ui.signal(ui, "")
+  Ui.effect(ui, state.ui.noticeText, (msg) => {
+    if (msg != "") {
+      setDisplayNotice(msg)
+    }
+  })
+  const inner = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 0.0, right: 16.0, bottom: 0.0, left: 14.0 }),
+    children: [
+      Controls.imageSymbol(ui, () => "info.circle.fill", size: 14.0),
+      Controls.text(
+        ui,
+        value: displayNotice,
+        font: FontStyle.Medium,
+        size: 13.0,
+        color: ColorRole.Primary,
+        maxLines: 1,
+      ),
+    ],
+  )
+  const capsule = Glass.glass(ui, cornerRadius: 18.0, child: inner)
+  Modifiers.setSize(capsule, height: NOTICE_TOAST_HEIGHT)
+  const wrap = Layout.vstack(ui, alignment: Alignment.Center, children: [capsule])
+  Modifiers.setToastVisible(ui, wrap, noticeVisible)
+  return #[wrap, noticeVisible]
+}
+
+export function buildSearchUI(
+  ui: Scope,
+  state: AppState,
+  escaping onOpenSettings: () => void uses (io, alloc),
+) uses io, alloc {
+  const st = copy(state)
+  const #[activeMode, setActiveMode] = Ui.signal(ui, 0)
+  const #[queueOpen, setQueueOpen] = Ui.signal(ui, false)
+  const listMaxHeight = Ui.memo(ui, (): f64 => queueOpen() ? 168.0 : 340.0)
+
+  const openSettingsPanel = () => {
+    st.ui.setSearchVisible(false)
+    onOpenSettings()
+  }
+
+  const resetScrollCell: Cell<Option<() => void uses (io, alloc)>> = Cells.create(None)
+  const search = SearchState.createSearchState(ui, st, () => {
+    if (Cells.get(resetScrollCell) is Some(cb)) {
+      cb()
+    }
+  })
+
+  const contentHostCell: Cell<Option<View>> = Cells.create(None)
+  const topBarCell: Cell<Option<TopBar.TopBar>> = Cells.create(None)
+
+  const switchMode = (targetMode: int) => {
+    const prevMode = activeMode()
+    const shouldSlide =
+      (prevMode != targetMode && targetMode != 0 && (prevMode != 0 || search.hasResultsSection()))
+    const dir = targetMode > prevMode ? 1 : -1
+    const applySwitch = () => {
+      search.clearSearchState()
+      search.setQuery("")
+      if (Cells.get(topBarCell) is Some(tb)) {
+        tb.clearAndFocus()
+      }
+      setActiveMode(targetMode)
+    }
+    if (shouldSlide) {
+      if (Cells.get(contentHostCell) is Some(hostBox)) {
+        Glass.runTransition(hostBox, dir, applySwitch)
+        return
+      }
+    }
+    applySwitch()
+  }
+
+  const searchPane = SearchPane.buildSearchPane(
+    ui,
+    search,
+    activeMode,
+    listMaxHeight,
+    focusSearchInput: () => {
+      if (Cells.get(topBarCell) is Some(tb)) {
+        Modifiers.focus(tb.searchInput)
+      }
+    },
+    onOpenSettings: openSettingsPanel,
+  )
+  Cells.set(resetScrollCell, Some(searchPane.resetScroll))
+
+  const topBar = TopBar.buildTopBar(
+    ui,
+    search,
+    activeMode,
+    onSwitchMode: switchMode,
+    onOpenSettings: openSettingsPanel,
+    onStepSelection: (delta) => {
+      if (activeMode() == 0) {
+        (search.stepSelection)(delta, searchPane.revealSelected)
+      }
+    },
+    onStepTab: (delta) => {
+      if (activeMode() == 0) {
+        (searchPane.stepTab)(delta)
+      }
+    },
+  )
+  Cells.set(topBarCell, Some(copy(topBar)))
+
+  const chartsFilter = Ui.memo(ui, () => activeMode() == 1 ? search.query() : "")
+  const libraryFilter = Ui.memo(ui, () => activeMode() == 2 ? search.query() : "")
+  const playlistsFilter = Ui.memo(ui, () => activeMode() == 3 ? search.query() : "")
+
+  const chartsPane = ChartsView.buildChartsSection(
+    ui,
+    st,
+    listMaxHeight,
+    chartsFilter,
+    openSettingsPanel,
+  )
+  Modifiers.setHidden(ui, chartsPane.view, () => activeMode() != 1)
+
+  const libraryPane = LibraryView.buildLibrarySection(ui, st, listMaxHeight, libraryFilter)
+  Modifiers.setHidden(ui, libraryPane.view, () => activeMode() != 2)
+
+  const playlistsPane = PlaylistsView.buildPlaylistsSection(ui, st, listMaxHeight, playlistsFilter)
+  Modifiers.setHidden(ui, playlistsPane.view, () => activeMode() != 3)
+
+  const queueDrawer = QueueDrawer.buildQueueDrawer(ui, st, queueOpen, setQueueOpen)
+  const miniBar = TransportBar.buildMiniBar(ui, st, queueOpen, setQueueOpen)
+
+  const hasContentPane = Ui.memo(ui, (): bool => activeMode() != 0 || search.hasResultsSection())
+  const hasBodyCard = Ui.memo(
+    ui,
+    (): bool => hasContentPane() || st.playback.currentTrack() is Some,
+  )
+
+  const gapInsets = Some(Insets { top: 10.0, right: 0.0, bottom: 10.0, left: 0.0 })
+  const contentDividerGap = ViewsComponents.paddedDivider(ui, insets: gapInsets)
+  Modifiers.setHidden(ui, contentDividerGap, () => st.playback.currentTrack() is None)
+
+  const contentStack = Layout.vstack(ui, spacing: 0.0, children: [
+    searchPane.view,
+    chartsPane.view,
+    libraryPane.view,
+    playlistsPane.view,
+    contentDividerGap,
+  ])
+  const contentHost = Glass.transitionBox(ui, contentStack)
+  Cells.set(contentHostCell, Some(copy(contentHost)))
+
+  const contentInnerHeight = Ui.memo(ui, (): f64 => {
+    const mode = activeMode()
+    if (mode == 0) {
+      return (searchPane.height)()
+    }
+    if (mode == 1) {
+      return (chartsPane.height)()
+    }
+    if (mode == 2) {
+      return (libraryPane.height)()
+    }
+    return (playlistsPane.height)()
+  })
+  const contentSectionHeight = Ui.memo(ui, (): f64 => {
+    if (!hasContentPane()) {
+      return 0.0
+    }
+    const divH = st.playback.currentTrack() is Some ? DIVIDER_BLOCK_HEIGHT : 0.0
+    return contentInnerHeight() + divH
+  })
+  const contentSection = Glass.collapsible(
+    ui,
+    contentHost,
+    expanded: hasContentPane,
+    targetHeight: Some(contentSectionHeight),
+  )
+
+  const queueStack = Layout.vstack(ui, spacing: 0.0, children: [
+    queueDrawer,
+    ViewsComponents.paddedDivider(ui, insets: gapInsets),
+  ])
+  const queueSectionHeight = Ui.memo(ui, (): f64 => {
+    if (!queueOpen() || st.playback.currentTrack() is None) {
+      return 0.0
+    }
+    const qListH =
+      Float.fromInt(Arrays.length(st.playback.queue().tracks)) * QueueDrawer.QUEUE_ROW_HEIGHT
+    const clampedQH = qListH > QueueDrawer.QUEUE_MAX_HEIGHT ? QueueDrawer.QUEUE_MAX_HEIGHT : qListH
+    return QueueDrawer.QUEUE_HEADER_BLOCK_HEIGHT + clampedQH + DIVIDER_BLOCK_HEIGHT
+  })
+  const queueSection = Glass.collapsible(
+    ui,
+    queueStack,
+    expanded: () => queueOpen() && st.playback.currentTrack() is Some,
+    targetHeight: Some(queueSectionHeight),
+  )
+
+  const bodyStack = Layout.vstack(
+    ui,
+    spacing: 0.0,
+    insets: Some(Insets { top: 12.0, right: 14.0, bottom: 12.0, left: 14.0 }),
+    children: [contentSection, queueSection, miniBar],
+  )
+  const bodySheet = Glass.glass(ui, cornerRadius: 24.0, child: bodyStack)
+  Modifiers.setExpanded(ui, bodySheet, hasBodyCard)
+
+  const #[noticeToastWrap, noticeVisible] = buildNoticeToast(ui, st)
+  const rootView = Layout.vstack(ui, spacing: BODY_GAP, children: [
+    topBar.view,
+    bodySheet,
+    noticeToastWrap,
+  ])
+  Modifiers.onKeyEquivalent(
+    ui,
+    rootView,
+    [
+      Views.keyCombo("0", App.MOD_CMD),
+      Views.keyCombo("1", App.MOD_CMD),
+      Views.keyCombo("2", App.MOD_CMD),
+      Views.keyCombo("3", App.MOD_CMD),
+      Views.keyCombo(",", App.MOD_CMD),
+    ],
+    (key, _mods) => {
+      if (key == "0") {
+        switchMode(0)
+      } else if (key == "1") {
+        switchMode(activeMode() == 1 ? 0 : 1)
+      } else if (key == "2") {
+        switchMode(activeMode() == 2 ? 0 : 2)
+      } else if (key == "3") {
+        switchMode(activeMode() == 3 ? 0 : 3)
+      } else if (key == ",") {
+        openSettingsPanel()
+      }
+    },
+  )
+
+  const panelHeight = Ui.memo(ui, (): f64 => {
+    let baseHeight = TopBar.TOP_BAR_HEIGHT
+    if (hasBodyCard()) {
+      const miniH = st.playback.currentTrack() is Some ? TransportBar.MINI_BAR_HEIGHT : 0.0
+      const total =
+        TopBar.TOP_BAR_HEIGHT +
+          BODY_GAP +
+          BODY_PAD_V +
+          contentSectionHeight() +
+          queueSectionHeight() +
+          miniH
+      baseHeight = total > 680.0 ? 680.0 : total
+    }
+    return noticeVisible() ? baseHeight + BODY_GAP + NOTICE_TOAST_HEIGHT : baseHeight
+  })
+
+  const searchPanel = Windows.panel(
+    ui,
+    content: rootView,
+    visible: state.ui.searchVisible,
+    onDismiss: () => st.ui.setSearchVisible(false),
+    width: PANEL_WIDTH,
+  )
+  Windows.bindPanelHeight(ui, searchPanel, panelHeight, animated: true)
+
+  const inputFocus = topBar.searchInput
+  Ui.effect(ui, state.ui.searchVisible, (vis) => {
+    if (vis) {
+      Modifiers.focus(inputFocus)
+    }
+  })
+}

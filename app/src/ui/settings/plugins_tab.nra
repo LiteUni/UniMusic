@@ -1,0 +1,131 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as PluginActions from "app/player/plugin_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import * as PluginRow from "app/ui/settings/plugin_row"
+import * as SubscriptionsView from "app/ui/settings/subscriptions_view"
+import * as Dialogs from "sapling/dialogs"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+function buildPluginsListView(
+  ui: Scope,
+  state: AppState,
+  escaping onOpenSubs: () => void uses (io, alloc),
+): View uses io, alloc {
+  const st = copy(state)
+  const busyText = Controls.text(ui, value: st.plugins.busy, size: 12.0, color: ColorRole.Secondary)
+  const subsBtn = Controls.button(
+    ui,
+    title: () => {
+      const count = Arrays.length(st.plugins.subscriptions())
+      return count > 0 ? `订阅管理 (${Int.toString(count)})` : "订阅管理"
+    },
+    style: ButtonStyle.Accessory,
+    onClick: onOpenSubs,
+  )
+  const updateAllBtn = Controls.button(ui, title: () => "全部更新", onClick: () => {
+    PluginActions.updateAllPlugins(st)
+  })
+  Modifiers.setHidden(ui, updateAllBtn, () => Arrays.length(st.plugins.list()) == 0)
+  Controls.setButtonEnabled(ui, updateAllBtn, () => st.plugins.busy() == "")
+
+  const installUrlBtn = Controls.button(ui, title: () => "URL 安装...", onClick: () => {
+    if (
+      Dialogs.promptText(
+        "从 URL 安装插件",
+        message: "支持单插件 .js 脚本或 .wasm 地址（订阅清单请点击「订阅管理」）",
+        placeholder: "https://...",
+        confirmLabel: "安装",
+        cancelLabel: "取消",
+      ) is Some(raw)
+    ) {
+      const url = Str.trim(raw)
+      if (url != "") {
+        PluginActions.installPlugin(st, url)
+      }
+    }
+  })
+  Controls.setButtonEnabled(ui, installUrlBtn, () => st.plugins.busy() == "")
+
+  const installFileBtn = Controls.button(ui, title: () => "本地安装...", onClick: () => {
+    if (Dialogs.openFile(title: "选择音源插件", extensions: ["js", "wasm"]) is Some(path)) {
+      PluginActions.installPlugin(st, path)
+    }
+  })
+  Controls.setButtonEnabled(ui, installFileBtn, () => st.plugins.busy() == "")
+
+  const toolbar = Layout.hstack(
+    ui,
+    spacing: 6.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.text(ui, value: () => "音源插件", font: FontStyle.Semibold, size: 14.0),
+      busyText,
+      Layout.spacer(ui),
+      subsBtn,
+      updateAllBtn,
+      installUrlBtn,
+      installFileBtn,
+    ],
+  )
+
+  const commonMemo = Ui.memo(ui, () => Quality.commonQualities(st.plugins.list()))
+  const listBody = Flow.each(
+    ui,
+    items: state.plugins.list,
+    key: (p) => p.platform,
+    render: (rowScope, pluginAcc, indexAcc) => PluginRow.renderPluginRow(
+      rowScope,
+      st,
+      pluginAcc,
+      indexAcc,
+      commonMemo,
+    ),
+  )
+
+  const listScroll = Layout.scroll(ui, child: listBody, maxHeight: 270.0)
+  const emptyView = Layout.vstack(
+    ui,
+    insets: Some(Views.padding(24.0)),
+    alignment: Alignment.Center,
+    children: [
+      Controls.text(ui, value: () => "暂无插件，可通过「订阅管理」或单插件安装添加音源", color: ColorRole.Secondary),
+    ],
+  )
+  const body = Flow.switchView(
+    ui,
+    () => Arrays.length(st.plugins.list()) > 0,
+    listScroll,
+    emptyView,
+  )
+
+  return Layout.vstack(
+    ui,
+    spacing: 12.0,
+    insets: Some(Views.padding(20.0)),
+    children: [toolbar, Layout.divider(ui), body],
+  )
+}
+
+export function buildPluginsTab(ui: Scope, state: AppState): View uses io, alloc {
+  const st = copy(state)
+  const #[subViewOpen, setSubViewOpen] = Ui.signal(ui, false)
+  return Flow.showOr(
+    ui,
+    when: subViewOpen,
+    child: (
+      subScope,
+    ) => SubscriptionsView.buildSubscriptionsView(subScope, st, () => setSubViewOpen(false)),
+    fallback: (listScope) => buildPluginsListView(listScope, st, () => setSubViewOpen(true)),
+    directional: true,
+  )
+}

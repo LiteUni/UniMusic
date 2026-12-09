@@ -1,0 +1,251 @@
+import * as Arrays from "std/array"
+import * as CStrings from "std/cstring"
+import * as Json from "std/json"
+import * as Maps from "std/map"
+import * as Ptr from "std/ptr"
+import { Shape, Value } from "std/shape"
+import * as Test from "std/test"
+import { cstrOrEmpty } from "app/native"
+import {
+  CacheStats,
+  MediaSource,
+  PluginInfo,
+  SearchChunk,
+  SubscriptionInfo,
+  SubscriptionSyncResult,
+  UserVariableDef,
+  VarEntry,
+} from "app/types"
+
+extern {
+  @extern("UNIPostEventFn")
+  function uni_post_event_fn(): Ptr<u8>
+} from "c"
+
+extern {
+  export function uc_init(data_dir: Ptr<u8>, post: Ptr<u8>)
+  export function uc_plugins_list(handler: u64)
+  export function uc_plugin_install(handler: u64, url_or_path: Ptr<u8>)
+  export function uc_plugin_set_enabled(handler: u64, platform: Ptr<u8>, enabled: bool)
+  export function uc_plugin_remove(handler: u64, platform: Ptr<u8>)
+  export function uc_plugin_update(handler: u64, platform: Ptr<u8>)
+  export function uc_plugins_update_all(handler: u64)
+  export function uc_plugin_set_variables(handler: u64, platform: Ptr<u8>, json: Ptr<u8>)
+  export function uc_plugin_set_quality(handler: u64, platform: Ptr<u8>, quality: Ptr<u8>)
+  export function uc_plugin_move(handler: u64, platform: Ptr<u8>, new_index: int)
+  export function uc_subscriptions_list(handler: u64)
+  export function uc_subscription_add(handler: u64, name: Ptr<u8>, url: Ptr<u8>)
+  export function uc_subscription_remove(handler: u64, url: Ptr<u8>)
+  export function uc_subscription_sync(handler: u64, url: Ptr<u8>)
+  export function uc_search(
+    handler: u64,
+    platform: Ptr<u8>,
+    query: Ptr<u8>,
+    page: int,
+    search_type: Ptr<u8>,
+  )
+  export function uc_media_source(
+    handler: u64,
+    platform: Ptr<u8>,
+    raw_item: Ptr<u8>,
+    quality: Ptr<u8>,
+  )
+  export function uc_lyric(handler: u64, platform: Ptr<u8>, raw_item: Ptr<u8>)
+  export function uc_top_lists(handler: u64, platform: Ptr<u8>)
+  export function uc_top_list_detail(handler: u64, platform: Ptr<u8>, raw_item: Ptr<u8>, page: int)
+  export function uc_import_playlist(handler: u64, platform: Ptr<u8>, url_or_id: Ptr<u8>)
+  export function uc_download_track(
+    handler: u64,
+    platform: Ptr<u8>,
+    raw_item: Ptr<u8>,
+    quality: Ptr<u8>,
+    dest_dir: Ptr<u8>,
+  )
+  export function uc_cache_stats(handler: u64)
+  export function uc_cache_set_max_bytes(handler: u64, max_bytes: int)
+  export function uc_cache_clear(handler: u64)
+} from "unimusic_core"
+
+struct PluginInfoRaw derives Shape {
+  platform: string
+  version: Option<string>
+  author: Option<string>
+  kind: string
+  enabled: bool
+  userVariables: Array<UserVariableDef>
+  variables: Map<string, string>
+  supportedQualities: Array<string> = []
+  supportedMethods: Array<string> = []
+  preferredQuality: Option<string> = None
+  updatable: bool = false
+  error: Option<string>
+}
+
+struct SubscriptionSyncRaw derives Shape {
+  subscriptions: Array<SubscriptionInfo>
+  plugins: Array<PluginInfoRaw>
+}
+
+struct MediaSourceRaw derives Shape {
+  url: string
+  headers: Map<string, string>
+  userAgent: Option<string>
+  quality: Option<string>
+}
+
+@trusted
+export function initCore(dataDir: string) {
+  const cDir = cstrOrEmpty(dataDir)
+  unsafe {
+    uc_init(CStrings.pointer(cDir), uni_post_event_fn())
+  }
+}
+
+export function decodeReply<T: Shape>(payload: string): Result<T, string> uses alloc {
+  const parsed = Json.parse(payload)
+  if (parsed is Err(msg)) {
+    return Err(msg)
+  }
+  const tree = parsed.value
+  if (tree is Value.Record(fields)) {
+    if (fields["err"] is Some(errVal)) {
+      return match (errVal) { Value.Text(text) => Err(text), _ => Err(Json.stringify(errVal)) }
+    }
+    if (fields["ok"] is Some(okVal)) {
+      return Shape.fromValue(okVal)
+    }
+  }
+  return Err("invalid core response envelope")
+}
+
+function toPluginInfos(rawList: Array<PluginInfoRaw>): Array<PluginInfo> uses alloc {
+  let result: Array<PluginInfo> = []
+  for (const item of rawList) {
+    let entries: Array<VarEntry> = []
+    for (const #[k, v] of Maps.entries(item.variables)) {
+      Arrays.push(mutable entries, VarEntry { key: k, value: v })
+    }
+    Arrays.push(mutable result, PluginInfo {
+      platform: item.platform,
+      version: item.version,
+      author: item.author,
+      kind: item.kind,
+      enabled: item.enabled,
+      userVariables: copy(item.userVariables),
+      variables: entries,
+      supportedQualities: copy(item.supportedQualities),
+      supportedMethods: copy(item.supportedMethods),
+      preferredQuality: item.preferredQuality,
+      updatable: item.updatable,
+      error: item.error,
+    })
+  }
+  return result
+}
+
+export function decodePluginListReply(
+  payload: string,
+): Result<Array<PluginInfo>, string> uses alloc {
+  return match (decodeReply<Array<PluginInfoRaw>>(payload)) {
+    Ok(raw) => Ok(toPluginInfos(raw))
+    Err(err) => Err(err)
+  }
+}
+
+export function decodeSubscriptionSyncReply(
+  payload: string,
+): Result<SubscriptionSyncResult, string> uses alloc {
+  return match (decodeReply<SubscriptionSyncRaw>(payload)) {
+    Ok(raw) => Ok(SubscriptionSyncResult {
+      subscriptions: copy(raw.subscriptions),
+      plugins: toPluginInfos(raw.plugins),
+    })
+    Err(err) => Err(err)
+  }
+}
+
+export function decodeMediaReply(payload: string): Result<Option<MediaSource>, string> uses alloc {
+  return match (decodeReply<Option<MediaSourceRaw>>(payload)) {
+    Ok(maybeRaw) => match (maybeRaw) {
+      Some(raw) => Ok(
+        Some(MediaSource {
+          url: raw.url,
+          headersJson: Json.encode(raw.headers),
+          userAgent: raw.userAgent,
+          quality: raw.quality,
+        }),
+      )
+      None => {
+        const empty: Option<MediaSource> = None
+        return Ok(empty)
+      }
+    }
+    Err(err) => Err(err)
+  }
+}
+
+test "decodeReply decodes plugin list, search chunk, media source, and errors" {
+  const pluginsRes = decodePluginListReply(
+    `{"ok":[{"platform":"MockSource","version":"1.2.3","author":"Me","kind":"js","enabled":true,"supportedQualities":["128k","320k","flac"],"preferredQuality":"flac","updatable":true,"userVariables":[{"key":"token","name":"Token"}],"variables":{"token":"abc"}}]}`,
+  )
+  if (pluginsRes is Ok(list)) {
+    Test.eq(Arrays.length(list), 1)
+    Test.eq(list[0].platform, "MockSource")
+    Test.eq(list[0].updatable, true)
+    Test.eq(list[0].supportedQualities, ["128k", "320k", "flac"])
+    Test.eq(list[0].preferredQuality, Some("flac"))
+    Test.eq(list[0].variables[0].key, "token")
+    Test.eq(list[0].variables[0].value, "abc")
+  } else {
+    panic("expected plugins Ok")
+  }
+
+  const chunkRes = decodeReply<SearchChunk>(
+    `{"ok":{"platform":"MockSource","isEnd":true,"data":[{"platform":"MockSource","id":"42","title":"Song","artist":"Singer","album":"Alb","artwork":"http://x","duration":180,"raw":"{}"}]}}`,
+  )
+  if (chunkRes is Ok(chunk)) {
+    Test.eq(chunk.data[0].id, "42")
+  } else {
+    panic("expected chunk Ok")
+  }
+
+  const emptyMedia = decodeMediaReply(`{"ok":null}`)
+  if (emptyMedia is Ok(maybeMedia)) {
+    assert(maybeMedia is None)
+  } else {
+    panic("expected null Ok")
+  }
+
+  const fullMedia = decodeMediaReply(
+    `{"ok":{"url":"http://x/1.mp3","headers":{"Referer":"http://x"}}}`,
+  )
+  if (fullMedia is Ok(Some(ms))) {
+    Test.eq(ms.url, "http://x/1.mp3")
+  } else {
+    panic("expected media source Ok")
+  }
+
+  const syncRes = decodeSubscriptionSyncReply(
+    `{"ok":{"subscriptions":[{"name":"Feed","url":"https://example.com/mf.json"}],"plugins":[{"platform":"P1","version":"1.0","author":null,"kind":"js","enabled":true,"userVariables":[],"variables":{}}]}}`,
+  )
+  if (syncRes is Ok(syncData)) {
+    Test.eq(Arrays.length(syncData.subscriptions), 1)
+    Test.eq(syncData.subscriptions[0].name, "Feed")
+    Test.eq(Arrays.length(syncData.plugins), 1)
+    Test.eq(syncData.plugins[0].platform, "P1")
+  } else {
+    panic("expected subscription sync Ok")
+  }
+
+  const cacheRes = decodeReply<CacheStats>(
+    `{"ok":{"usedBytes":1048576,"maxBytes":2147483648,"entryCount":3,"promotedCount":1}}`,
+  )
+  if (cacheRes is Ok(stats)) {
+    Test.eq(stats.usedBytes, 1048576)
+    Test.eq(stats.maxBytes, 2147483648)
+    Test.eq(stats.entryCount, 3)
+    Test.eq(stats.promotedCount, 1)
+  } else {
+    panic("expected cache stats Ok")
+  }
+}

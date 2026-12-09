@@ -1,0 +1,363 @@
+import * as Int from "std/int"
+import * as Model from "sapling_gallery/model"
+import { GalleryState } from "sapling_gallery/model"
+import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
+import * as Dialogs from "sapling/dialogs"
+import * as Ui from "sapling/ui"
+import { Resource, Scope } from "sapling/ui"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+function buildResourceSection(ui: Scope): View uses io, alloc {
+  const #[draft, setDraft] = Ui.signal(ui, "render pipeline")
+  const #[debouncedQuery, setDebouncedQuery] = Ui.signal<Option<string>>(
+    ui,
+    Some("render pipeline"),
+  )
+  const #[latencyIdx, setLatencyIdx] = Ui.signal(ui, 1)
+  const #[dispatched, setDispatched] = Ui.signal(ui, 0)
+
+  const latencyMs = (): int => {
+    const idx = latencyIdx()
+    if (idx == 0) {
+      return 150
+    }
+    if (idx == 2) {
+      return 900
+    }
+    return 500
+  }
+
+  const debouncer: Debouncer = App.debounce(ui, 160)
+  const submitQuery = (nextText: string, immediate: bool) => {
+    setDraft(nextText)
+    if (immediate) {
+      App.cancelDebounce(debouncer)
+      setDebouncedQuery(nextText == "" ? None : Some(nextText))
+      return
+    }
+    App.scheduleDebounce(debouncer, () => {
+      setDebouncedQuery(nextText == "" ? None : Some(nextText))
+    })
+  }
+
+  const timerScope = copy(ui)
+  const res = Ui.resource<string, string>(ui, source: debouncedQuery, fetch: (q, resolve) => {
+    const delay = Ui.untrack(timerScope, latencyMs)
+    setDispatched(Ui.untrack(timerScope, dispatched) + 1)
+    const _t = App.timeout(timerScope, delay, () => {
+      if (q == "simulate error") {
+        resolve(Err(`Simulated failure for "${q}" after ${Int.toString(delay)} ms`))
+      } else {
+        resolve(Ok(`Resolved "${q}" after ${Int.toString(delay)} ms`))
+      }
+    })
+  })
+
+  const input = Controls.textField(
+    ui,
+    placeholder: "Type query or \"simulate error\"…",
+    initial: "render pipeline",
+    onChange: (txt) => submitQuery(txt, false),
+    onCommit: (txt) => submitQuery(txt, true),
+  )
+  Controls.bindTextField(ui, input, draft)
+
+  const latencySeg = Controls.segmented(
+    ui,
+    items: () => ["150 ms", "500 ms", "900 ms"],
+    selected: latencyIdx,
+    onSelect: (idx) => setLatencyIdx(idx),
+  )
+
+  const presetRow = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.button(
+        ui,
+        title: () => "Glass Shaders",
+        style: ButtonStyle.Accessory,
+        onClick: () => submitQuery("glass shaders", true),
+      ),
+      Controls.button(
+        ui,
+        title: () => "Virtual Slots",
+        style: ButtonStyle.Accessory,
+        onClick: () => submitQuery("virtual slots", true),
+      ),
+      Controls.button(
+        ui,
+        title: () => "Simulate Error",
+        style: ButtonStyle.Accessory,
+        onClick: () => submitQuery("simulate error", true),
+      ),
+      Controls.button(
+        ui,
+        title: () => "Clear",
+        style: ButtonStyle.Borderless,
+        onClick: () => submitQuery("", true),
+      ),
+      Layout.spacer(ui),
+      latencySeg,
+    ],
+  )
+
+  const stateBadge = Controls.text(
+    ui,
+    value: () => match (res()) {
+      Resource.Idle => "Idle"
+      Resource.Loading => "Loading…"
+      Resource.Ready(_) => "Ready"
+      Resource.Failed(_) => "Failed"
+    },
+    font: FontStyle.Monospaced,
+    size: 12.0,
+    color: ColorRole.Accent,
+    maxLines: 1,
+  )
+  Controls.setTextColor(ui, stateBadge, () => match (res()) {
+    Resource.Idle => ColorRole.Tertiary
+    Resource.Loading => ColorRole.Accent
+    Resource.Ready(_) => ColorRole.Primary
+    Resource.Failed(_) => ColorRole.Danger
+  })
+  Modifiers.setSize(stateBadge, width: 72.0)
+
+  const stateMessage = Controls.text(
+    ui,
+    value: () => match (res()) {
+      Resource.Idle => "Enter a query or pick a preset to run a debounced fetch."
+      Resource.Loading => `Fetching (${Int.toString(dispatched())} total dispatches; stale results discarded automatically)…`
+      Resource.Ready(msg) => msg
+      Resource.Failed(err) => err
+    },
+    size: 12.5,
+    color: ColorRole.Secondary,
+    maxLines: 1,
+  )
+
+  const statusRow = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    children: [stateBadge, stateMessage, Layout.spacer(ui)],
+  )
+  Modifiers.setSize(statusRow, height: 24.0)
+
+  const body = Layout.vstack(
+    ui,
+    spacing: 10.0,
+    insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
+    children: [
+      Controls.text(
+        ui,
+        () => "Stale-Safe Async Ui.resource & App.debounce",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      input,
+      presetRow,
+      Components.paddedDivider(ui, insets: Some(Insets {})),
+      statusRow,
+    ],
+  )
+  return Glass.surface(ui, body, cornerRadius: 12.0)
+}
+
+function buildDiamondSection(ui: Scope): View uses io, alloc {
+  const #[width, setWidth] = Ui.signal(ui, 16)
+  const #[height, setHeight] = Ui.signal(ui, 9)
+  const area = Ui.memo(ui, () => width() * height())
+  const perimeter = Ui.memo(ui, () => 2 * (width() + height()))
+  const #[commits, setCommits] = Ui.signal(ui, 0)
+
+  Ui.effect(ui, () => #[area(), perimeter()], (_pair) => setCommits(Ui.untrack(ui, commits) + 1))
+
+  const metricsText = Controls.text(
+    ui,
+    value: () => `width=${Int.toString(width())}  height=${Int.toString(height())}  area=${Int.toString(area())}  perimeter=${Int.toString(perimeter())}  downstream_commits=${Int.toString(commits())}`,
+    font: FontStyle.Monospaced,
+    size: 12.0,
+    color: ColorRole.Primary,
+    maxLines: 1,
+  )
+
+  const buttons = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.button(
+        ui,
+        title: () => "+1 Width",
+        style: ButtonStyle.Accessory,
+        onClick: () => setWidth(width() + 1),
+      ),
+      Controls.button(
+        ui,
+        title: () => "+1 Height",
+        style: ButtonStyle.Accessory,
+        onClick: () => setHeight(height() + 1),
+      ),
+      Controls.button(
+        ui,
+        title: () => "Ui.batch Update Both",
+        style: ButtonStyle.Push,
+        onClick: () => Ui.batch(ui, () => {
+          setWidth(width() + 1)
+          setHeight(height() + 1)
+        }),
+      ),
+      Controls.button(
+        ui,
+        title: () => "Reset",
+        style: ButtonStyle.Borderless,
+        onClick: () => Ui.batch(ui, () => {
+          setWidth(16)
+          setHeight(9)
+        }),
+      ),
+      Layout.spacer(ui),
+    ],
+  )
+
+  const body = Layout.vstack(
+    ui,
+    spacing: 10.0,
+    insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
+    children: [
+      Controls.text(
+        ui,
+        () => "Glitch-Free Diamond Dependency Graph (Ui.memo + Ui.batch)",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      Controls.text(
+        ui,
+        () =>
+          "Updating both inputs inside Ui.batch recomputes both memos while committing the downstream effect once.",
+        size: 12.0,
+        color: ColorRole.Secondary,
+      ),
+      metricsText,
+      buttons,
+    ],
+  )
+  return Glass.surface(ui, body, cornerRadius: 12.0)
+}
+
+function buildNativeBridgesSection(ui: Scope, state: GalleryState): View uses io, alloc {
+  const st = copy(state)
+  const #[lastResult, setLastResult] = Ui.signal(ui, "No dialog invoked yet.")
+  const #[revealablePath, setRevealablePath] = Ui.signal(ui, "")
+
+  const revealBtn = Controls.button(
+    ui,
+    title: () => "Reveal in Finder",
+    style: ButtonStyle.Borderless,
+    onClick: () => {
+      const p = revealablePath()
+      if (p != "") {
+        const _ok = Dialogs.revealInFinder(p)
+      }
+    },
+  )
+  Modifiers.setHidden(ui, revealBtn, () => revealablePath() == "")
+
+  const actions = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [
+      Controls.button(
+        ui,
+        title: () => "Open File…",
+        style: ButtonStyle.Accessory,
+        onClick: () => {
+          if (Dialogs.openFile(title: "Choose a File") is Some(path)) {
+            setRevealablePath(path)
+            setLastResult(`File: ${path}`)
+          }
+        },
+      ),
+      Controls.button(
+        ui,
+        title: () => "Pick Folder…",
+        style: ButtonStyle.Accessory,
+        onClick: () => {
+          if (Dialogs.pickDirectory(title: "Choose a Folder", canCreate: false) is Some(dir)) {
+            setRevealablePath(dir)
+            setLastResult(`Folder: ${dir}`)
+          }
+        },
+      ),
+      Controls.button(
+        ui,
+        title: () => "Prompt Input…",
+        style: ButtonStyle.Accessory,
+        onClick: () => {
+          if (
+            Dialogs.promptText(
+              "Sapling Native Prompt",
+              message: "Enter a note to display in the status banner:",
+              placeholder: "Hello from AppKit",
+              confirmLabel: "Send",
+              cancelLabel: "Cancel",
+            ) is Some(text)
+          ) {
+            setRevealablePath("")
+            setLastResult(`Prompt: ${text}`)
+            (st.notify)(`Prompt submitted: ${text}`)
+          }
+        },
+      ),
+      Controls.button(
+        ui,
+        title: () => "Preferences Window…",
+        style: ButtonStyle.Accessory,
+        onClick: () => Model.openPreferences(st),
+      ),
+      revealBtn,
+      Layout.spacer(ui),
+    ],
+  )
+
+  const body = Layout.vstack(
+    ui,
+    spacing: 10.0,
+    insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
+    children: [
+      Controls.text(
+        ui,
+        () => "Native macOS Dialogs & Tabbed Windows",
+        font: FontStyle.Semibold,
+        size: 13.5,
+      ),
+      actions,
+      Controls.text(
+        ui,
+        value: lastResult,
+        font: FontStyle.Monospaced,
+        size: 11.5,
+        color: ColorRole.Secondary,
+        maxLines: 1,
+      ),
+    ],
+  )
+  return Glass.surface(ui, body, cornerRadius: 12.0)
+}
+
+export function buildReactiveTab(ui: Scope, state: GalleryState): View uses io, alloc {
+  return Layout.vstack(ui, spacing: 12.0, children: [
+    buildResourceSection(ui),
+    buildDiamondSection(ui),
+    buildNativeBridgesSection(ui, state),
+  ])
+}

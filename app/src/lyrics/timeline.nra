@@ -1,0 +1,161 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+import { LyricLine, parseLrc } from "app/lyrics/parser"
+
+export struct StatusLyricFrame derives Equatable, Show {
+  lineIndex: int
+  text: string
+  progress: f64
+}
+
+export function findLineIndex(lines: Array<LyricLine>, positionMs: int): Option<int> {
+  const len = Arrays.length(lines)
+  if (len == 0 || positionMs < lines[0].timeMs) {
+    return None
+  }
+  let lo = 0
+  let hi = len - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) / 2
+    if (lines[mid].timeMs <= positionMs) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return Some(lo)
+}
+
+function resolveEffectiveEndMs(lines: Array<LyricLine>, idx: int): int {
+  const line = lines[idx]
+  if (line.endMs > line.timeMs) {
+    return line.endMs
+  }
+  if (idx + 1 < Arrays.length(lines) && lines[idx + 1].timeMs > line.timeMs) {
+    return lines[idx + 1].timeMs
+  }
+  return line.timeMs + 5000
+}
+
+function clampProgress(value: f64): f64 {
+  if (value < 0.0) {
+    return 0.0
+  }
+  if (value > 1.0) {
+    return 1.0
+  }
+  return value
+}
+
+function estimateWordOrLineProgress(
+  line: LyricLine,
+  effectiveEndMs: int,
+  positionMs: int,
+  mainCount: int,
+  totalCount: int,
+): f64 {
+  if (totalCount <= 0) {
+    return 0.0
+  }
+  const totalF = Float.fromInt(totalCount)
+  if (Arrays.length(line.words) > 0) {
+    let prefix = 0.0
+    let lastWordEnd = line.timeMs
+    for (const w of line.words) {
+      const wLen = Float.fromInt(Unicode.graphemeCount(w.text))
+      lastWordEnd = w.endMs
+      if (positionMs < w.startMs) {
+        return clampProgress(prefix / totalF)
+      }
+      if (positionMs <= w.endMs) {
+        const span = w.endMs - w.startMs
+        if (span <= 0) {
+          return clampProgress((prefix + wLen) / totalF)
+        }
+        const frac = Float.fromInt(positionMs - w.startMs) / Float.fromInt(span)
+        return clampProgress((prefix + wLen * frac) / totalF)
+      }
+      prefix = prefix + wLen
+    }
+    const mainF = Float.fromInt(mainCount)
+    if (totalCount > mainCount) {
+      const tailSpan = effectiveEndMs - lastWordEnd
+      if (tailSpan <= 0) {
+        return clampProgress(mainF / totalF)
+      }
+      const past = positionMs - lastWordEnd
+      const clampedPast = past < 0 ? 0 : (past > tailSpan ? tailSpan : past)
+      const tailProg =
+        Float.fromInt(totalCount - mainCount) *
+          (Float.fromInt(clampedPast) / Float.fromInt(tailSpan))
+      return clampProgress((mainF + tailProg) / totalF)
+    }
+    return clampProgress(mainF / totalF)
+  }
+
+  const lineSpan = effectiveEndMs - line.timeMs
+  if (lineSpan <= 0) {
+    return 0.0
+  }
+  return clampProgress(Float.fromInt(positionMs - line.timeMs) / Float.fromInt(lineSpan))
+}
+
+export function computeStatusLyricFrame(
+  lines: Array<LyricLine>,
+  positionMs: int,
+  showTranslation: bool,
+): StatusLyricFrame uses alloc {
+  const idxOpt = findLineIndex(lines, positionMs)
+  if (idxOpt is None) {
+    return StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 }
+  }
+  const idx = idxOpt.value
+  const line = lines[idx]
+  const fullText = (
+    showTranslation && line.translation != ""
+      ? `${line.text} · ${line.translation}`
+      : line.text
+  )
+  const effectiveEnd = resolveEffectiveEndMs(lines, idx)
+  const mainCount = Unicode.graphemeCount(line.text)
+  const totalCount = Unicode.graphemeCount(fullText)
+  const progress = estimateWordOrLineProgress(line, effectiveEnd, positionMs, mainCount, totalCount)
+  return StatusLyricFrame { lineIndex: idx, text: fullText, progress }
+}
+
+test "findLineIndex uses binary search cleanly" {
+  const lines = parseLrc("[00:02.00]A\n[00:05.00]B\n[00:10.00]C")
+  assert(findLineIndex(lines, 1500) is None)
+  Test.eq(findLineIndex(lines, 2000), Some(0))
+  Test.eq(findLineIndex(lines, 4999), Some(0))
+  Test.eq(findLineIndex(lines, 5000), Some(1))
+  Test.eq(findLineIndex(lines, 25000), Some(2))
+}
+
+test "computeStatusLyricFrame produces continuous word, translation, and line progress" {
+  const qrc = "[1000,4000]ABCD(1000,2000)EFGH(3000,1000)\n[00:06.00]Plain"
+  const trans = "[00:01.00]中文"
+  const lines = parseLrc(qrc, trans)
+
+  const pre = computeStatusLyricFrame(lines, 500, true)
+  Test.eq(pre, StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 })
+
+  const midFirstWord = computeStatusLyricFrame(lines, 2000, false)
+  Test.eq(midFirstWord.lineIndex, 0)
+  Test.eq(midFirstWord.text, "ABCDEFGH")
+  assert(midFirstWord.progress > 0.24 && midFirstWord.progress < 0.26)
+
+  const withTrans = computeStatusLyricFrame(lines, 2000, true)
+  Test.eq(withTrans.text, "ABCDEFGH · 中文")
+  assert(withTrans.progress > 0.14 && withTrans.progress < 0.16)
+
+  const tailTrans = computeStatusLyricFrame(lines, 4500, true)
+  assert(tailTrans.progress > 0.80 && tailTrans.progress < 0.82)
+
+  const plainMid = computeStatusLyricFrame(lines, 8500, false)
+  Test.eq(plainMid.lineIndex, 1)
+  Test.eq(plainMid.text, "Plain")
+  assert(plainMid.progress > 0.49 && plainMid.progress < 0.51)
+}

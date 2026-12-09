@@ -1,0 +1,173 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import * as Queue from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
+import * as Dialogs from "sapling/dialogs"
+import { Scope } from "sapling/ui"
+import { ColorRole, View } from "sapling/views"
+import * as ViewsComponents from "sapling/views/components"
+import * as Glass from "sapling/views/glass"
+import * as Modifiers from "sapling/views/modifiers"
+
+export function playModeSymbol(mode: PlayMode): string {
+  return match (mode) {
+    PlayMode.RepeatAll => "repeat"
+    PlayMode.Shuffle => "shuffle"
+    PlayMode.RepeatOne => "repeat.1"
+    PlayMode.Sequential => "arrow.right.to.line"
+  }
+}
+
+export function playModeMenuItems(): Array<string> uses alloc {
+  let items: Array<string> = []
+  for (const mode of Queue.allPlayModes()) {
+    Arrays.push(mutable items, Queue.modeLabel(mode))
+  }
+  return items
+}
+
+export function selectPlayModeAt(state: AppState, idx: int) uses io, alloc {
+  if (Queue.modeFromMenuIndex(idx) is Some(chosen)) {
+    Transport.setMode(state, chosen)
+    State.showNotice(state, `播放模式：${Queue.modeLabel(chosen)}`)
+  }
+}
+
+export function buildPlaylistMenuItems(state: AppState): Array<string> uses alloc {
+  let items: Array<string> = []
+  const playlists = state.library.playlists().playlists
+  for (const pl of playlists) {
+    Arrays.push(mutable items, `${pl.name} (${Int.toString(Arrays.length(pl.tracks))})`)
+  }
+  if (Arrays.length(items) > 0) {
+    Arrays.push(mutable items, "-")
+  }
+  Arrays.push(mutable items, "＋ 新建歌单并添加…")
+  return items
+}
+
+export function applyPlaylistSelection(state: AppState, idx: int, track: Track) uses io, alloc {
+  const playlists = state.library.playlists().playlists
+  const count = Arrays.length(playlists)
+  if (idx >= 0 && idx < count) {
+    const target = copy(playlists[idx])
+    const added = LibraryActions.addTracksToPlaylist(state, target.id, [track])
+    State.showNotice(state, added > 0 ? `已加入歌单「${target.name}」` : `歌曲已在歌单「${target.name}」中`)
+    return
+  }
+  const createIndex = count == 0 ? 0 : count + 1
+  if (idx == createIndex) {
+    if (
+      Dialogs.promptText(
+        "新建歌单",
+        message: "请输入新歌单名称",
+        placeholder: "我的歌单",
+        confirmLabel: "确定",
+        cancelLabel: "取消",
+      ) is Some(raw)
+    ) {
+      const name = Str.trim(raw)
+      if (name != "") {
+        if (LibraryActions.createPlaylist(state, name) is Some(created)) {
+          const _added = LibraryActions.addTracksToPlaylist(state, created.id, [track])
+          State.showNotice(state, `已新建并加入歌单「${created.name}」`)
+        }
+      }
+    }
+  }
+}
+
+export function favoriteIconButton(
+  ui: Scope,
+  state: AppState,
+  escaping currentTrack: () => Option<Track> uses alloc,
+  size: f64 = 28.0,
+): View uses io, alloc {
+  const st = copy(state)
+  const btn = Glass.glassIconButton(
+    ui,
+    symbol: () => {
+      if (currentTrack() is Some(track)) {
+        if (LibraryActions.isTrackFavoriteKey(st, Library.trackKey(track))) {
+          return "heart.fill"
+        }
+      }
+      return "heart"
+    },
+    onClick: () => {
+      if (currentTrack() is Some(track)) {
+        LibraryActions.toggleFavoriteTrack(st, track)
+      }
+    },
+    size: size,
+  )
+  Glass.setGlassButtonTint(ui, btn, () => {
+    if (currentTrack() is Some(track)) {
+      if (LibraryActions.isTrackFavoriteKey(st, Library.trackKey(track))) {
+        return ColorRole.Danger
+      }
+    }
+    return ColorRole.Secondary
+  })
+  Modifiers.setTooltip(btn, "收藏 / 取消收藏")
+  return btn
+}
+
+export function downloadIconButton(
+  ui: Scope,
+  state: AppState,
+  escaping currentTrack: () => Option<Track> uses alloc,
+  tooltipText: string = "下载歌曲到本地",
+  size: f64 = 28.0,
+): View uses io, alloc {
+  const st = copy(state)
+  const btn = Glass.glassIconButton(
+    ui,
+    symbol: () => {
+      if (currentTrack() is Some(track)) {
+        if (LibraryActions.isTrackDownloadingKey(st, Library.trackKey(track))) {
+          return "hourglass"
+        }
+      }
+      return "arrow.down.circle"
+    },
+    onClick: () => {
+      if (currentTrack() is Some(track)) {
+        LibraryActions.downloadTrack(st, track)
+      }
+    },
+    size: size,
+  )
+  Modifiers.setHidden(ui, btn, () => {
+    if (currentTrack() is Some(track)) {
+      return track.platform == LOCAL_PLATFORM
+    }
+    return true
+  })
+  Modifiers.setTooltip(btn, tooltipText)
+  return btn
+}
+
+export function playlistMenuButton(
+  ui: Scope,
+  state: AppState,
+  escaping trackAcc: () => Track uses alloc,
+  size: f64 = 28.0,
+): View uses io, alloc {
+  const st = copy(state)
+  const btn = ViewsComponents.glassMenuIconButton(
+    ui,
+    symbol: () => "text.badge.plus",
+    items: () => buildPlaylistMenuItems(st),
+    onSelect: (idx) => applyPlaylistSelection(st, idx, trackAcc()),
+    size: size,
+  )
+  Modifiers.setTooltip(btn, "添加到歌单…")
+  return btn
+}

@@ -1,0 +1,205 @@
+import * as Arrays from "std/array"
+import * as Fs from "std/fs"
+import * as Json from "std/json"
+import * as Path from "std/path"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Native from "app/native"
+import { AppSettings, LOCAL_PLATFORM, LibraryData, Track } from "app/types"
+import { Scope } from "sapling/ui"
+
+export function effectiveDownloadDir(settings: AppSettings): string uses alloc {
+  return settings.downloadDir != "" ? settings.downloadDir : Native.defaultMusicDir()
+}
+
+export function collectUnhydratedPaths(
+  tracks: Array<Track>,
+  start: int,
+  end: int,
+  inFlight: Map<string, bool>,
+): Array<string> uses alloc {
+  const total = Arrays.length(tracks)
+  const safeStart = start < 0 ? 0 : (start > total ? total : start)
+  const safeEnd = end > total ? total : (end < safeStart ? safeStart : end)
+  let seen: Map<string, bool> = Map {}
+  let paths: Array<string> = []
+  let i = safeStart
+  while (i < safeEnd) {
+    const t = tracks[i]
+    if (
+      t.platform == LOCAL_PLATFORM &&
+        t.raw == "unhydrated" &&
+        inFlight[t.id] is None &&
+        seen[t.id] is None
+    ) {
+      seen[t.id] = true
+      Arrays.push(mutable paths, t.id)
+    }
+    i = i + 1
+  }
+  return paths
+}
+
+export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[
+  Array<Track>,
+  bool,
+] uses alloc {
+  if (Arrays.length(hydrated) == 0 || Arrays.length(existing) == 0) {
+    return #[copy(existing), false]
+  }
+  let byId: Map<string, Track> = Map {}
+  for (const h of hydrated) {
+    byId[h.id] = copy(h)
+  }
+  let changed = false
+  let next: Array<Track> = []
+  for (const item of existing) {
+    if (item.platform == LOCAL_PLATFORM) {
+      if (byId[item.id] is Some(fresh)) {
+        if (item != fresh) {
+          Arrays.push(mutable next, copy(fresh))
+          changed = true
+        } else {
+          Arrays.push(mutable next, copy(item))
+        }
+        continue
+      }
+    }
+    Arrays.push(mutable next, copy(item))
+  }
+  return #[next, changed]
+}
+
+export function hydrateLocalTracksAsync(
+  ui: Scope,
+  dataDir: string,
+  paths: Array<string>,
+  escaping onDone: (tracks: Array<Track>) => void uses (io, alloc),
+) uses alloc {
+  if (Arrays.length(paths) == 0) {
+    return
+  }
+  const cacheDir = Path.join(dataDir, "local-cache")
+  Native.hydrateLocalTracksAsync(
+    ui,
+    Str.join(paths, "\n"),
+    cacheDir,
+    (raw) => {
+      if (Json.decode<Array<Track>>(raw) is Ok(list)) {
+        onDone(list)
+      } else {
+        onDone([])
+      }
+    },
+  )
+}
+
+export function scanLocalTracksAsync(
+  ui: Scope,
+  dataDir: string,
+  settings: AppSettings,
+  escaping onDone: (tracks: Array<Track>) => void uses (io, alloc),
+) uses alloc {
+  let paths: Array<string> = [effectiveDownloadDir(settings)]
+  for (const folder of settings.localFolders) {
+    if (folder != "") {
+      Arrays.push(mutable paths, folder)
+    }
+  }
+  for (const filePath of settings.localFiles) {
+    if (filePath != "") {
+      Arrays.push(mutable paths, filePath)
+    }
+  }
+  const cacheDir = Path.join(dataDir, "local-cache")
+  Native.scanLocalAudioAsync(
+    ui,
+    Str.join(paths, "\n"),
+    cacheDir,
+    (raw) => {
+      if (Json.decode<Array<Track>>(raw) is Ok(list)) {
+        onDone(list)
+      } else {
+        onDone([])
+      }
+    },
+  )
+}
+
+export function loadSettings(dataDir: string): AppSettings uses io, alloc {
+  const path = Path.join(dataDir, "settings.json")
+  if (Fs.readText(path) is Ok(raw)) {
+    if (Json.decode<AppSettings>(raw) is Ok(parsed)) {
+      return parsed
+    }
+  }
+  return AppSettings {}
+}
+
+export function saveSettings(dataDir: string, settings: AppSettings) uses io, alloc {
+  const _ = Fs.createDirAll(dataDir)
+  const path = Path.join(dataDir, "settings.json")
+  const _w = Fs.writeText(path, Json.encode(settings))
+}
+
+export function loadLibrary(dataDir: string): LibraryData uses io, alloc {
+  const path = Path.join(dataDir, "library.json")
+  if (Fs.readText(path) is Ok(raw)) {
+    if (Json.decode<LibraryData>(raw) is Ok(parsed)) {
+      return parsed
+    }
+  }
+  return LibraryData { favorites: [], recent: [] }
+}
+
+export function saveLibrary(dataDir: string, lib: LibraryData) uses io, alloc {
+  const _ = Fs.createDirAll(dataDir)
+  const path = Path.join(dataDir, "library.json")
+  const _w = Fs.writeText(path, Json.encode(lib))
+}
+
+test "collectUnhydratedPaths and mergeHydratedTracks only touch visible local skeletons" {
+  const skel1 = Track {
+    platform: LOCAL_PLATFORM,
+    id: "/a.flac",
+    title: "a",
+    artist: "X",
+    raw: "unhydrated",
+  }
+  const skel2 = Track {
+    platform: LOCAL_PLATFORM,
+    id: "/b.flac",
+    title: "b",
+    artist: "X",
+    raw: "unhydrated",
+  }
+  const ready = Track {
+    platform: LOCAL_PLATFORM,
+    id: "/c.flac",
+    title: "c",
+    artist: "X",
+    duration: 120,
+    raw: "",
+  }
+  const online = Track { platform: "wy", id: "9", title: "d", artist: "Y", raw: "unhydrated" }
+  const inFlight = Map { "/a.flac": true }
+  const paths = collectUnhydratedPaths([skel1, skel2, ready, online], 0, 10, inFlight)
+  Test.eq(paths, ["/b.flac"])
+
+  const fresh2 = Track {
+    platform: LOCAL_PLATFORM,
+    id: "/b.flac",
+    title: "Song B",
+    artist: "Artist B",
+    duration: 210,
+    raw: "",
+  }
+  const #[merged, changed] = mergeHydratedTracks([skel1, skel2, ready], [fresh2])
+  assert(changed)
+  Test.eq(merged[0].raw, "unhydrated")
+  Test.eq(merged[1].title, "Song B")
+  Test.eq(merged[1].duration, 210)
+  Test.eq(merged[1].raw, "")
+  const #[_same, changedAgain] = mergeHydratedTracks(merged, [fresh2])
+  assert(!changedAgain)
+}

@@ -1,0 +1,286 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+
+export struct View derives Equatable {
+  handle: int
+}
+
+export enum Axis derives Equatable, Show {
+  Horizontal
+  Vertical
+}
+
+export enum Alignment derives Equatable, Show {
+  Leading
+  Center
+  Trailing
+  Fill
+}
+
+export enum FontStyle derives Equatable, Show {
+  Regular
+  Medium
+  Semibold
+  Bold
+  Monospaced
+}
+
+export enum ColorRole derives Equatable, Show {
+  Primary
+  Secondary
+  Tertiary
+  Accent
+  Danger
+}
+
+export enum ButtonStyle derives Equatable, Show {
+  Push
+  Accessory
+  Borderless
+}
+
+export enum RowState derives Equatable, Show {
+  Idle
+  Hovered
+  Selected
+}
+
+export enum RevealStyle derives Equatable, Show {
+  PopDown
+  Toast
+}
+
+export struct Insets derives Equatable, Show {
+  top: f64 = 0.0
+  right: f64 = 0.0
+  bottom: f64 = 0.0
+  left: f64 = 0.0
+}
+
+export enum SearchCommand derives Equatable, Show {
+  Up
+  Down
+  Enter
+  CmdEnter
+  Escape
+  Tab
+  ShiftTab
+  BackspaceEmpty
+  Unknown(raw: string)
+}
+
+export struct MenuTrigger derives Equatable {
+  handlerId: int
+}
+
+export struct StatusAction {
+  label: string
+  onClick: () => void uses (io, alloc)
+}
+
+export function padding(all: f64): Insets {
+  return Insets { top: all, right: all, bottom: all, left: all }
+}
+
+export function keyCombo(key: string, modifiers: int): string uses alloc {
+  const normalized = modifiers != 0 ? Unicode.toLowerCase(key) : key
+  return Str.concat(normalized, Str.concat("|", Int.toString(modifiers)))
+}
+
+export function axisCode(axis: Axis): int {
+  return match (axis) { Axis.Horizontal => 0, Axis.Vertical => 1 }
+}
+
+export function alignmentCode(alignment: Alignment): int {
+  return match (alignment) {
+    Alignment.Leading => 0
+    Alignment.Center => 1
+    Alignment.Trailing => 2
+    Alignment.Fill => 3
+  }
+}
+
+export function fontCode(font: FontStyle): int {
+  return match (font) {
+    FontStyle.Regular => 0
+    FontStyle.Medium => 1
+    FontStyle.Semibold => 2
+    FontStyle.Bold => 3
+    FontStyle.Monospaced => 4
+  }
+}
+
+export function colorCode(color: ColorRole): int {
+  return match (color) {
+    ColorRole.Primary => 0
+    ColorRole.Secondary => 1
+    ColorRole.Tertiary => 2
+    ColorRole.Accent => 3
+    ColorRole.Danger => 4
+  }
+}
+
+export function buttonCode(style: ButtonStyle): int {
+  return match (style) {
+    ButtonStyle.Push => 0
+    ButtonStyle.Accessory => 1
+    ButtonStyle.Borderless => 2
+  }
+}
+
+export function rowStateCode(state: RowState): int {
+  return match (state) { RowState.Idle => 0, RowState.Hovered => 1, RowState.Selected => 2 }
+}
+
+export function revealStyleCode(style: RevealStyle): int {
+  return match (style) { RevealStyle.PopDown => 0, RevealStyle.Toast => 1 }
+}
+
+export function parseCommand(raw: string): SearchCommand {
+  if (raw == "up") {
+    return SearchCommand.Up
+  }
+  if (raw == "down") {
+    return SearchCommand.Down
+  }
+  if (raw == "enter") {
+    return SearchCommand.Enter
+  }
+  if (raw == "cmd_enter") {
+    return SearchCommand.CmdEnter
+  }
+  if (raw == "escape") {
+    return SearchCommand.Escape
+  }
+  if (raw == "tab") {
+    return SearchCommand.Tab
+  }
+  if (raw == "shift_tab") {
+    return SearchCommand.ShiftTab
+  }
+  if (raw == "backspace_empty") {
+    return SearchCommand.BackspaceEmpty
+  }
+  return SearchCommand.Unknown(raw)
+}
+
+export function parseIndexPayload(payload: string): int uses alloc {
+  if (Int.parse(payload, 10) is Ok(index)) {
+    return index
+  }
+  return 0
+}
+
+export function parseSeekFraction(payload: string): Option<f64> uses alloc {
+  if (Float.parse(payload) is Ok(val)) {
+    if (val < 0.0) {
+      return Some(0.0)
+    }
+    if (val > 1.0) {
+      return Some(1.0)
+    }
+    return Some(val)
+  }
+  return None
+}
+
+export function parseReorderPayload(payload: string): Option<#[int, int]> uses alloc {
+  if (Str.split(payload, "\t") is Some(parts)) {
+    if (Arrays.length(parts) == 2) {
+      if (Int.parse(parts[0], 10) is Ok(fromIdx)) {
+        if (Int.parse(parts[1], 10) is Ok(toIdx)) {
+          return Some(#[fromIdx, toIdx])
+        }
+      }
+    }
+  }
+  return None
+}
+
+export function parseShortcut(payload: string): Option<#[int, int, string]> uses alloc {
+  if (Str.split(payload, "\t") is Some(parts)) {
+    if (Arrays.length(parts) == 3 && parts[2] != "") {
+      if (Int.parse(parts[0], 10) is Ok(code)) {
+        if (Int.parse(parts[1], 10) is Ok(mods)) {
+          return Some(#[code, mods, parts[2]])
+        }
+      }
+    }
+  }
+  return None
+}
+
+export function parseKeyEquivalentPayload(payload: string): Option<#[string, int]> uses alloc {
+  if (Str.split(payload, "|") is Some(parts)) {
+    const count = Arrays.length(parts)
+    if (count == 2 && parts[0] != "") {
+      if (Int.parse(parts[1], 10) is Ok(mods)) {
+        return Some(#[parts[0], mods])
+      }
+    } else if (count == 3 && parts[0] == "" && parts[1] == "") {
+      if (Int.parse(parts[2], 10) is Ok(mods)) {
+        return Some(#["|", mods])
+      }
+    }
+  }
+  return None
+}
+
+test "parseShortcut handles valid, comma label, and malformed payloads" {
+  if (parseShortcut("49\t2\tSpace") is Some(#[c1, m1, l1])) {
+    Test.eq(c1, 49)
+    Test.eq(m1, 2)
+    Test.eq(l1, "Space")
+  } else {
+    panic("expected valid shortcut")
+  }
+  if (parseShortcut("43\t1\t,") is Some(#[c2, m2, l2])) {
+    Test.eq(c2, 43)
+    Test.eq(m2, 1)
+    Test.eq(l2, ",")
+  } else {
+    panic("expected comma label shortcut")
+  }
+  assert(parseShortcut("49\t2") is None)
+  assert(parseShortcut("bad\t2\tA") is None)
+  assert(parseShortcut("49\t2\t") is None)
+  assert(parseShortcut("") is None)
+}
+
+test "parseSeekFraction clamps range and rejects malformed inputs" {
+  Test.eq(parseSeekFraction("0.425"), Some(0.425))
+  Test.eq(parseSeekFraction("-0.2"), Some(0.0))
+  Test.eq(parseSeekFraction("1.5"), Some(1.0))
+  assert(parseSeekFraction("bad") is None)
+  assert(parseSeekFraction("") is None)
+}
+
+test "parseReorderPayload parses tab-separated indices and rejects invalid input" {
+  Test.eq(parseReorderPayload("2\t0"), Some(#[2, 0]))
+  assert(parseReorderPayload("2") is None)
+  assert(parseReorderPayload("bad\t1") is None)
+}
+
+test "parseCommand maps navigation and treats app-specific strings as Unknown" {
+  Test.eq(parseCommand("up"), SearchCommand.Up)
+  Test.eq(parseCommand("cmd_enter"), SearchCommand.CmdEnter)
+  Test.eq(parseCommand("backspace_empty"), SearchCommand.BackspaceEmpty)
+  Test.eq(parseCommand("escape"), SearchCommand.Escape)
+  Test.eq(parseCommand("mode_0"), SearchCommand.Unknown("mode_0"))
+  Test.eq(parseCommand("other"), SearchCommand.Unknown("other"))
+}
+
+test "keyCombo and parseKeyEquivalentPayload round-trip keys, commas, and pipes" {
+  const c1 = keyCombo("1", 1)
+  Test.eq(c1, "1|1")
+  Test.eq(parseKeyEquivalentPayload(c1), Some(#["1", 1]))
+  Test.eq(parseKeyEquivalentPayload(keyCombo("K", 9)), Some(#["k", 9]))
+  Test.eq(parseKeyEquivalentPayload(keyCombo(",", 1)), Some(#[(","), 1]))
+  Test.eq(parseKeyEquivalentPayload(keyCombo("|", 2)), Some(#["|", 2]))
+  assert(parseKeyEquivalentPayload("|1") is None)
+  assert(parseKeyEquivalentPayload("a|bad") is None)
+}

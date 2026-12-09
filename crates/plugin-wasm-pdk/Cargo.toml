@@ -1,0 +1,19 @@
+[package]
+name = "plugin-wasm-pdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+description = "Guest PDK for authoring UniMusic WebAssembly plugins"
+publish = false
+
+[dependencies]
+base64.workspace = true
+extism-pdk.workspace = true
+plugin-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

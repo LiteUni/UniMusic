@@ -1,0 +1,169 @@
+import * as Arrays from "std/array"
+import * as Int from "std/int"
+import * as NativeApp from "sapling/native/app"
+import * as NativeLayout from "sapling/native/layout"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, Axis, Insets, View } from "sapling/views"
+
+function buildStack(
+  ui: Scope,
+  axis: Axis,
+  spacing: f64,
+  alignment: Alignment,
+  insets: Insets,
+  children: Array<View>,
+): View uses alloc {
+  const handle = NativeLayout.stackCreate(
+    Views.axisCode(axis),
+    spacing,
+    Views.alignmentCode(alignment),
+    insets.top,
+    insets.right,
+    insets.bottom,
+    insets.left,
+  )
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  const view = View { handle }
+  setChildren(view, children)
+  return view
+}
+
+export function setChildren(stack: View, children: Array<View>) uses alloc {
+  let handles: Array<int> = []
+  for (const child of children) {
+    Arrays.push(mutable handles, child.handle)
+  }
+  NativeLayout.stackSetChildren(stack.handle, handles)
+}
+
+export function vstack(
+  ui: Scope,
+  spacing: f64 = 0.0,
+  alignment: Alignment = Alignment.Fill,
+  insets: Option<Insets> = None,
+  children: Array<View> = [],
+): View uses alloc {
+  const pad = match (insets) { Some(value) => value, None => Insets {} }
+  return buildStack(ui, Axis.Vertical, spacing, alignment, pad, children)
+}
+
+export function hstack(
+  ui: Scope,
+  spacing: f64 = 0.0,
+  alignment: Alignment = Alignment.Center,
+  insets: Option<Insets> = None,
+  children: Array<View> = [],
+): View uses alloc {
+  const pad = match (insets) { Some(value) => value, None => Insets {} }
+  return buildStack(ui, Axis.Horizontal, spacing, alignment, pad, children)
+}
+
+export function spacer(ui: Scope): View uses alloc {
+  const handle = NativeLayout.spacerCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function divider(ui: Scope): View uses alloc {
+  const handle = NativeLayout.dividerCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function progress(ui: Scope, escaping value: () => f64 uses alloc): View uses io, alloc {
+  const handle = NativeLayout.progressCreate()
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  Ui.effect(ui, value, (fraction) => NativeLayout.progressSet(handle, fraction))
+  return View { handle }
+}
+
+export function scroll(ui: Scope, child: View, maxHeight: f64 = 320.0): View uses alloc {
+  const handle = NativeLayout.scrollCreate(child.handle, maxHeight)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function hscroll(ui: Scope, child: View, height: f64 = 32.0): View uses alloc {
+  const handle = NativeLayout.hscrollCreate(child.handle, height)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function bindScrollHeight(
+  ui: Scope,
+  scrollView: View,
+  escaping height: () => f64 uses alloc,
+) uses io, alloc {
+  const handle = scrollView.handle
+  Ui.effect(ui, height, (nextHeight) => NativeLayout.scrollSetHeight(handle, nextHeight))
+}
+
+export function reveal(scrollView: View, target: View) {
+  NativeLayout.scrollReveal(scrollView.handle, target.handle)
+}
+
+export function onScrollBottom(
+  ui: Scope,
+  scrollView: View,
+  escaping handler: () => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => handler())
+  NativeLayout.scrollOnBottom(scrollView.handle, handlerId)
+}
+
+export function onScrollViewport(
+  ui: Scope,
+  scrollView: View,
+  escaping onChange: (offsetY: f64, viewportHeight: f64) => void uses (io, alloc),
+) uses alloc {
+  const scrollHandle = scrollView.handle
+  const handlerId = Ui.registerHandler(ui, (_payload) => {
+    const offsetY = NativeLayout.scrollConsumeViewportY(scrollHandle)
+    const viewportHeight = NativeLayout.scrollViewportHeight(scrollHandle)
+    if (viewportHeight > 0.0) {
+      onChange(offsetY, viewportHeight)
+    }
+  })
+  NativeLayout.scrollOnViewport(scrollHandle, handlerId)
+}
+
+export function setScrollOffset(scrollView: View, offsetY: f64) {
+  NativeLayout.scrollSetOffset(scrollView.handle, offsetY)
+}
+
+export function scrollRangeToVisible(scrollView: View, topY: f64, height: f64) {
+  NativeLayout.scrollRevealRange(scrollView.handle, topY, height)
+}
+
+export function virtualCanvas(
+  ui: Scope,
+  hoverRadius: f64,
+  escaping onHoverIndex: (index: int) => void uses (io, alloc),
+): View uses alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => {
+    if (Int.parse(payload, 10) is Ok(idx)) {
+      onHoverIndex(idx)
+    } else {
+      onHoverIndex(-1)
+    }
+  })
+  const handle = NativeLayout.vlistCreate(hoverRadius, handlerId)
+  Ui.onCleanup(ui, () => NativeApp.release(handle))
+  return View { handle }
+}
+
+export function syncVirtualCanvas(
+  canvas: View,
+  totalHeight: f64,
+  rowHeight: f64,
+  startIndex: int,
+  slots: Array<View>,
+) uses alloc {
+  let handles: Array<int> = []
+  for (const slot of slots) {
+    Arrays.push(mutable handles, slot.handle)
+  }
+  NativeLayout.vlistSync(canvas.handle, totalHeight, rowHeight, startIndex, handles)
+}

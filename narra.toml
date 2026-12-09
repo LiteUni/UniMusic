@@ -1,0 +1,2 @@
+[workspace]
+members = ["sapling", "sapling/examples/demo", "sapling/examples/gallery", "app"]

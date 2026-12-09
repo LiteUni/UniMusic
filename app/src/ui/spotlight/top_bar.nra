@@ -1,0 +1,186 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Transport from "app/player/transport"
+import { SearchState } from "app/ui/spotlight/search_state"
+import { Accessor, Scope } from "sapling/ui"
+import { Alignment, ColorRole, Insets, SearchCommand, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export const TOP_BAR_HEIGHT = 48.0
+const SEARCH_CAPSULE_WIDTH = 456.0
+
+export struct TopBar {
+  view: View
+  searchInput: View
+  clearAndFocus: () => void
+}
+
+export function buildTopBar(
+  ui: Scope,
+  search: SearchState,
+  activeMode: Accessor<int>,
+  escaping onSwitchMode: (targetMode: int) => void uses (io, alloc),
+  escaping onOpenSettings: () => void uses (io, alloc),
+  escaping onStepSelection: (delta: int) => void uses (io, alloc),
+  escaping onStepTab: (delta: int) => void uses (io, alloc),
+): TopBar uses io, alloc {
+  const inputCell: Cell<Option<View>> = Cells.create(None)
+
+  const searchInput = Controls.searchField(
+    ui,
+    placeholder: "搜索歌曲、歌手或专辑...",
+    fontSize: 19.0,
+    onChange: (raw) => (search.scheduleSearch)(raw, activeMode() == 0),
+    onCommand: (cmd) => {
+      match (cmd) {
+        SearchCommand.Escape => search.app.ui.setSearchVisible(false)
+        SearchCommand.BackspaceEmpty => {
+          if (activeMode() != 0) {
+            onSwitchMode(0)
+          }
+        }
+        SearchCommand.Up => onStepSelection(-1)
+        SearchCommand.Down => onStepSelection(1)
+        SearchCommand.Enter => {
+          if (activeMode() == 0) {
+            const list = search.results()
+            const idx = search.selectedIndex()
+            if (idx >= 0 && idx < Arrays.length(list)) {
+              Transport.playTrack(search.app, copy(list[idx]), copy(list))
+            }
+          }
+        }
+        SearchCommand.CmdEnter => {
+          if (activeMode() == 0) {
+            const list = search.results()
+            const idx = search.selectedIndex()
+            if (idx >= 0 && idx < Arrays.length(list)) {
+              Transport.playNext(search.app, copy(list[idx]))
+            }
+          }
+        }
+        SearchCommand.Tab => onStepTab(1)
+        SearchCommand.ShiftTab => onStepTab(-1)
+        SearchCommand.Unknown(_) => {}
+      }
+    },
+  )
+  Cells.set(inputCell, Some(copy(searchInput)))
+  Controls.setSearchPlaceholder(ui, searchInput, () => {
+    const m = activeMode()
+    if (m == 1) {
+      return "筛选榜单或歌曲..."
+    }
+    if (m == 2) {
+      return "筛选本地、收藏或最近播放..."
+    }
+    if (m == 3) {
+      return "筛选歌单或歌单内曲目..."
+    }
+    return "搜索歌曲、歌手或专辑..."
+  })
+
+  const scopePill = Glass.glassPill(
+    ui,
+    title: () => {
+      const m = activeMode()
+      if (m == 1) {
+        return "榜单 ×"
+      }
+      if (m == 2) {
+        return "音乐库 ×"
+      }
+      return "歌单 ×"
+    },
+    active: () => true,
+    onClick: () => onSwitchMode(0),
+  )
+  Modifiers.setExpanded(ui, scopePill, () => activeMode() != 0)
+
+  const clearAndFocus = () => {
+    if (Cells.get(inputCell) is Some(inp)) {
+      Controls.setSearchText(inp, "")
+      Modifiers.focus(inp)
+    }
+  }
+
+  const clearQueryBtn = Glass.glassIconButton(
+    ui,
+    symbol: () => "xmark.circle.fill",
+    onClick: () => {
+      (search.scheduleSearch)("", activeMode() == 0)
+      clearAndFocus()
+    },
+    size: 24.0,
+  )
+  Glass.setGlassButtonTint(ui, clearQueryBtn, () => ColorRole.Secondary)
+  Modifiers.setTooltip(clearQueryBtn, "清空输入")
+  const clearQueryReveal = Glass.fadeReveal(ui, clearQueryBtn, () => search.query() != "")
+
+  const searchCapsuleInner = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Fill,
+    insets: Some(Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 16.0 }),
+    children: [
+      Controls.imageSymbol(ui, () => "magnifyingglass", size: 18.0),
+      scopePill,
+      searchInput,
+      clearQueryReveal,
+    ],
+  )
+  const searchCapsule = Glass.glass(ui, cornerRadius: 24.0, child: searchCapsuleInner)
+  Modifiers.setSize(searchCapsule, width: SEARCH_CAPSULE_WIDTH, height: TOP_BAR_HEIGHT)
+
+  const chartsOrb = Glass.glassOrb(
+    ui,
+    symbol: () => activeMode() == 1 ? "chart.bar.fill" : "chart.bar",
+    active: () => activeMode() == 1,
+    onClick: () => onSwitchMode(activeMode() == 1 ? 0 : 1),
+    size: 48.0,
+  )
+  Modifiers.setTooltip(chartsOrb, "榜单 (⌘1)")
+  Modifiers.setPanelEntranceOrder(chartsOrb, 0)
+
+  const libOrb = Glass.glassOrb(
+    ui,
+    symbol: () => activeMode() == 2 ? "music.note.house.fill" : "music.note.house",
+    active: () => activeMode() == 2,
+    onClick: () => onSwitchMode(activeMode() == 2 ? 0 : 2),
+    size: 48.0,
+  )
+  Modifiers.setTooltip(libOrb, "音乐库 (⌘2)")
+  Modifiers.setPanelEntranceOrder(libOrb, 1)
+
+  const playlistsOrb = Glass.glassOrb(
+    ui,
+    symbol: () => "music.note.list",
+    active: () => activeMode() == 3,
+    onClick: () => onSwitchMode(activeMode() == 3 ? 0 : 3),
+    size: 48.0,
+  )
+  Modifiers.setTooltip(playlistsOrb, "歌单 (⌘3)")
+  Modifiers.setPanelEntranceOrder(playlistsOrb, 2)
+
+  const settingsOrb = Glass.glassOrb(
+    ui,
+    symbol: () => "gearshape",
+    active: () => false,
+    onClick: onOpenSettings,
+    size: 48.0,
+  )
+  Modifiers.setTooltip(settingsOrb, "设置 (⌘,)")
+  Modifiers.setPanelEntranceOrder(settingsOrb, 3)
+
+  const view = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Fill,
+    children: [searchCapsule, chartsOrb, libOrb, playlistsOrb, settingsOrb],
+  )
+  return TopBar { view, searchInput, clearAndFocus }
+}

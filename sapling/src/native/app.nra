@@ -1,0 +1,111 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Int from "std/int"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLAppInit")
+  function spl_app_init(activation_policy: i32)
+  @extern("SPLAppInstallStandardMenu")
+  function spl_app_install_standard_menu(titles_nl: Ptr<u8>)
+  @extern("SPLNextEvent")
+  function spl_next_event(): u64
+  @extern("SPLEventPayload")
+  function spl_event_payload(): Ptr<u8>
+  @extern("SPLPostEvent")
+  function spl_post_event(handler: u64, payload: Ptr<u8>)
+  @extern("SPLQuit")
+  function spl_quit()
+  @extern("SPLRelease")
+  function spl_release(handle: int)
+  @extern("SPLTimerStart")
+  function spl_timer_start(ms: int, repeat: bool, handler: u64): int
+  @extern("SPLTimerStop")
+  function spl_timer_stop(handle: int)
+  @extern("SPLHotkeyRegister")
+  function spl_hotkey_register(key_code: i32, modifiers: i32, handler: u64): int
+} from "c"
+
+@trusted
+export function appInit(activationPolicy: int) {
+  unsafe {
+    spl_app_init(I32.wrap(activationPolicy))
+  }
+}
+
+@trusted
+export function appInstallStandardMenu(titles: string) {
+  const cTitles = Ffi.cstrOrEmpty(titles)
+  unsafe {
+    spl_app_install_standard_menu(CStrings.pointer(cTitles))
+  }
+}
+
+@trusted
+export function nextEvent(): int {
+  let id: u64 = U64.wrap(0)
+  unsafe {
+    id = spl_next_event()
+  }
+  return Int.wrap(id)
+}
+
+@trusted
+export function eventPayload(): string uses alloc {
+  let text = ""
+  unsafe {
+    if (CStrings.read(spl_event_payload()) is Ok(readText)) {
+      text = readText
+    }
+  }
+  return text
+}
+
+@trusted
+export function postEvent(handler: int, payload: string) {
+  const cPayload = Ffi.cstrOrEmpty(payload)
+  unsafe {
+    spl_post_event(U64.wrap(handler), CStrings.pointer(cPayload))
+  }
+}
+
+@trusted
+export function quit() {
+  unsafe {
+    spl_quit()
+  }
+}
+
+@trusted
+export function release(handle: int) {
+  unsafe {
+    spl_release(handle)
+  }
+}
+
+@trusted
+export function timerStart(ms: int, repeat: bool, handler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_timer_start(ms, repeat, U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function timerStop(handle: int) {
+  unsafe {
+    spl_timer_stop(handle)
+  }
+}
+
+@trusted
+export function hotkeyRegister(keyCode: int, modifiers: int, handler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_hotkey_register(I32.wrap(keyCode), I32.wrap(modifiers), U64.wrap(handler))
+  }
+  return handle
+}

@@ -1,0 +1,183 @@
+import * as CStrings from "std/cstring"
+import * as U64 from "std/u64"
+import * as Ffi from "app/core/ffi"
+import * as Native from "app/native"
+import {
+  CacheStats,
+  DownloadOutcome,
+  LyricData,
+  MediaSource,
+  SearchChunk,
+  TopListGroup,
+  TopListItem,
+  Track,
+} from "app/types"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+
+// Search uses registerHandler because wildcard "*" emits one chunk per enabled plugin;
+// callers dispose its child Scope once settled or superseded
+@trusted
+export function search(
+  requestScope: Scope,
+  platform: string,
+  query: string,
+  page: int,
+  searchType: string,
+  escaping onChunk: (result: Result<SearchChunk, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(requestScope, (payload) => onChunk(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  const cQuery = Native.cstrOrEmpty(query)
+  const cType = Native.cstrOrEmpty(searchType)
+  unsafe {
+    Ffi.uc_search(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cQuery),
+      page,
+      CStrings.pointer(cType),
+    )
+  }
+}
+
+@trusted
+export function getMediaSource(
+  ui: Scope,
+  track: Track,
+  quality: string,
+  escaping onDone: (result: Result<Option<MediaSource>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeMediaReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(track.platform)
+  const cRaw = Native.cstrOrEmpty(track.raw)
+  const cQuality = Native.cstrOrEmpty(quality)
+  unsafe {
+    Ffi.uc_media_source(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cRaw),
+      CStrings.pointer(cQuality),
+    )
+  }
+}
+
+@trusted
+export function getLyric(
+  ui: Scope,
+  track: Track,
+  escaping onDone: (result: Result<Option<LyricData>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(track.platform)
+  const cRaw = Native.cstrOrEmpty(track.raw)
+  unsafe {
+    Ffi.uc_lyric(U64.wrap(handlerId), CStrings.pointer(cPlatform), CStrings.pointer(cRaw))
+  }
+}
+
+@trusted
+export function getTopLists(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<TopListGroup>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  unsafe {
+    Ffi.uc_top_lists(U64.wrap(handlerId), CStrings.pointer(cPlatform))
+  }
+}
+
+@trusted
+export function getTopListDetail(
+  ui: Scope,
+  item: TopListItem,
+  page: int,
+  escaping onDone: (result: Result<SearchChunk, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(item.platform)
+  const cRaw = Native.cstrOrEmpty(item.raw)
+  unsafe {
+    Ffi.uc_top_list_detail(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cRaw),
+      page,
+    )
+  }
+}
+
+@trusted
+export function importPlaylist(
+  ui: Scope,
+  platform: string,
+  urlOrId: string,
+  escaping onDone: (result: Result<Array<Track>, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(platform)
+  const cUrl = Native.cstrOrEmpty(urlOrId)
+  unsafe {
+    Ffi.uc_import_playlist(U64.wrap(handlerId), CStrings.pointer(cPlatform), CStrings.pointer(cUrl))
+  }
+}
+
+@trusted
+export function downloadTrack(
+  ui: Scope,
+  track: Track,
+  quality: string,
+  destDir: string,
+  escaping onDone: (result: Result<DownloadOutcome, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  const cPlatform = Native.cstrOrEmpty(track.platform)
+  const cRaw = Native.cstrOrEmpty(track.raw)
+  const cQuality = Native.cstrOrEmpty(quality)
+  const cDest = Native.cstrOrEmpty(destDir)
+  unsafe {
+    Ffi.uc_download_track(
+      U64.wrap(handlerId),
+      CStrings.pointer(cPlatform),
+      CStrings.pointer(cRaw),
+      CStrings.pointer(cQuality),
+      CStrings.pointer(cDest),
+    )
+  }
+}
+
+@trusted
+export function getCacheStats(
+  ui: Scope,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  unsafe {
+    Ffi.uc_cache_stats(U64.wrap(handlerId))
+  }
+}
+
+@trusted
+export function setCacheMaxBytes(
+  ui: Scope,
+  maxBytes: int,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  unsafe {
+    Ffi.uc_cache_set_max_bytes(U64.wrap(handlerId), maxBytes)
+  }
+}
+
+@trusted
+export function clearCache(
+  ui: Scope,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(Ffi.decodeReply(payload)))
+  unsafe {
+    Ffi.uc_cache_clear(U64.wrap(handlerId))
+  }
+}

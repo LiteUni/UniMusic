@@ -1,0 +1,328 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Str from "std/string"
+import * as Catalog from "app/core/catalog"
+import * as Errors from "app/errors"
+import * as Library from "app/library/tracks"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { TopListItem, Track } from "app/types"
+import * as Overview from "app/ui/charts/overview"
+import { FlattenedChartRow } from "app/ui/charts/overview"
+import * as Sections from "app/ui/components/section_pane"
+import { SectionPane } from "app/ui/components/section_pane"
+import * as TrackList from "app/ui/components/track_list"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { ButtonStyle } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export function buildChartsSection(
+  ui: Scope,
+  state: AppState,
+  listMaxHeight: Accessor<f64>,
+  filterQuery: Accessor<string>,
+  escaping onOpenSettings: () => void uses (io, alloc),
+): SectionPane uses io, alloc {
+  const st = copy(state)
+  const #[selectedPlatform, setSelectedPlatform] = Ui.signal(ui, "")
+  const emptyCharts: Array<FlattenedChartRow> = []
+  const #[chartRows, setChartRows] = Ui.signal(ui, emptyCharts)
+  const noChart: Option<TopListItem> = None
+  const #[activeChart, setActiveChart] = Ui.signal(ui, noChart)
+  const emptyTracks: Array<Track> = []
+  const #[detailTracks, setDetailTracks] = Ui.signal(ui, emptyTracks)
+  const #[detailPage, setDetailPage] = Ui.signal(ui, 1)
+  const #[detailIsEnd, setDetailIsEnd] = Ui.signal(ui, true)
+  const #[loadingList, setLoadingList] = Ui.signal(ui, false)
+  const #[loadingDetail, setLoadingDetail] = Ui.signal(ui, false)
+  const #[errorText, setErrorText] = Ui.signal(ui, "")
+  const #[rawErrorDetail, setRawErrorDetail] = Ui.signal(ui, "")
+  const #[selectedKey, setSelectedKey] = Ui.signal(ui, "")
+  const reqSeq: Cell<int> = Cells.create(0)
+
+  const chartPlatforms = Ui.memo(ui, (): Array<string> => {
+    let list: Array<string> = []
+    for (const p of st.plugins.list()) {
+      if (p.enabled && Arrays.contains(p.supportedMethods, "getTopLists")) {
+        Arrays.push(mutable list, p.platform)
+      }
+    }
+    return list
+  })
+
+  const loadChartsForPlatform = (platform: string) => {
+    setSelectedPlatform(platform)
+    setActiveChart(None)
+    setDetailTracks([])
+    setChartRows([])
+    setErrorText("")
+    setRawErrorDetail("")
+    if (platform == "") {
+      return
+    }
+    let mySeq = 0
+    Cells.update(reqSeq, (n) => {
+      mySeq = n + 1
+      return mySeq
+    })
+    const expected = mySeq
+    setLoadingList(true)
+    Catalog.getTopLists(ui, platform, (res) => {
+      if (Cells.get(reqSeq) != expected) {
+        return
+      }
+      setLoadingList(false)
+      match (res) {
+        Ok(groups) => {
+          let flat: Array<FlattenedChartRow> = []
+          for (const g of groups) {
+            for (const entry of g.data) {
+              Arrays.push(mutable flat, FlattenedChartRow {
+                item: copy(entry),
+                groupTitle: g.title,
+              })
+            }
+          }
+          setChartRows(flat)
+        }
+        Err(msg) => {
+          setRawErrorDetail(Errors.summarizeRawError(msg))
+          setErrorText(Errors.formatUserError(msg))
+        }
+      }
+    })
+  }
+
+  const fetchChartDetail = (chart: TopListItem, page: int) => {
+    if (loadingDetail()) {
+      return
+    }
+    if (page == 1) {
+      setActiveChart(Some(copy(chart)))
+      setDetailTracks([])
+      setDetailIsEnd(true)
+      setSelectedKey("")
+      setErrorText("")
+      setRawErrorDetail("")
+    }
+    let mySeq = 0
+    Cells.update(reqSeq, (n) => {
+      mySeq = n + 1
+      return mySeq
+    })
+    const expected = mySeq
+    setLoadingDetail(true)
+    const chartCopy = copy(chart)
+    const stChart = copy(st)
+    Catalog.getTopListDetail(ui, chart, page, (res) => {
+      if (Cells.get(reqSeq) != expected) {
+        return
+      }
+      setLoadingDetail(false)
+      match (res) {
+        Ok(chunk) => {
+          setDetailPage(page)
+          setDetailIsEnd(chunk.isEnd)
+          if (page == 1) {
+            setDetailTracks(copy(chunk.data))
+          } else {
+            let next = copy(detailTracks())
+            const _added = Library.appendUniqueTracks(mutable next, chunk.data)
+            setDetailTracks(next)
+          }
+        }
+        Err(msg) => {
+          if (page == 1) {
+            setRawErrorDetail(Errors.summarizeRawError(msg))
+            setErrorText(Errors.formatUserError(msg))
+          } else {
+            State.showNotice(stChart, Errors.formatUserError(msg, chartCopy.platform))
+          }
+        }
+      }
+    })
+  }
+
+  Ui.effect(ui, chartPlatforms, (platforms) => {
+    if (Arrays.length(platforms) == 0) {
+      setSelectedPlatform("")
+      setChartRows([])
+      setActiveChart(None)
+      setErrorText("")
+      setRawErrorDetail("")
+      return
+    }
+    if (selectedPlatform() == "" || !Arrays.contains(platforms, selectedPlatform())) {
+      loadChartsForPlatform(platforms[0])
+    }
+  })
+
+  const filteredChartRows = Ui.memo(ui, () => Overview.filterChartRows(chartRows(), filterQuery()))
+  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
+    detailTracks(),
+    filterQuery(),
+  )))
+
+  const overview = Overview.buildChartsOverview(
+    ui,
+    chartPlatforms,
+    selectedPlatform,
+    filteredChartRows,
+    listMaxHeight,
+    onSelectPlatform: loadChartsForPlatform,
+    onOpenChart: (item) => fetchChartDetail(item, 1),
+  )
+
+  const playChartBtn = Controls.button(
+    ui,
+    title: () => "播放全部",
+    style: ButtonStyle.Accessory,
+    onClick: () => {
+      const list = filteredDetailTracks()
+      if (Arrays.length(list) > 0) {
+        Transport.playTrack(st, copy(list[0]), list)
+      }
+    },
+  )
+  Modifiers.setHidden(ui, playChartBtn, () => Arrays.length(filteredDetailTracks()) == 0)
+  const detailHeader = Sections.buildSectionToolbar(
+    ui,
+    title: () => match (activeChart()) { Some(c) => c.title, None => "" },
+    onBack: Some(() => {
+      Cells.update(reqSeq, (n) => n + 1)
+      setLoadingDetail(false)
+      setActiveChart(None)
+      setDetailTracks([])
+    }),
+    backTitle: "← 榜单",
+    trailing: [playChartBtn],
+  )
+
+  const detailList = TrackList.buildTrackList(
+    ui,
+    st,
+    tracks: filteredDetailTracks,
+    maxHeight: listMaxHeight,
+    selectedKey: selectedKey,
+    onSelect: (track, _idx) => setSelectedKey(Library.trackKey(track)),
+    onDoubleClick: (track) => Transport.playTrack(st, track, filteredDetailTracks()),
+    scrollResetKey: Some(() => {
+      const idKey = match (activeChart()) { Some(c) => `${c.platform}:${c.id}`, None => "" }
+      return `${idKey}:${filterQuery()}`
+    }),
+    loadMoreVisible: Some(
+      () => ((!detailIsEnd() || loadingDetail()) && Str.trim(filterQuery()) == ""),
+    ),
+    loadMoreTitle: Some(() => loadingDetail() ? "正在加载更多…" : "加载更多"),
+    onLoadMore: Some(() => {
+      if (activeChart() is Some(chart)) {
+        if (!detailIsEnd() && !loadingDetail()) {
+          fetchChartDetail(chart, detailPage() + 1)
+        }
+      }
+    }),
+  )
+
+  const statusMessage = () => {
+    if (Arrays.length(chartPlatforms()) == 0) {
+      return "当前已启用的音源均不支持榜单，请先在设置中安装或启用"
+    }
+    if (loadingList() || loadingDetail()) {
+      return "正在加载榜单…"
+    }
+    if (errorText() != "") {
+      return errorText()
+    }
+    if (Str.trim(filterQuery()) != "") {
+      return activeChart() is Some ? "该榜单中没有匹配的歌曲" : "没有匹配的榜单"
+    }
+    return "暂无榜单数据"
+  }
+
+  const makeStatusBox = (boxScope: Scope) => Sections.buildStatusRow(
+    boxScope,
+    symbol: () => {
+      if (loadingList() || loadingDetail()) {
+        return "chart.bar"
+      }
+      if (errorText() != "" || Arrays.length(chartPlatforms()) == 0) {
+        return "exclamationmark.triangle"
+      }
+      return "chart.bar"
+    },
+    message: statusMessage,
+    tooltip: rawErrorDetail,
+    actionTitle: () => Arrays.length(chartPlatforms()) == 0 ? "打开设置" : "重试",
+    actionHidden: () =>
+      (Arrays.length(chartPlatforms()) > 0 &&
+        (errorText() == "" || loadingList() || loadingDetail())),
+    onAction: () => {
+      if (Arrays.length(chartPlatforms()) == 0) {
+        onOpenSettings()
+        return
+      }
+      if (activeChart() is Some(c)) {
+        fetchChartDetail(c, 1)
+      } else {
+        loadChartsForPlatform(selectedPlatform())
+      }
+    },
+  )
+
+  const detailStatusBox = makeStatusBox(ui)
+  const overviewStatusBox = makeStatusBox(ui)
+  const detailSection = Layout.vstack(ui, spacing: 8.0, children: [
+    detailHeader,
+    Flow.switchView(
+      ui,
+      () => Arrays.length(filteredDetailTracks()) > 0,
+      detailList.view,
+      detailStatusBox,
+    ),
+  ])
+  const overviewSection = Layout.vstack(ui, spacing: 8.0, children: [
+    overview.pillsScroll,
+    Flow.switchView(
+      ui,
+      () => Arrays.length(filteredChartRows()) > 0,
+      overview.chartsScroll,
+      overviewStatusBox,
+    ),
+  ])
+
+  const switchedBody = Flow.switchView(
+    ui,
+    () => activeChart() is Some,
+    detailSection,
+    overviewSection,
+    directional: true,
+  )
+
+  const detailHeight = detailList.height
+  const overviewHeight = overview.scrollHeight
+  const height = Ui.memo(ui, (): f64 => {
+    if (activeChart() is Some) {
+      const bodyH = (
+        Arrays.length(filteredDetailTracks()) > 0
+          ? detailHeight()
+          : Sections.STATUS_ROW_HEIGHT
+      )
+      return 40.0 + bodyH
+    }
+    const pillsH = Arrays.length(chartPlatforms()) > 0 ? 44.0 : 0.0
+    const listH = (
+      Arrays.length(filteredChartRows()) > 0
+        ? overviewHeight()
+        : Sections.STATUS_ROW_HEIGHT
+    )
+    return pillsH + listH
+  })
+
+  return SectionPane { view: switchedBody, height }
+}

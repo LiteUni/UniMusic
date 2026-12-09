@@ -1,0 +1,219 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Maps from "std/map"
+import * as Str from "std/string"
+import * as Library from "app/library/tracks"
+import * as Transport from "app/player/transport"
+import * as SectionPane from "app/ui/components/section_pane"
+import * as TrackList from "app/ui/components/track_list"
+import { SearchState } from "app/ui/spotlight/search_state"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { Axis, View } from "sapling/views"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const TABS_BLOCK_HEIGHT = 53.0
+
+export struct SearchPaneView {
+  view: View
+  height: Accessor<f64>
+  resetScroll: () => void uses (io, alloc)
+  revealSelected: (int) => void uses (io, alloc)
+  stepTab: (int) => void uses (io, alloc)
+}
+
+export function buildSearchPane(
+  ui: Scope,
+  search: SearchState,
+  activeMode: Accessor<int>,
+  listMaxHeight: Accessor<f64>,
+  escaping focusSearchInput: () => void uses (io, alloc),
+  escaping onOpenSettings: () => void uses (io, alloc),
+): SearchPaneView uses io, alloc {
+  const emptyPillMap: Map<string, View> = Map {}
+  const pillViews: Cell<Map<string, View>> = Cells.create(emptyPillMap)
+  const tabsScrollCell: Cell<Option<View>> = Cells.create(None)
+
+  const revealSelectedTab = (idx: int) => {
+    const labels = search.tabLabels()
+    if (idx < 0 || idx >= Arrays.length(labels)) {
+      return
+    }
+    if (Cells.get(tabsScrollCell) is Some(scrollView)) {
+      if (Cells.get(pillViews)[labels[idx]] is Some(pillView)) {
+        Layout.reveal(scrollView, pillView)
+      }
+    }
+  }
+
+  const isTabSelected = Ui.selector(ui, search.selectedTabIndex)
+  const tabPills = Flow.each(
+    ui,
+    items: search.tabLabels,
+    key: (label) => label,
+    axis: Axis.Horizontal,
+    spacing: 6.0,
+    render: (pillScope, labelAcc, indexAcc) => {
+      const pillKey = Ui.untrack(pillScope, () => labelAcc())
+      const pill = Glass.glassPill(
+        pillScope,
+        title: labelAcc,
+        active: () => isTabSelected(indexAcc()),
+        onClick: () => {
+          const nextIdx = indexAcc()
+          search.setTabIndex(nextIdx)
+          revealSelectedTab(nextIdx)
+          const trimmed = Str.trim(search.query())
+          if (trimmed != "") {
+            (search.runSearch)(trimmed, nextIdx)
+          }
+        },
+      )
+      Cells.update(pillViews, (m) => {
+        let next = copy(m)
+        next[pillKey] = copy(pill)
+        return next
+      })
+      Ui.onCleanup(pillScope, () => {
+        Cells.update(pillViews, (m) => {
+          let next = copy(m)
+          const _ = Maps.remove(mutable next, pillKey)
+          return next
+        })
+      })
+      return pill
+    },
+  )
+  Modifiers.bindPillStrip(ui, tabPills, search.selectedTabIndex, cornerRadius: 14.0)
+  const tabsScroll = Layout.hscroll(ui, child: tabPills, height: 36.0)
+  Cells.set(tabsScrollCell, Some(copy(tabsScroll)))
+  const tabsVisible = Ui.memo(ui, () => Arrays.length(search.tabLabels()) > 1)
+  Modifiers.setHidden(ui, tabsScroll, () => !tabsVisible())
+
+  const selectedKey = Ui.memo(ui, (): string => {
+    const list = search.results()
+    const idx = search.selectedIndex()
+    if (idx >= 0 && idx < Arrays.length(list)) {
+      return Library.trackKey(list[idx])
+    }
+    return ""
+  })
+
+  const trackList = TrackList.buildTrackList(
+    ui,
+    search.app,
+    tracks: search.results,
+    maxHeight: listMaxHeight,
+    selectedKey: selectedKey,
+    onSelect: (_track, idx) => {
+      search.setSelectedIndex(idx)
+      focusSearchInput()
+    },
+    onDoubleClick: (track) => Transport.playTrack(search.app, track, search.results()),
+    loadMoreVisible: Some(() => search.hasMore() || search.loadingMore()),
+    loadMoreTitle: Some(() => search.loadingMore() ? "正在加载下一页…" : "加载更多结果"),
+    onLoadMore: Some(search.loadMoreSearch),
+  )
+
+  const statusText = Ui.memo(ui, (): string => {
+    if (Arrays.length(search.results()) > 0) {
+      return ""
+    }
+    if (search.pendingCount() > 0) {
+      return "正在搜索..."
+    }
+    if (search.errorText() != "") {
+      return search.errorText()
+    }
+    if (Str.trim(search.query()) != "") {
+      return "没有找到相关歌曲"
+    }
+    return ""
+  })
+
+  const resultsBody = Flow.show(
+    ui,
+    when: search.hasResultsSection,
+    child: (secScope) => {
+      const emptyState = SectionPane.buildStatusRow(
+        secScope,
+        symbol: () => {
+          if (search.errorText() != "") {
+            return "exclamationmark.triangle"
+          }
+          return search.pendingCount() > 0 ? "magnifyingglass" : "music.note"
+        },
+        message: statusText,
+        tooltip: search.rawErrorDetail,
+        actionTitle: () => search.noPluginsError() ? "打开设置" : "重试",
+        actionHidden: () => search.errorText() == "" || search.pendingCount() > 0,
+        onAction: () => {
+          if (search.noPluginsError()) {
+            onOpenSettings()
+            return
+          }
+          const term = Str.trim(search.query())
+          if (term != "") {
+            (search.runSearch)(term, search.selectedTabIndex())
+          }
+        },
+      )
+      return Flow.switchView(
+        secScope,
+        () => Arrays.length(search.results()) > 0,
+        trackList.view,
+        emptyState,
+      )
+    },
+  )
+
+  const tabsDivider = Layout.divider(ui)
+  Modifiers.setHidden(ui, tabsDivider, () => !tabsVisible())
+
+  const view = Layout.vstack(ui, spacing: 8.0, children: [tabsScroll, tabsDivider, resultsBody])
+  Modifiers.setHidden(ui, view, () => activeMode() != 0 || !search.hasResultsSection())
+
+  const listHeight = trackList.height
+  const height = Ui.memo(ui, (): f64 => {
+    if (!search.hasResultsSection()) {
+      return 0.0
+    }
+    const resH = (
+      Arrays.length(search.results()) > 0
+        ? listHeight()
+        : SectionPane.STATUS_ROW_HEIGHT
+    )
+    return (tabsVisible() ? TABS_BLOCK_HEIGHT : 0.0) + resH
+  })
+
+  const sv = trackList.scrollView
+  const setVp = trackList.setViewport
+  const resetScroll = () => {
+    Layout.setScrollOffset(sv, 0.0)
+    setVp(0.0, listMaxHeight())
+  }
+  const stepTab = (delta: int) => {
+    const len = Arrays.length(search.tabLabels())
+    if (len > 1) {
+      const nextTab = (search.selectedTabIndex() + delta + len) % len
+      search.setTabIndex(nextTab)
+      revealSelectedTab(nextTab)
+      const trimmed = Str.trim(search.query())
+      if (trimmed != "") {
+        (search.runSearch)(trimmed, nextTab)
+      }
+    }
+  }
+
+  return SearchPaneView {
+    view,
+    height,
+    resetScroll,
+    revealSelected: trackList.revealIndex,
+    stepTab,
+  }
+}

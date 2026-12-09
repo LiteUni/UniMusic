@@ -1,0 +1,255 @@
+import * as I32 from "std/i32"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLStackCreate")
+  function spl_stack_create(
+    axis: i32,
+    spacing: f64,
+    alignment: i32,
+    pad_top: f64,
+    pad_right: f64,
+    pad_bottom: f64,
+    pad_left: f64,
+  ): int
+  @extern("SPLStackSetChildren")
+  function spl_stack_set_children(stack_handle: int, child_handles: Ptr<int>, count: int)
+  @extern("SPLStackOnReorder")
+  function spl_stack_on_reorder(stack_handle: int, handler: u64)
+  @extern("SPLStackEnableFluidHover")
+  function spl_stack_enable_fluid_hover(stack_handle: int, corner_radius: f64)
+  @extern("SPLStackSetPillStrip")
+  function spl_stack_set_pill_strip(stack_handle: int, selected_index: i32, corner_radius: f64)
+  @extern("SPLScrollCreate")
+  function spl_scroll_create(document_handle: int, max_height: f64): int
+  @extern("SPLHScrollCreate")
+  function spl_hscroll_create(document_handle: int, height: f64): int
+  @extern("SPLScrollSetHeight")
+  function spl_scroll_set_height(scroll_handle: int, height: f64)
+  @extern("SPLScrollReveal")
+  function spl_scroll_reveal(scroll_handle: int, target_handle: int)
+  @extern("SPLScrollOnBottom")
+  function spl_scroll_on_bottom(scroll_handle: int, handler: u64)
+  @extern("SPLScrollOnViewport")
+  function spl_scroll_on_viewport(scroll_handle: int, handler: u64)
+  @extern("SPLScrollConsumeViewportY")
+  function spl_scroll_consume_viewport_y(scroll_handle: int): f64
+  @extern("SPLScrollViewportHeight")
+  function spl_scroll_viewport_height(scroll_handle: int): f64
+  @extern("SPLScrollSetOffset")
+  function spl_scroll_set_offset(scroll_handle: int, offset_y: f64)
+  @extern("SPLScrollRevealRange")
+  function spl_scroll_reveal_range(scroll_handle: int, top_y: f64, height: f64)
+  @extern("SPLVListCreate")
+  function spl_vlist_create(hover_radius: f64, hover_handler: u64): int
+  @extern("SPLVListSync")
+  function spl_vlist_sync(
+    vlist_handle: int,
+    total_height: f64,
+    row_height: f64,
+    start_index: i32,
+    slot_handles: Ptr<int>,
+    count: int,
+  )
+  @extern("SPLSpacerCreate")
+  function spl_spacer_create(): int
+  @extern("SPLDividerCreate")
+  function spl_divider_create(): int
+  @extern("SPLProgressCreate")
+  function spl_progress_create(): int
+  @extern("SPLProgressSet")
+  function spl_progress_set(handle: int, fraction: f64)
+} from "c"
+
+@trusted
+export function stackCreate(
+  axis: int,
+  spacing: f64,
+  alignment: int,
+  padTop: f64,
+  padRight: f64,
+  padBottom: f64,
+  padLeft: f64,
+): int {
+  let handle = 0
+  unsafe {
+    handle = spl_stack_create(
+      I32.wrap(axis),
+      spacing,
+      I32.wrap(alignment),
+      padTop,
+      padRight,
+      padBottom,
+      padLeft,
+    )
+  }
+  return handle
+}
+
+@trusted
+export function stackSetChildren(stackHandle: int, children: Array<int>) uses alloc {
+  Ffi.withIntArray(children, (buf, count) => {
+    unsafe {
+      spl_stack_set_children(stackHandle, buf, count)
+    }
+  })
+}
+
+@trusted
+export function stackOnReorder(stackHandle: int, handler: int) {
+  unsafe {
+    spl_stack_on_reorder(stackHandle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function stackEnableFluidHover(stackHandle: int, cornerRadius: f64) {
+  unsafe {
+    spl_stack_enable_fluid_hover(stackHandle, cornerRadius)
+  }
+}
+
+@trusted
+export function stackSetPillStrip(stackHandle: int, selectedIndex: int, cornerRadius: f64) {
+  unsafe {
+    spl_stack_set_pill_strip(stackHandle, I32.wrap(selectedIndex), cornerRadius)
+  }
+}
+
+@trusted
+export function scrollCreate(documentHandle: int, maxHeight: f64): int {
+  let handle = 0
+  unsafe {
+    handle = spl_scroll_create(documentHandle, maxHeight)
+  }
+  return handle
+}
+
+@trusted
+export function hscrollCreate(documentHandle: int, height: f64): int {
+  let handle = 0
+  unsafe {
+    handle = spl_hscroll_create(documentHandle, height)
+  }
+  return handle
+}
+
+@trusted
+export function scrollSetHeight(scrollHandle: int, height: f64) {
+  unsafe {
+    spl_scroll_set_height(scrollHandle, height)
+  }
+}
+
+@trusted
+export function scrollReveal(scrollHandle: int, targetHandle: int) {
+  unsafe {
+    spl_scroll_reveal(scrollHandle, targetHandle)
+  }
+}
+
+@trusted
+export function scrollOnBottom(scrollHandle: int, handler: int) {
+  unsafe {
+    spl_scroll_on_bottom(scrollHandle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function scrollOnViewport(scrollHandle: int, handler: int) {
+  unsafe {
+    spl_scroll_on_viewport(scrollHandle, U64.wrap(handler))
+  }
+}
+
+@trusted
+export function scrollConsumeViewportY(scrollHandle: int): f64 {
+  let y = 0.0
+  unsafe {
+    y = spl_scroll_consume_viewport_y(scrollHandle)
+  }
+  return y
+}
+
+@trusted
+export function scrollViewportHeight(scrollHandle: int): f64 {
+  let height = 0.0
+  unsafe {
+    height = spl_scroll_viewport_height(scrollHandle)
+  }
+  return height
+}
+
+@trusted
+export function scrollSetOffset(scrollHandle: int, offsetY: f64) {
+  unsafe {
+    spl_scroll_set_offset(scrollHandle, offsetY)
+  }
+}
+
+@trusted
+export function scrollRevealRange(scrollHandle: int, topY: f64, height: f64) {
+  unsafe {
+    spl_scroll_reveal_range(scrollHandle, topY, height)
+  }
+}
+
+@trusted
+export function vlistCreate(hoverRadius: f64, hoverHandler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_vlist_create(hoverRadius, U64.wrap(hoverHandler))
+  }
+  return handle
+}
+
+@trusted
+export function vlistSync(
+  vlistHandle: int,
+  totalHeight: f64,
+  rowHeight: f64,
+  startIndex: int,
+  slots: Array<int>,
+) uses alloc {
+  Ffi.withIntArray(slots, (buf, count) => {
+    unsafe {
+      spl_vlist_sync(vlistHandle, totalHeight, rowHeight, I32.wrap(startIndex), buf, count)
+    }
+  })
+}
+
+@trusted
+export function spacerCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_spacer_create()
+  }
+  return handle
+}
+
+@trusted
+export function dividerCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_divider_create()
+  }
+  return handle
+}
+
+@trusted
+export function progressCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_progress_create()
+  }
+  return handle
+}
+
+@trusted
+export function progressSet(handle: int, fraction: f64) {
+  unsafe {
+    spl_progress_set(handle, fraction)
+  }
+}

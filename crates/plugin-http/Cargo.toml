@@ -1,0 +1,23 @@
+[package]
+name = "plugin-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+description = "Sandboxed HTTP fetch pool and redirect policy engine for UniMusic plugins"
+publish = false
+
+[dependencies]
+base64.workspace = true
+glob.workspace = true
+plugin-types.workspace = true
+serde.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tiny_http.workspace = true
+
+[lints]
+workspace = true

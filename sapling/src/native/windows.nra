@@ -1,0 +1,150 @@
+import * as CStrings from "std/cstring"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLPanelCreate")
+  function spl_panel_create(width: f64, top_anchor_ratio: f64, dismiss_handler: u64): int
+  @extern("SPLPanelSetContent")
+  function spl_panel_set_content(panel_handle: int, view_handle: int)
+  @extern("SPLPanelShow")
+  function spl_panel_show(panel_handle: int, animated: bool)
+  @extern("SPLPanelHide")
+  function spl_panel_hide(panel_handle: int)
+  @extern("SPLPanelResizeHeight")
+  function spl_panel_resize_height(panel_handle: int, height: f64, animated: bool)
+  @extern("SPLPanelIsVisible")
+  function spl_panel_is_visible(panel_handle: int): bool
+  @extern("SPLWindowCreate")
+  function spl_window_create(
+    title: Ptr<u8>,
+    width: f64,
+    height: f64,
+    resizable: bool,
+    close_handler: u64,
+  ): int
+  @extern("SPLWindowSetContent")
+  function spl_window_set_content(win_handle: int, view_handle: int)
+  @extern("SPLWindowCreateSettings")
+  function spl_window_create_settings(title: Ptr<u8>, width: f64, height: f64): int
+  @extern("SPLWindowAddTab")
+  function spl_window_add_tab(
+    win_handle: int,
+    title: Ptr<u8>,
+    symbol_name: Ptr<u8>,
+    view_handle: int,
+  )
+  @extern("SPLWindowShow")
+  function spl_window_show(win_handle: int)
+  @extern("SPLWindowHide")
+  function spl_window_hide(win_handle: int)
+} from "c"
+
+@trusted
+export function panelCreate(width: f64, topAnchorRatio: f64, dismissHandler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_panel_create(width, topAnchorRatio, U64.wrap(dismissHandler))
+  }
+  return handle
+}
+
+@trusted
+export function panelSetContent(panelHandle: int, viewHandle: int) {
+  unsafe {
+    spl_panel_set_content(panelHandle, viewHandle)
+  }
+}
+
+@trusted
+export function panelShow(panelHandle: int, animated: bool) {
+  unsafe {
+    spl_panel_show(panelHandle, animated)
+  }
+}
+
+@trusted
+export function panelHide(panelHandle: int) {
+  unsafe {
+    spl_panel_hide(panelHandle)
+  }
+}
+
+@trusted
+export function panelResizeHeight(panelHandle: int, height: f64, animated: bool) {
+  unsafe {
+    spl_panel_resize_height(panelHandle, height, animated)
+  }
+}
+
+@trusted
+export function panelIsVisible(panelHandle: int): bool {
+  let visible = false
+  unsafe {
+    visible = spl_panel_is_visible(panelHandle)
+  }
+  return visible
+}
+
+@trusted
+export function windowCreate(
+  title: string,
+  width: f64,
+  height: f64,
+  resizable: bool,
+  closeHandler: int,
+): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  let handle = 0
+  unsafe {
+    handle = spl_window_create(
+      CStrings.pointer(cTitle),
+      width,
+      height,
+      resizable,
+      U64.wrap(closeHandler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function windowSetContent(winHandle: int, viewHandle: int) {
+  unsafe {
+    spl_window_set_content(winHandle, viewHandle)
+  }
+}
+
+@trusted
+export function windowCreateSettings(title: string, width: f64, height: f64): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  let handle = 0
+  unsafe {
+    handle = spl_window_create_settings(CStrings.pointer(cTitle), width, height)
+  }
+  return handle
+}
+
+@trusted
+export function windowAddTab(winHandle: int, title: string, symbolName: string, viewHandle: int) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cSymbol = Ffi.cstrOrEmpty(symbolName)
+  unsafe {
+    spl_window_add_tab(winHandle, CStrings.pointer(cTitle), CStrings.pointer(cSymbol), viewHandle)
+  }
+}
+
+@trusted
+export function windowShow(winHandle: int) {
+  unsafe {
+    spl_window_show(winHandle)
+  }
+}
+
+@trusted
+export function windowHide(winHandle: int) {
+  unsafe {
+    spl_window_hide(winHandle)
+  }
+}

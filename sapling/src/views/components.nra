@@ -1,0 +1,246 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Test from "std/test"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import {
+  Alignment,
+  Axis,
+  ColorRole,
+  FontStyle,
+  Insets,
+  RevealStyle,
+  StatusAction,
+  View,
+} from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export function glassMenuIconButton(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  escaping items: () => Array<string> uses alloc,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+  checkedIndex: Option<() => int uses alloc> = None,
+  size: f64 = 30.0,
+  prominent: bool = false,
+  glyphOffsetX: f64 = 0.0,
+): View uses io, alloc {
+  const anchorCell: Cell<Option<View>> = Cells.create(None)
+  const openMenu = Modifiers.popMenuAction(
+    ui,
+    () => copy(Cells.get(anchorCell)),
+    items,
+    checkedIndex,
+    onSelect,
+  )
+  const btn = Glass.glassIconButton(
+    ui,
+    symbol,
+    openMenu,
+    size: size,
+    prominent: prominent,
+    glyphOffsetX: glyphOffsetX,
+  )
+  Cells.set(anchorCell, Some(copy(btn)))
+  return btn
+}
+
+export function glassMenuPill(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  escaping active: () => bool uses alloc,
+  escaping items: () => Array<string> uses alloc,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+  checkedIndex: Option<() => int uses alloc> = None,
+): View uses io, alloc {
+  const anchorCell: Cell<Option<View>> = Cells.create(None)
+  const openMenu = Modifiers.popMenuAction(
+    ui,
+    () => copy(Cells.get(anchorCell)),
+    items,
+    checkedIndex,
+    onSelect,
+  )
+  const pill = Glass.glassPill(ui, title, active, openMenu)
+  Cells.set(anchorCell, Some(copy(pill)))
+  return pill
+}
+
+function indexOfValue<T: Equatable>(items: Array<#[T, string]>, target: T): int {
+  for (const #[idx, pair] of Arrays.entries(items)) {
+    const #[value, _label] = pair
+    if (value == target) {
+      return idx
+    }
+  }
+  return -1
+}
+
+export function pillStrip<T: Equatable & Hashable>(
+  ui: Scope,
+  items: Array<#[T, string]>,
+  escaping selected: () => T uses alloc,
+  escaping onSelect: (value: T) => void uses (io, alloc),
+  cornerRadius: f64 = 14.0,
+  spacing: f64 = 4.0,
+): View uses io, alloc {
+  const isSelected = Ui.selector(ui, selected)
+  let pills: Array<View> = []
+  for (const item of items) {
+    const #[itemValue, itemLabel] = item
+    const pill = Glass.glassPill(
+      ui,
+      () => itemLabel,
+      () => isSelected(itemValue),
+      () => onSelect(copy(itemValue)),
+    )
+    Arrays.push(mutable pills, pill)
+  }
+  const row = Layout.hstack(ui, spacing: spacing, alignment: Alignment.Center, children: pills)
+  const itemsCopy = copy(items)
+  Modifiers.bindPillStrip(
+    ui,
+    row,
+    () => indexOfValue(itemsCopy, selected()),
+    cornerRadius: cornerRadius,
+  )
+  return row
+}
+
+export function dynamicPillStrip<T: Equatable & Hashable>(
+  ui: Scope,
+  escaping items: () => Array<#[T, string]> uses alloc,
+  escaping selected: () => T uses alloc,
+  escaping onSelect: (value: T) => void uses (io, alloc),
+  cornerRadius: f64 = 14.0,
+  spacing: f64 = 4.0,
+): View uses io, alloc {
+  const isSelected = Ui.selector(ui, selected)
+  const row = Flow.each(
+    ui,
+    items: items,
+    key: (entry) => {
+      const #[value, _label] = entry
+      return copy(value)
+    },
+    axis: Axis.Horizontal,
+    spacing: spacing,
+    render: (pillScope, entryAcc, _idxAcc) => {
+      const itemValue = Ui.untrack(pillScope, () => {
+        const #[value, _label] = entryAcc()
+        return value
+      })
+      return Glass.glassPill(
+        pillScope,
+        () => {
+          const #[_value, label] = entryAcc()
+          return label
+        },
+        () => isSelected(itemValue),
+        () => onSelect(copy(itemValue)),
+      )
+    },
+  )
+  Modifiers.bindPillStrip(
+    ui,
+    row,
+    () => indexOfValue(items(), selected()),
+    cornerRadius: cornerRadius,
+  )
+  return row
+}
+
+export function formRow(
+  ui: Scope,
+  label: string,
+  control: View,
+  labelWidth: f64 = 120.0,
+  spacing: f64 = 12.0,
+): View uses io, alloc {
+  const lbl = Controls.text(ui, () => label, color: ColorRole.Secondary)
+  if (labelWidth > 0.0) {
+    Modifiers.setSize(lbl, width: labelWidth)
+  }
+  return Layout.hstack(ui, spacing: spacing, alignment: Alignment.Center, children: [lbl, control])
+}
+
+export function paddedDivider(ui: Scope, insets: Option<Insets> = None): View uses alloc {
+  const pad = match (insets) {
+    Some(value) => value
+    None => Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 14.0 }
+  }
+  return Layout.vstack(ui, insets: Some(pad), children: [Layout.divider(ui)])
+}
+
+export function statusPlaceholderRow(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  subtitle: Option<() => string uses alloc> = None,
+  action: Option<StatusAction> = None,
+  symbol: string = "",
+): View uses io, alloc {
+  let children: Array<View> = []
+  if (symbol != "") {
+    const icon = Controls.imageSymbol(ui, () => symbol, size: 22.0)
+    Arrays.push(mutable children, icon)
+  }
+  Arrays.push(
+    mutable children,
+    Controls.text(ui, title, font: FontStyle.Medium, size: 13.0, color: ColorRole.Secondary),
+  )
+  if (subtitle is Some(subFn)) {
+    Arrays.push(
+      mutable children,
+      Controls.text(ui, subFn, font: FontStyle.Regular, size: 12.0, color: ColorRole.Tertiary),
+    )
+  }
+  if (action is Some(act)) {
+    const label = act.label
+    const onClick = act.onClick
+    Arrays.push(mutable children, Controls.button(ui, () => label, onClick))
+  }
+  return Layout.vstack(
+    ui,
+    spacing: 6.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 20.0, right: 20.0, bottom: 20.0, left: 20.0 }),
+    children: children,
+  )
+}
+
+export function toastBanner(
+  ui: Scope,
+  escaping message: () => string uses alloc,
+  escaping visible: () => bool uses alloc,
+  cornerRadius: f64 = 12.0,
+  onDismiss: Option<() => void uses (io, alloc)> = None,
+): View uses io, alloc {
+  const label = Controls.text(ui, message, font: FontStyle.Medium, size: 12.5, maxLines: 2)
+  let rowChildren: Array<View> = [label]
+  if (onDismiss is Some(dismissCb)) {
+    Arrays.push(mutable rowChildren, Layout.spacer(ui))
+    Arrays.push(mutable rowChildren, Controls.iconButton(ui, () => "xmark", dismissCb))
+  }
+  const row = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 }),
+    children: rowChildren,
+  )
+  const card = Glass.surface(ui, row, cornerRadius: cornerRadius)
+  Modifiers.setRevealed(ui, card, visible, style: RevealStyle.Toast)
+  return card
+}
+
+test "indexOfValue matches active pill entry and returns -1 when missing" {
+  const entries = [#["all", "All"], #["recent", "Recent"], #["saved", "Saved"]]
+  Test.eq(indexOfValue(entries, "all"), 0)
+  Test.eq(indexOfValue(entries, "saved"), 2)
+  Test.eq(indexOfValue(entries, "other"), -1)
+}

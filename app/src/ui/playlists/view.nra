@@ -1,0 +1,167 @@
+import * as Arrays from "std/array"
+import * as Str from "std/string"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import * as Playlists from "app/playlists"
+import { Playlist, Track } from "app/types"
+import * as Sections from "app/ui/components/section_pane"
+import { SectionPane } from "app/ui/components/section_pane"
+import * as TrackList from "app/ui/components/track_list"
+import * as Overview from "app/ui/playlists/overview"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { ButtonStyle } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export function buildPlaylistsSection(
+  ui: Scope,
+  state: AppState,
+  listMaxHeight: Accessor<f64>,
+  filterQuery: Accessor<string>,
+): SectionPane uses io, alloc {
+  const st = copy(state)
+  const emptyPid: Option<string> = None
+  const #[activeId, setActiveId] = Ui.signal(ui, emptyPid)
+  const #[importing, setImporting] = Ui.signal(ui, false)
+  const #[selectedTrackKey, setSelectedTrackKey] = Ui.signal(ui, "")
+
+  const filteredPlaylists = Ui.memo(ui, (): Array<Playlist> => Overview.filterPlaylists(
+    st.library.playlists().playlists,
+    filterQuery(),
+  ))
+  const activePlaylist = Ui.memo(ui, (): Option<Playlist> => {
+    if (activeId() is Some(pid)) {
+      return Playlists.findPlaylist(st.library.playlists(), pid)
+    }
+    const empty: Option<Playlist> = None
+    return empty
+  })
+  const detailTracks = Ui.memo(ui, (): Array<Track> => (match (activePlaylist()) {
+    Some(pl) => copy(pl.tracks)
+    None => []
+  }))
+  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
+    detailTracks(),
+    filterQuery(),
+  )))
+
+  const overview = Overview.buildPlaylistsOverview(
+    ui,
+    st,
+    filteredPlaylists,
+    listMaxHeight,
+    filterQuery,
+    importing,
+    setImporting,
+    setActiveId,
+  )
+
+  const detailImportBtn = Controls.button(
+    ui,
+    title: () => importing() ? "导入中…" : "导入追加…",
+    style: ButtonStyle.Borderless,
+    onClick: () => Overview.importIntoPlaylist(ui, st, activeId(), setImporting),
+  )
+  Controls.setButtonEnabled(ui, detailImportBtn, () => !importing())
+
+  const detailPlayAll = Controls.button(
+    ui,
+    title: () => "播放全部",
+    style: ButtonStyle.Accessory,
+    onClick: () => {
+      const list = filteredDetailTracks()
+      if (Arrays.length(list) > 0) {
+        Transport.playTrack(st, copy(list[0]), list)
+      }
+    },
+  )
+  Modifiers.setHidden(ui, detailPlayAll, () => Arrays.length(filteredDetailTracks()) == 0)
+
+  const detailToolbar = Sections.buildSectionToolbar(
+    ui,
+    title: () => match (activePlaylist()) { Some(pl) => pl.name, None => "" },
+    onBack: Some(() => setActiveId(None)),
+    backTitle: "← 歌单",
+    hint: Some(() => Str.trim(filterQuery()) != "" ? "筛选中 · 清空搜索可拖动排序" : "可拖动排序"),
+    trailing: [detailImportBtn, detailPlayAll],
+  )
+
+  const detailList = TrackList.buildTrackList(
+    ui,
+    st,
+    tracks: filteredDetailTracks,
+    maxHeight: listMaxHeight,
+    selectedKey: selectedTrackKey,
+    onSelect: (track, _idx) => setSelectedTrackKey(Library.trackKey(track)),
+    onDoubleClick: (track) => Transport.playTrack(st, track, filteredDetailTracks()),
+    scrollResetKey: Some(() => {
+      const idKey = match (activeId()) { Some(id) => id, None => "" }
+      return `${idKey}:${filterQuery()}`
+    }),
+    canRemove: true,
+    onRemove: Some((track, idx) => {
+      if (activeId() is Some(pid)) {
+        if (Str.trim(filterQuery()) == "") {
+          LibraryActions.removeTrackFromPlaylist(st, pid, idx)
+        } else {
+          const targetKey = Library.trackKey(track)
+          for (const #[origIdx, item] of Arrays.entries(detailTracks())) {
+            if (Library.trackKey(item) == targetKey) {
+              LibraryActions.removeTrackFromPlaylist(st, pid, origIdx)
+              break
+            }
+          }
+        }
+      }
+    }),
+    onReorder: Some((fromIdx, toIdx) => {
+      if (Str.trim(filterQuery()) != "") {
+        State.showNotice(st, "筛选结果中不支持拖动排序，请先清空搜索词")
+        return
+      }
+      if (activeId() is Some(pid)) {
+        LibraryActions.moveTrackInPlaylist(st, pid, fromIdx, toIdx)
+      }
+    }),
+  )
+
+  const detailEmpty = Sections.buildEmptyBox(ui, () => (
+    Str.trim(filterQuery()) != ""
+      ? "该歌单中没有匹配的曲目"
+      : "该歌单暂无曲目，可在搜索或榜单行点击「添加到歌单」加入"
+  ))
+  const detailBody = Flow.switchView(
+    ui,
+    () => Arrays.length(filteredDetailTracks()) > 0,
+    detailList.view,
+    detailEmpty,
+  )
+  const detailPane = Layout.vstack(ui, spacing: 8.0, children: [detailToolbar, detailBody])
+
+  const switchedBody = Flow.switchView(
+    ui,
+    () => activePlaylist() is Some,
+    detailPane,
+    overview.view,
+    directional: true,
+  )
+
+  const detailHeight = detailList.height
+  const overviewHeight = overview.scrollHeight
+  const height = Ui.memo(ui, (): f64 => {
+    if (activePlaylist() is Some) {
+      const bodyH = Arrays.length(filteredDetailTracks()) > 0 ? detailHeight() : 38.0
+      return 40.0 + bodyH
+    }
+    const bodyH = Arrays.length(filteredPlaylists()) > 0 ? overviewHeight() : 38.0
+    return 40.0 + bodyH
+  })
+
+  return SectionPane { view: switchedBody, height }
+}

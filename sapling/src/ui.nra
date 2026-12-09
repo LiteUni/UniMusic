@@ -1,0 +1,302 @@
+import { Handle } from "std/arena"
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Sets from "std/set"
+import { Set } from "std/set"
+import * as Collections from "sapling/ui/collections"
+import * as Model from "sapling/ui/model"
+import { Runtime, SourceNode } from "sapling/ui/model"
+import * as Reactive from "sapling/ui/reactive"
+import * as ScopeMod from "sapling/ui/scope"
+
+export type Accessor<T> = Model.Accessor<T>
+export type Setter<T> = Model.Setter<T>
+export type Handler = Model.Handler
+export type Cleanup = Model.Cleanup
+export type Resolve<R> = Model.Resolve<R>
+export type Scope = Model.Scope
+export type ScopeSlot = Model.ScopeSlot
+
+export struct ReactiveSet<T: Equatable & Hashable> {
+  runtime: Runtime
+  values: Cell<Set<T>>
+  buckets: Cell<Map<T, Handle<SourceNode>>>
+  sizeSource: Handle<SourceNode>
+  allSource: Handle<SourceNode>
+}
+
+export enum Resource<R> derives Equatable, Show {
+  Idle
+  Loading
+  Ready(value: R)
+  Failed(message: string)
+}
+
+export function root<effect E>(run: (ui: Scope) => void uses E): Scope uses alloc, E {
+  return ScopeMod.root(run)
+}
+
+export function createChild(parent: Scope): Scope uses alloc {
+  return ScopeMod.createChild(parent)
+}
+
+export function createScope<effect E>(
+  parent: Scope,
+  run: (ui: Scope) => void uses E,
+): Scope uses alloc, E {
+  return ScopeMod.createScope(parent, run)
+}
+
+export function onCleanup(ui: Scope, escaping cleanup: () => void uses (io, alloc)) uses alloc {
+  ScopeMod.onCleanup(ui, cleanup)
+}
+
+export function unregisterHandler(ui: Scope, id: int) uses alloc {
+  ScopeMod.unregisterHandler(ui, id)
+}
+
+export function registerHandler(
+  ui: Scope,
+  escaping handler: (payload: string) => void uses (io, alloc),
+): int uses alloc {
+  return ScopeMod.registerHandler(ui, handler)
+}
+
+export function registerOnceHandler(
+  ui: Scope,
+  escaping handler: (payload: string) => void uses (io, alloc),
+): int uses alloc {
+  return ScopeMod.registerOnceHandler(ui, handler)
+}
+
+export function dispatchHandler(ui: Scope, id: int, payload: string) uses io, alloc {
+  ScopeMod.dispatchHandler(ui, id, payload)
+}
+
+export function isTracking(ui: Scope): bool {
+  return Model.isTracking(ui.runtime)
+}
+
+export function untrack<T, effect E>(ui: Scope, action: () => T uses E): T uses alloc, E {
+  return Reactive.untrack(ui, action)
+}
+
+export function batch<effect E>(ui: Scope, action: () => void uses E) uses io, alloc, E {
+  Reactive.batch(ui, action)
+}
+
+export function dispose(scope: Scope) uses io, alloc {
+  ScopeMod.dispose(scope)
+}
+
+export function createSlot(parent: Scope): ScopeSlot uses alloc {
+  return ScopeMod.createSlot(parent)
+}
+
+export function resetSlot(slot: ScopeSlot) uses io, alloc {
+  ScopeMod.resetSlot(slot)
+}
+
+export function replaceSlot<T, effect E>(
+  slot: ScopeSlot,
+  build: (scope: Scope) => T uses (io, alloc, E),
+): T uses io, alloc, E {
+  return ScopeMod.replaceSlot(slot, build)
+}
+
+export function signal<T: Equatable>(ui: Scope, initial: T): #[Accessor<T>, Setter<T>] uses alloc {
+  return Reactive.signal(ui, initial)
+}
+
+export function memo<T: Equatable>(
+  ui: Scope,
+  escaping compute: () => T uses alloc,
+): Accessor<T> uses alloc {
+  return Reactive.memo(ui, compute)
+}
+
+export function effect<T: Equatable>(
+  ui: Scope,
+  escaping compute: () => T uses alloc,
+  escaping apply: (value: T) => void uses (io, alloc),
+) uses io, alloc {
+  Reactive.effect(ui, compute, apply)
+}
+
+export function selector<T: Equatable & Hashable>(ui: Scope, escaping source: () => T uses alloc): (
+  key: T,
+) => bool uses alloc uses io, alloc {
+  return Collections.selector(ui, source)
+}
+
+export function reactiveSet<T: Equatable & Hashable>(
+  ui: Scope,
+  initial: Array<T> = [],
+): ReactiveSet<T> uses alloc {
+  let set: Set<T> = Sets.create()
+  for (const item of initial) {
+    const _added = Sets.add(mutable set, copy(item))
+  }
+  const runtime = copy(ui.runtime)
+  const buckets: Cell<Map<T, Handle<SourceNode>>> = Cells.create(Map<T, Handle<SourceNode>> {})
+  Collections.registerBucketCleanup(ui, buckets)
+
+  const sizeSource = Model.addSourceHandle(runtime, ui.owner, SourceNode {
+    version: 0,
+    subscribers: Sets.create(),
+    refresh: None,
+    onZeroSubscribers: None,
+  })
+  const allSource = Model.addSourceHandle(runtime, ui.owner, SourceNode {
+    version: 0,
+    subscribers: Sets.create(),
+    refresh: None,
+    onZeroSubscribers: None,
+  })
+  return ReactiveSet {
+    runtime,
+    values: Cells.create(set),
+    buckets,
+    sizeSource,
+    allSource,
+  }
+}
+
+export function setHas<T: Equatable & Hashable>(target: ReactiveSet<T>, item: T): bool uses alloc {
+  Collections.trackKeyBucket(target.runtime, target.buckets, copy(item))
+  return Sets.has(Cells.get(target.values), item)
+}
+
+export function setSize<T: Equatable & Hashable>(target: ReactiveSet<T>): int uses alloc {
+  Model.recordObservedSource(target.runtime, target.sizeSource)
+  return Sets.size(Cells.get(target.values))
+}
+
+export function setValues<T: Equatable & Hashable>(target: ReactiveSet<T>): Array<T> uses alloc {
+  Model.recordObservedSource(target.runtime, target.allSource)
+  return Sets.values(Cells.get(target.values))
+}
+
+function notifySetChanged<T: Equatable & Hashable>(
+  target: ReactiveSet<T>,
+  keys: Array<T>,
+  sizeChanged: bool,
+) uses io, alloc {
+  const _bumped = Collections.bumpWatchedKeys(target.runtime, target.buckets, keys)
+  if (sizeChanged) {
+    Reactive.bumpSourceVersion(target.runtime, target.sizeSource)
+  }
+  Reactive.bumpSourceVersion(target.runtime, target.allSource)
+  Reactive.flushIfUnbatched(target.runtime)
+}
+
+export function setAdd<T: Equatable & Hashable>(
+  target: ReactiveSet<T>,
+  item: T,
+): bool uses io, alloc {
+  let added = false
+  Cells.update(target.values, (current) => {
+    let next = copy(current)
+    added = Sets.add(mutable next, copy(item))
+    return copy(next)
+  })
+  if (!added) {
+    return false
+  }
+  notifySetChanged(target, [item], true)
+  return true
+}
+
+export function setRemove<T: Equatable & Hashable>(
+  target: ReactiveSet<T>,
+  item: T,
+): bool uses io, alloc {
+  let removed = false
+  Cells.update(target.values, (current) => {
+    let next = copy(current)
+    removed = Sets.remove(mutable next, item)
+    return copy(next)
+  })
+  if (!removed) {
+    return false
+  }
+  notifySetChanged(target, [item], true)
+  return true
+}
+
+export function setToggle<T: Equatable & Hashable>(
+  target: ReactiveSet<T>,
+  item: T,
+): bool uses io, alloc {
+  if (Sets.has(Cells.get(target.values), item)) {
+    const _removed = setRemove(target, item)
+    return false
+  }
+  const _added = setAdd(target, item)
+  return true
+}
+
+export function setReplace<T: Equatable & Hashable>(
+  target: ReactiveSet<T>,
+  items: Array<T>,
+) uses io, alloc {
+  const prevSet = Cells.get(target.values)
+  let nextSet: Set<T> = Sets.create()
+  for (const item of items) {
+    const _added = Sets.add(mutable nextSet, copy(item))
+  }
+
+  let changedKeys: Array<T> = []
+  for (const prevItem of Sets.values(prevSet)) {
+    if (!Sets.has(nextSet, prevItem)) {
+      Arrays.push(mutable changedKeys, prevItem)
+    }
+  }
+  for (const nextItem of Sets.values(nextSet)) {
+    if (!Sets.has(prevSet, nextItem)) {
+      Arrays.push(mutable changedKeys, nextItem)
+    }
+  }
+  if (Arrays.length(changedKeys) == 0) {
+    return
+  }
+
+  const sizeChanged = Sets.size(prevSet) != Sets.size(nextSet)
+  Cells.set(target.values, nextSet)
+  notifySetChanged(target, changedKeys, sizeChanged)
+}
+
+export function resource<Q: Equatable, R: Equatable>(
+  ui: Scope,
+  escaping source: () => Option<Q> uses alloc,
+  escaping fetch: (query: Q, resolve: Resolve<R>) => void uses (io, alloc),
+): Accessor<Resource<R>> uses io, alloc {
+  const #[state, setState] = signal<Resource<R>>(ui, Resource.Idle)
+  const latestRequest = Cells.create(0)
+  const scope = copy(ui)
+
+  effect(scope, source, (maybeQuery) => {
+    let requestId = 0
+    Cells.update(latestRequest, (current) => {
+      requestId = current + 1
+      return requestId
+    })
+    const activeId = requestId
+    if (maybeQuery is Some(query)) {
+      setState(Resource.Loading)
+      fetch(query, (result) => {
+        if (Cells.get(latestRequest) != activeId) {
+          return
+        }
+        match (result) {
+          Ok(value) => setState(Resource.Ready(value))
+          Err(message) => setState(Resource.Failed(message))
+        }
+      })
+    } else {
+      setState(Resource.Idle)
+    }
+  })
+  return state
+}

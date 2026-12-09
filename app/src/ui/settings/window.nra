@@ -1,0 +1,52 @@
+import { HotkeyBinding } from "app/hotkey"
+import { AppState } from "app/player/state"
+import { APP_VERSION } from "app/version"
+import * as GeneralTab from "app/ui/settings/general_tab"
+import * as PluginsTab from "app/ui/settings/plugins_tab"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ColorRole, FontStyle, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Windows from "sapling/windows"
+import { SettingsWindow, TabSpec } from "sapling/windows"
+
+function buildAboutTab(ui: Scope): View uses io, alloc {
+  return Layout.vstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    insets: Some(Views.padding(32.0)),
+    children: [
+      Controls.imageSymbol(ui, () => "music.note", size: 44.0),
+      Controls.text(ui, value: () => "UniMusic", font: FontStyle.Bold, size: 20.0),
+      Controls.text(ui, value: () => `Version ${APP_VERSION}`, color: ColorRole.Secondary),
+      Controls.text(
+        ui,
+        value: () => "支持 MusicFree / BakaMusic JS 与 Extism WASM 动态音源的 macOS 状态栏播放器",
+        color: ColorRole.Secondary,
+      ),
+      Controls.text(ui, value: () => "MIT License", size: 11.0, color: ColorRole.Tertiary),
+    ],
+  )
+}
+
+export function buildSettingsWindow(
+  ui: Scope,
+  state: AppState,
+  hotkeys: HotkeyBinding,
+): SettingsWindow uses io, alloc {
+  return Windows.settingsWindow(ui, title: "UniMusic 设置", tabs: [
+    TabSpec {
+      title: "通用",
+      symbol: "gearshape",
+      view: GeneralTab.buildGeneralTab(ui, state, hotkeys),
+    },
+    TabSpec {
+      title: "插件",
+      symbol: "puzzlepiece.extension",
+      view: PluginsTab.buildPluginsTab(ui, state),
+    },
+    TabSpec { title: "关于", symbol: "info.circle", view: buildAboutTab(ui) },
+  ])
+}

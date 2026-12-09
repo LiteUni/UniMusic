@@ -1,0 +1,163 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLStatusItemCreate")
+  function spl_status_item_create(): int
+  @extern("SPLStatusItemSetTitle")
+  function spl_status_item_set_title(handle: int, title: Ptr<u8>)
+  @extern("SPLStatusItemSetSymbol")
+  function spl_status_item_set_symbol(handle: int, symbol_name: Ptr<u8>, tooltip: Ptr<u8>)
+  @extern("SPLStatusItemSetCustomView")
+  function spl_status_item_set_custom_view(status_handle: int, view_handle: int, fixed_width: f64)
+  @extern("SPLStatusItemSetMenu")
+  function spl_status_item_set_menu(handle: int, menu_handle: int)
+  @extern("SPLMenuCreate")
+  function spl_menu_create(): int
+  @extern("SPLMenuSetItems")
+  function spl_menu_set_items(menu_handle: int, item_handles: Ptr<int>, count: int)
+  @extern("SPLMenuItemCreate")
+  function spl_menu_item_create(
+    title: Ptr<u8>,
+    key_equiv: Ptr<u8>,
+    modifiers: i32,
+    handler: u64,
+  ): int
+  @extern("SPLMenuItemSetTitle")
+  function spl_menu_item_set_title(handle: int, title: Ptr<u8>)
+  @extern("SPLMenuItemSetEnabled")
+  function spl_menu_item_set_enabled(handle: int, enabled: bool)
+  @extern("SPLMenuItemSetState")
+  function spl_menu_item_set_state(handle: int, state: i32)
+  @extern("SPLMenuItemSetSubmenu")
+  function spl_menu_item_set_submenu(handle: int, submenu_handle: int)
+  @extern("SPLMenuHeaderCreate")
+  function spl_menu_header_create(title: Ptr<u8>): int
+  @extern("SPLMenuSeparatorCreate")
+  function spl_menu_separator_create(): int
+} from "c"
+
+@trusted
+export function statusItemCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_status_item_create()
+  }
+  return handle
+}
+
+@trusted
+export function statusItemSetTitle(handle: int, title: string) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  unsafe {
+    spl_status_item_set_title(handle, CStrings.pointer(cTitle))
+  }
+}
+
+@trusted
+export function statusItemSetSymbol(handle: int, symbolName: string, tooltip: string) {
+  const cSymbol = Ffi.cstrOrEmpty(symbolName)
+  const cTooltip = Ffi.cstrOrEmpty(tooltip)
+  unsafe {
+    spl_status_item_set_symbol(handle, CStrings.pointer(cSymbol), CStrings.pointer(cTooltip))
+  }
+}
+
+@trusted
+export function statusItemSetCustomView(statusHandle: int, viewHandle: int, fixedWidth: f64) {
+  unsafe {
+    spl_status_item_set_custom_view(statusHandle, viewHandle, fixedWidth)
+  }
+}
+
+@trusted
+export function statusItemSetMenu(handle: int, menuHandle: int) {
+  unsafe {
+    spl_status_item_set_menu(handle, menuHandle)
+  }
+}
+
+@trusted
+export function menuCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_menu_create()
+  }
+  return handle
+}
+
+@trusted
+export function menuSetItems(menuHandle: int, itemHandles: Array<int>) uses alloc {
+  Ffi.withIntArray(itemHandles, (buf, count) => {
+    unsafe {
+      spl_menu_set_items(menuHandle, buf, count)
+    }
+  })
+}
+
+@trusted
+export function menuItemCreate(title: string, keyEquiv: string, modifiers: int, handler: int): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cKey = Ffi.cstrOrEmpty(keyEquiv)
+  let handle = 0
+  unsafe {
+    handle = spl_menu_item_create(
+      CStrings.pointer(cTitle),
+      CStrings.pointer(cKey),
+      I32.wrap(modifiers),
+      U64.wrap(handler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function menuItemSetTitle(handle: int, title: string) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  unsafe {
+    spl_menu_item_set_title(handle, CStrings.pointer(cTitle))
+  }
+}
+
+@trusted
+export function menuItemSetEnabled(handle: int, enabled: bool) {
+  unsafe {
+    spl_menu_item_set_enabled(handle, enabled)
+  }
+}
+
+@trusted
+export function menuItemSetState(handle: int, state: int) {
+  unsafe {
+    spl_menu_item_set_state(handle, I32.wrap(state))
+  }
+}
+
+@trusted
+export function menuItemSetSubmenu(handle: int, submenuHandle: int) {
+  unsafe {
+    spl_menu_item_set_submenu(handle, submenuHandle)
+  }
+}
+
+@trusted
+export function menuHeaderCreate(title: string): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  let handle = 0
+  unsafe {
+    handle = spl_menu_header_create(CStrings.pointer(cTitle))
+  }
+  return handle
+}
+
+@trusted
+export function menuSeparatorCreate(): int {
+  let handle = 0
+  unsafe {
+    handle = spl_menu_separator_create()
+  }
+  return handle
+}

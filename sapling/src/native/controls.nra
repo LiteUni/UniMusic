@@ -1,0 +1,350 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Ptr from "std/ptr"
+import * as U64 from "std/u64"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLTextCreate")
+  function spl_text_create(
+    text: Ptr<u8>,
+    font_style: i32,
+    size_pt: f64,
+    color_role: i32,
+    max_lines: i32,
+  ): int
+  @extern("SPLTextSetString")
+  function spl_text_set_string(handle: int, text: Ptr<u8>)
+  @extern("SPLTextSetFont")
+  function spl_text_set_font(handle: int, font_style: i32, size_pt: f64)
+  @extern("SPLTextSetColor")
+  function spl_text_set_color(handle: int, color_role: i32)
+  @extern("SPLTextSetLines")
+  function spl_text_set_lines(handle: int, max_lines: i32)
+  @extern("SPLImageCreate")
+  function spl_image_create(size_pt: f64, corner_radius: f64, placeholder_symbol: Ptr<u8>): int
+  @extern("SPLImageSetUrl")
+  function spl_image_set_url(handle: int, url: Ptr<u8>)
+  @extern("SPLImageSetSymbol")
+  function spl_image_set_symbol(handle: int, symbol_name: Ptr<u8>)
+  @extern("SPLImageSetCorner")
+  function spl_image_set_corner(handle: int, corner_radius: f64)
+  @extern("SPLButtonCreate")
+  function spl_button_create(title: Ptr<u8>, symbol: Ptr<u8>, style: i32, handler: u64): int
+  @extern("SPLButtonSetTitle")
+  function spl_button_set_title(handle: int, title: Ptr<u8>)
+  @extern("SPLButtonSetSymbol")
+  function spl_button_set_symbol(handle: int, symbol: Ptr<u8>)
+  @extern("SPLButtonSetEnabled")
+  function spl_button_set_enabled(handle: int, enabled: bool)
+  @extern("SPLShortcutRecorderCreate")
+  function spl_shortcut_recorder_create(prompt: Ptr<u8>, handler: u64): int
+  @extern("SPLShortcutRecorderSetDisplay")
+  function spl_shortcut_recorder_set_display(handle: int, text: Ptr<u8>)
+  @extern("SPLSearchFieldCreate")
+  function spl_search_field_create(
+    placeholder: Ptr<u8>,
+    font_size: f64,
+    change_handler: u64,
+    command_handler: u64,
+  ): int
+  @extern("SPLSearchFieldSetText")
+  function spl_search_field_set_text(handle: int, text: Ptr<u8>)
+  @extern("SPLSearchFieldSetPlaceholder")
+  function spl_search_field_set_placeholder(handle: int, placeholder: Ptr<u8>)
+  @extern("SPLTextFieldCreate")
+  function spl_text_field_create(
+    placeholder: Ptr<u8>,
+    initial: Ptr<u8>,
+    change_handler: u64,
+    commit_handler: u64,
+  ): int
+  @extern("SPLTextFieldSetText")
+  function spl_text_field_set_text(handle: int, text: Ptr<u8>)
+  @extern("SPLToggleCreate")
+  function spl_toggle_create(initial: bool, handler: u64): int
+  @extern("SPLToggleSetState")
+  function spl_toggle_set_state(handle: int, on: bool)
+  @extern("SPLPopupCreate")
+  function spl_popup_create(handler: u64): int
+  @extern("SPLPopupSetItems")
+  function spl_popup_set_items(handle: int, items_nl: Ptr<u8>, selected_index: i32)
+  @extern("SPLPopupSetSelected")
+  function spl_popup_set_selected(handle: int, index: i32)
+  @extern("SPLSegmentedCreate")
+  function spl_segmented_create(handler: u64): int
+  @extern("SPLSegmentedSetItems")
+  function spl_segmented_set_items(handle: int, items_nl: Ptr<u8>, selected_index: i32)
+  @extern("SPLSegmentedSetSelected")
+  function spl_segmented_set_selected(handle: int, index: i32)
+} from "c"
+
+@trusted
+export function textCreate(
+  text: string,
+  fontStyle: int,
+  sizePt: f64,
+  colorRole: int,
+  maxLines: int,
+): int {
+  const cText = Ffi.cstrOrEmpty(text)
+  let handle = 0
+  unsafe {
+    handle = spl_text_create(
+      CStrings.pointer(cText),
+      I32.wrap(fontStyle),
+      sizePt,
+      I32.wrap(colorRole),
+      I32.wrap(maxLines),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function textSetString(handle: int, text: string) {
+  const cText = Ffi.cstrOrEmpty(text)
+  unsafe {
+    spl_text_set_string(handle, CStrings.pointer(cText))
+  }
+}
+
+@trusted
+export function textSetFont(handle: int, fontStyle: int, sizePt: f64) {
+  unsafe {
+    spl_text_set_font(handle, I32.wrap(fontStyle), sizePt)
+  }
+}
+
+@trusted
+export function textSetColor(handle: int, colorRole: int) {
+  unsafe {
+    spl_text_set_color(handle, I32.wrap(colorRole))
+  }
+}
+
+@trusted
+export function textSetLines(handle: int, maxLines: int) {
+  unsafe {
+    spl_text_set_lines(handle, I32.wrap(maxLines))
+  }
+}
+
+@trusted
+export function imageCreate(sizePt: f64, cornerRadius: f64, placeholderSymbol: string): int {
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholderSymbol)
+  let handle = 0
+  unsafe {
+    handle = spl_image_create(sizePt, cornerRadius, CStrings.pointer(cPlaceholder))
+  }
+  return handle
+}
+
+@trusted
+export function imageSetUrl(handle: int, url: string) {
+  const cUrl = Ffi.cstrOrEmpty(url)
+  unsafe {
+    spl_image_set_url(handle, CStrings.pointer(cUrl))
+  }
+}
+
+@trusted
+export function imageSetSymbol(handle: int, symbolName: string) {
+  const cSymbol = Ffi.cstrOrEmpty(symbolName)
+  unsafe {
+    spl_image_set_symbol(handle, CStrings.pointer(cSymbol))
+  }
+}
+
+@trusted
+export function imageSetCorner(handle: int, cornerRadius: f64) {
+  unsafe {
+    spl_image_set_corner(handle, cornerRadius)
+  }
+}
+
+@trusted
+export function buttonCreate(title: string, symbol: string, style: int, handler: int): int {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  let handle = 0
+  unsafe {
+    handle = spl_button_create(
+      CStrings.pointer(cTitle),
+      CStrings.pointer(cSymbol),
+      I32.wrap(style),
+      U64.wrap(handler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function buttonSetTitle(handle: int, title: string) {
+  const cTitle = Ffi.cstrOrEmpty(title)
+  unsafe {
+    spl_button_set_title(handle, CStrings.pointer(cTitle))
+  }
+}
+
+@trusted
+export function buttonSetSymbol(handle: int, symbol: string) {
+  const cSymbol = Ffi.cstrOrEmpty(symbol)
+  unsafe {
+    spl_button_set_symbol(handle, CStrings.pointer(cSymbol))
+  }
+}
+
+@trusted
+export function buttonSetEnabled(handle: int, enabled: bool) {
+  unsafe {
+    spl_button_set_enabled(handle, enabled)
+  }
+}
+
+@trusted
+export function shortcutRecorderCreate(prompt: string, handler: int): int {
+  const cPrompt = Ffi.cstrOrEmpty(prompt)
+  let handle = 0
+  unsafe {
+    handle = spl_shortcut_recorder_create(CStrings.pointer(cPrompt), U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function shortcutRecorderSetDisplay(handle: int, text: string) {
+  const cText = Ffi.cstrOrEmpty(text)
+  unsafe {
+    spl_shortcut_recorder_set_display(handle, CStrings.pointer(cText))
+  }
+}
+
+@trusted
+export function searchFieldCreate(
+  placeholder: string,
+  fontSize: f64,
+  changeHandler: int,
+  commandHandler: int,
+): int {
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
+  let handle = 0
+  unsafe {
+    handle = spl_search_field_create(
+      CStrings.pointer(cPlaceholder),
+      fontSize,
+      U64.wrap(changeHandler),
+      U64.wrap(commandHandler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function searchFieldSetText(handle: int, text: string) {
+  const cText = Ffi.cstrOrEmpty(text)
+  unsafe {
+    spl_search_field_set_text(handle, CStrings.pointer(cText))
+  }
+}
+
+@trusted
+export function searchFieldSetPlaceholder(handle: int, placeholder: string) {
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
+  unsafe {
+    spl_search_field_set_placeholder(handle, CStrings.pointer(cPlaceholder))
+  }
+}
+
+@trusted
+export function textFieldCreate(
+  placeholder: string,
+  initial: string,
+  changeHandler: int,
+  commitHandler: int,
+): int {
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
+  const cInitial = Ffi.cstrOrEmpty(initial)
+  let handle = 0
+  unsafe {
+    handle = spl_text_field_create(
+      CStrings.pointer(cPlaceholder),
+      CStrings.pointer(cInitial),
+      U64.wrap(changeHandler),
+      U64.wrap(commitHandler),
+    )
+  }
+  return handle
+}
+
+@trusted
+export function textFieldSetText(handle: int, text: string) {
+  const cText = Ffi.cstrOrEmpty(text)
+  unsafe {
+    spl_text_field_set_text(handle, CStrings.pointer(cText))
+  }
+}
+
+@trusted
+export function toggleCreate(initial: bool, handler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_toggle_create(initial, U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function toggleSetState(handle: int, on: bool) {
+  unsafe {
+    spl_toggle_set_state(handle, on)
+  }
+}
+
+@trusted
+export function popupCreate(handler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_popup_create(U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function popupSetItems(handle: int, itemsNl: string, selectedIndex: int) {
+  const cItems = Ffi.cstrOrEmpty(itemsNl)
+  unsafe {
+    spl_popup_set_items(handle, CStrings.pointer(cItems), I32.wrap(selectedIndex))
+  }
+}
+
+@trusted
+export function popupSetSelected(handle: int, index: int) {
+  unsafe {
+    spl_popup_set_selected(handle, I32.wrap(index))
+  }
+}
+
+@trusted
+export function segmentedCreate(handler: int): int {
+  let handle = 0
+  unsafe {
+    handle = spl_segmented_create(U64.wrap(handler))
+  }
+  return handle
+}
+
+@trusted
+export function segmentedSetItems(handle: int, itemsNl: string, selectedIndex: int) {
+  const cItems = Ffi.cstrOrEmpty(itemsNl)
+  unsafe {
+    spl_segmented_set_items(handle, CStrings.pointer(cItems), I32.wrap(selectedIndex))
+  }
+}
+
+@trusted
+export function segmentedSetSelected(handle: int, index: int) {
+  unsafe {
+    spl_segmented_set_selected(handle, I32.wrap(index))
+  }
+}

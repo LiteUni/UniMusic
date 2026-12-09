@@ -1,0 +1,208 @@
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Native from "sapling/native/app"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+
+export const MOD_CMD = 1
+export const MOD_OPT = 2
+export const MOD_CTRL = 4
+export const MOD_SHIFT = 8
+
+export enum ActivationPolicy derives Equatable, Show {
+  Accessory
+  Regular
+  Prohibited
+}
+
+function policyCode(policy: ActivationPolicy): int {
+  return match (policy) {
+    ActivationPolicy.Accessory => 0
+    ActivationPolicy.Regular => 1
+    ActivationPolicy.Prohibited => 2
+  }
+}
+
+export function init(policy: ActivationPolicy = ActivationPolicy.Accessory) {
+  Native.appInit(policyCode(policy))
+}
+
+export function installStandardMenu(
+  quitTitle: string = "Quit",
+  editTitle: string = "Edit",
+  undoTitle: string = "Undo",
+  redoTitle: string = "Redo",
+  cutTitle: string = "Cut",
+  copyTitle: string = "Copy",
+  pasteTitle: string = "Paste",
+  selectAllTitle: string = "Select All",
+) uses alloc {
+  const titles = Str.join(
+    [quitTitle, editTitle, undoTitle, redoTitle, cutTitle, copyTitle, pasteTitle, selectAllTitle],
+    "\n",
+  )
+  Native.appInstallStandardMenu(titles)
+}
+
+export function run(ui: Scope) uses io, alloc {
+  while (true) {
+    const handlerId = Native.nextEvent()
+    if (handlerId == 0) {
+      break
+    }
+    const payload = Native.eventPayload()
+    Ui.dispatchHandler(ui, handlerId, payload)
+  }
+}
+
+export function quit() {
+  Native.quit()
+}
+
+export function timer(
+  ui: Scope,
+  ms: int,
+  repeat: bool,
+  escaping onTick: () => void uses (io, alloc),
+): int uses alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onTick())
+  const handle = Native.timerStart(ms, repeat, handlerId)
+  Ui.onCleanup(ui, () => Native.timerStop(handle))
+  return handle
+}
+
+export function timeout(
+  ui: Scope,
+  ms: int,
+  escaping onFire: () => void uses (io, alloc),
+): int uses alloc {
+  const timerHandle: Cell<Option<int>> = Cells.create(None)
+  const handlerId = Ui.registerOnceHandler(ui, (_payload) => {
+    if (Cells.get(timerHandle) is Some(h)) {
+      Native.timerStop(h)
+      Cells.set(timerHandle, None)
+    }
+    onFire()
+  })
+  const handle = Native.timerStart(ms, false, handlerId)
+  Cells.set(timerHandle, Some(handle))
+  Ui.onCleanup(ui, () => {
+    if (Cells.get(timerHandle) is Some(h)) {
+      Native.timerStop(h)
+      Cells.set(timerHandle, None)
+    }
+  })
+  return handle
+}
+
+export struct Debouncer {
+  ui: Scope
+  delayMs: int
+  generation: Cell<int>
+  activeTimer: Cell<Option<int>>
+  activeHandler: Cell<Option<int>>
+}
+
+function clearPendingTimer(debouncer: Debouncer) uses alloc {
+  if (Cells.get(debouncer.activeTimer) is Some(handle)) {
+    Native.timerStop(handle)
+    Cells.set(debouncer.activeTimer, None)
+  }
+  if (Cells.get(debouncer.activeHandler) is Some(handlerId)) {
+    Ui.unregisterHandler(debouncer.ui, handlerId)
+    Cells.set(debouncer.activeHandler, None)
+  }
+}
+
+export function cancelDebounce(debouncer: Debouncer) uses alloc {
+  Cells.update(debouncer.generation, (g) => g + 1)
+  clearPendingTimer(debouncer)
+}
+
+export function debounce(ui: Scope, delayMs: int): Debouncer uses alloc {
+  const deb = Debouncer {
+    ui: copy(ui),
+    delayMs,
+    generation: Cells.create(0),
+    activeTimer: Cells.create(None),
+    activeHandler: Cells.create(None),
+  }
+  const cleanupTarget = copy(deb)
+  Ui.onCleanup(ui, () => cancelDebounce(cleanupTarget))
+  return deb
+}
+
+export function scheduleDebounce(
+  debouncer: Debouncer,
+  escaping action: () => void uses (io, alloc),
+) uses alloc {
+  let token = 0
+  Cells.update(debouncer.generation, (g) => {
+    token = g + 1
+    return token
+  })
+  clearPendingTimer(debouncer)
+  const scheduledToken = token
+  const timerCell = debouncer.activeTimer
+  const handlerCell = debouncer.activeHandler
+  const genCell = debouncer.generation
+  const handlerId = Ui.registerOnceHandler(debouncer.ui, (_payload) => {
+    if (Cells.get(timerCell) is Some(h)) {
+      Native.timerStop(h)
+      Cells.set(timerCell, None)
+    }
+    Cells.set(handlerCell, None)
+    if (Cells.get(genCell) == scheduledToken) {
+      action()
+    }
+  })
+  Cells.set(handlerCell, Some(handlerId))
+  const handle = Native.timerStart(debouncer.delayMs, false, handlerId)
+  Cells.set(timerCell, Some(handle))
+}
+
+export function hotkey(
+  ui: Scope,
+  keyCode: int,
+  modifiers: int,
+  escaping onPress: () => void uses (io, alloc),
+): int uses alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => onPress())
+  const handle = Native.hotkeyRegister(keyCode, modifiers, handlerId)
+  Ui.onCleanup(ui, () => Native.release(handle))
+  return handle
+}
+
+test "scheduleDebounce invalidates stale tokens and cancelDebounce cleans timer and handler" {
+  const fired: Cell<int> = Cells.create(0)
+  const ui = Ui.root((s) => {
+    const deb = debounce(s, 50)
+    scheduleDebounce(deb, () => {
+      Cells.update(fired, (n) => n + 1)
+    })
+    const staleHandler = Cells.get(deb.activeHandler)
+    Test.eq(Cells.get(deb.generation), 1)
+    assert(staleHandler is Some(_))
+
+    scheduleDebounce(deb, () => {
+      Cells.update(fired, (n) => n + 10)
+    })
+    Test.eq(Cells.get(deb.generation), 2)
+    if (staleHandler is Some(oldId)) {
+      Ui.dispatchHandler(s, oldId, "")
+    }
+    Test.eq(Cells.get(fired), 0)
+
+    const currentHandler = Cells.get(deb.activeHandler)
+    cancelDebounce(deb)
+    assert(Cells.get(deb.activeTimer) is None)
+    assert(Cells.get(deb.activeHandler) is None)
+    if (currentHandler is Some(curId)) {
+      Ui.dispatchHandler(s, curId, "")
+    }
+    Test.eq(Cells.get(fired), 0)
+  })
+  Ui.dispose(ui)
+}

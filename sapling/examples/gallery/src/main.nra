@@ -1,0 +1,196 @@
+import * as Cells from "std/cell"
+import * as Model from "sapling_gallery/model"
+import { GalleryState } from "sapling_gallery/model"
+import * as MotionTab from "sapling_gallery/motion_tab"
+import * as Palette from "sapling_gallery/palette"
+import * as ReactiveTab from "sapling_gallery/reactive_tab"
+import * as VirtualTab from "sapling_gallery/virtual_tab"
+import * as App from "sapling/app"
+import * as Dialogs from "sapling/dialogs"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { Alignment, ColorRole, FontStyle, Insets } from "sapling/views"
+import * as Components from "sapling/views/components"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+import * as Windows from "sapling/windows"
+import { TabSpec } from "sapling/windows"
+
+function buildPreferencesWindow(ui: Scope, state: GalleryState) uses io, alloc {
+  const st = copy(state)
+
+  const shortcutsView = Layout.vstack(
+    ui,
+    spacing: 14.0,
+    insets: Some(Views.padding(24.0)),
+    children: [
+      Components.formRow(
+        ui,
+        label: "Palette Hotkey",
+        labelWidth: 120.0,
+        control: Controls.shortcutRecorder(
+          ui,
+          display: st.hotkeyDisplay,
+          prompt: "Press shortcut…",
+          onRecord: (code, mods, label) => {
+            if (!Model.bindGlobalHotkey(st, code, mods, label)) {
+              Dialogs.showAlert(
+                "Hotkey Unavailable",
+                message: "That shortcut may already be reserved by macOS or another app.",
+              )
+            }
+          },
+        ),
+      ),
+      Controls.text(
+        ui,
+        () =>
+          "Record a global macOS shortcut to toggle the Spotlight Command Palette from anywhere.",
+        size: 12.0,
+        color: ColorRole.Secondary,
+      ),
+      Layout.spacer(ui),
+    ],
+  )
+
+  const aboutView = Layout.vstack(
+    ui,
+    spacing: 10.0,
+    insets: Some(Views.padding(24.0)),
+    children: [
+      Controls.text(ui, () => "Sapling UI Toolkit", font: FontStyle.Semibold, size: 15.0),
+      Controls.text(
+        ui,
+        () =>
+          "Scoped fine-grained reactivity, keyed viewport virtualization, Liquid Glass surfaces, spring animations, and direct AppKit integration for Narra.",
+        size: 12.5,
+        color: ColorRole.Secondary,
+      ),
+      Layout.spacer(ui),
+    ],
+  )
+
+  const prefsWin = Windows.settingsWindow(
+    ui,
+    title: "Sapling Preferences",
+    width: 480.0,
+    height: 260.0,
+    tabs: [
+      TabSpec { title: "Shortcuts", symbol: "command", view: shortcutsView },
+      TabSpec { title: "About", symbol: "info.circle", view: aboutView },
+    ],
+  )
+
+  Cells.set(st.openPreferencesCell, Some(() => Windows.showSettingsWindow(prefsWin)))
+}
+
+export function run(args: Array<string>): int {
+  App.init(policy: App.ActivationPolicy.Regular)
+  App.installStandardMenu()
+
+  const ui = Ui.root((s) => {
+    const st = Model.createGalleryState(s)
+
+    buildPreferencesWindow(s, st)
+    Palette.buildPalette(s, st)
+
+    const navStrip = Components.pillStrip(
+      s,
+      items: [#[0, "Virtual List (10k)"], #[1, "Glass & Motion"], #[2, "Reactivity & Native"]],
+      selected: st.activeTab,
+      onSelect: (tab) => (st.switchTab)(tab),
+      cornerRadius: 14.0,
+    )
+
+    const paletteBtn = Glass.glassPill(
+      s,
+      title: () => "Command Palette ⌘K",
+      active: st.paletteOpen,
+      onClick: () => (st.setPaletteOpen)(!(st.paletteOpen)()),
+    )
+
+    const prefsBtn = Glass.glassIconButton(
+      s,
+      symbol: () => "slider.horizontal.3",
+      onClick: () => Model.openPreferences(st),
+      size: 30.0,
+    )
+    Modifiers.setTooltip(prefsBtn, "Preferences (⌘,)")
+
+    const headerBar = Layout.hstack(
+      s,
+      spacing: 10.0,
+      alignment: Alignment.Center,
+      children: [navStrip, Layout.spacer(s), paletteBtn, prefsBtn],
+    )
+    Modifiers.setSize(headerBar, height: 34.0)
+
+    const tab0 = VirtualTab.buildVirtualTab(s, st)
+    Modifiers.setHidden(s, tab0, () => (st.activeTab)() != 0)
+    const tab1 = MotionTab.buildMotionTab(s, st)
+    Modifiers.setHidden(s, tab1, () => (st.activeTab)() != 1)
+    const tab2 = ReactiveTab.buildReactiveTab(s, st)
+    Modifiers.setHidden(s, tab2, () => (st.activeTab)() != 2)
+
+    const stageStack = Layout.vstack(s, spacing: 0.0, children: [tab0, tab1, tab2])
+    const stageHost = Glass.transitionBox(s, stageStack)
+    Cells.set(st.contentHostCell, Some(copy(stageHost)))
+
+    const toast = Components.toastBanner(
+      s,
+      message: st.toastMessage,
+      visible: st.toastVisible,
+      onDismiss: Some(() => (st.setToastVisible)(false)),
+    )
+
+    const rootView = Layout.vstack(
+      s,
+      spacing: 12.0,
+      insets: Some(Insets { top: 16.0, right: 20.0, bottom: 16.0, left: 20.0 }),
+      children: [headerBar, stageHost, Layout.spacer(s), toast],
+    )
+
+    Modifiers.onKeyEquivalent(
+      s,
+      rootView,
+      [
+        Views.keyCombo("1", App.MOD_CMD),
+        Views.keyCombo("2", App.MOD_CMD),
+        Views.keyCombo("3", App.MOD_CMD),
+        Views.keyCombo("k", App.MOD_CMD),
+        Views.keyCombo(",", App.MOD_CMD),
+      ],
+      (key, _mods) => {
+        if (key == "1") {
+          (st.switchTab)(0)
+        } else if (key == "2") {
+          (st.switchTab)(1)
+        } else if (key == "3") {
+          (st.switchTab)(2)
+        } else if (key == "k") {
+          (st.setPaletteOpen)(!(st.paletteOpen)())
+        } else if (key == ",") {
+          Model.openPreferences(st)
+        }
+      },
+    )
+
+    const mainWin = Windows.window(
+      s,
+      title: "Sapling Gallery",
+      content: rootView,
+      width: 780.0,
+      height: 580.0,
+      resizable: true,
+      onClose: Some(() => App.quit()),
+    )
+    Windows.showWindow(mainWin)
+  })
+
+  App.run(ui)
+  Ui.dispose(ui)
+  return 0
+}

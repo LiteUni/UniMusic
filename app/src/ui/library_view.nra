@@ -1,0 +1,204 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Storage from "app/library/storage"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Track } from "app/types"
+import * as Sections from "app/ui/components/section_pane"
+import { SectionPane } from "app/ui/components/section_pane"
+import * as TrackList from "app/ui/components/track_list"
+import * as Dialogs from "sapling/dialogs"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { Alignment, ButtonStyle, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Glass from "sapling/views/glass"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const AUDIO_EXTENSIONS = ["mp3", "flac", "m4a", "mp4", "wav", "aac", "aiff", "ogg", "opus"]
+
+export function buildLibrarySection(
+  ui: Scope,
+  state: AppState,
+  listMaxHeight: Accessor<f64>,
+  filterQuery: Accessor<string>,
+): SectionPane uses io, alloc {
+  const st = copy(state)
+  const #[subTab, setSubTab] = Ui.signal(ui, 0)
+  const isSubTabSelected = Ui.selector(ui, subTab)
+  const #[selectedKey, setSelectedKey] = Ui.signal(ui, "")
+
+  const currentTracks = Ui.memo(ui, (): Array<Track> => {
+    const tab = subTab()
+    if (tab == 0) {
+      return copy(st.library.localTracks())
+    }
+    if (tab == 1) {
+      return copy(st.library.favorites())
+    }
+    return copy(st.library.recent())
+  })
+  const filteredTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
+    currentTracks(),
+    filterQuery(),
+  )))
+
+  const bodyBoxCell: Cell<Option<View>> = Cells.create(None)
+  const switchSubTab = (idx: int) => {
+    const prev = subTab()
+    if (idx == prev) {
+      return
+    }
+    const applySwitch = () => {
+      setSubTab(idx)
+      setSelectedKey("")
+    }
+    if (Cells.get(bodyBoxCell) is Some(box)) {
+      Glass.runTransition(box, idx > prev ? 1 : -1, applySwitch)
+      return
+    }
+    applySwitch()
+  }
+
+  const localPill = Glass.glassPill(
+    ui,
+    title: () => `本地音乐 (${Int.toString(Arrays.length(st.library.localTracks()))})`,
+    active: () => isSubTabSelected(0),
+    onClick: () => switchSubTab(0),
+  )
+  const favPill = Glass.glassPill(
+    ui,
+    title: () => `我的收藏 (${Int.toString(Arrays.length(st.library.favorites()))})`,
+    active: () => isSubTabSelected(1),
+    onClick: () => switchSubTab(1),
+  )
+  const recentPill = Glass.glassPill(
+    ui,
+    title: () => `最近播放 (${Int.toString(Arrays.length(st.library.recent()))})`,
+    active: () => isSubTabSelected(2),
+    onClick: () => switchSubTab(2),
+  )
+  const tabBar = Layout.hstack(
+    ui,
+    spacing: 6.0,
+    alignment: Alignment.Center,
+    children: [localPill, favPill, recentPill],
+  )
+  Modifiers.bindPillStrip(ui, tabBar, subTab, cornerRadius: 14.0)
+
+  const playAllBtn = Controls.button(
+    ui,
+    title: () => "播放全部",
+    style: ButtonStyle.Accessory,
+    onClick: () => {
+      const list = filteredTracks()
+      if (Arrays.length(list) > 0) {
+        Transport.playTrack(st, copy(list[0]), list)
+      }
+    },
+  )
+  Modifiers.setHidden(ui, playAllBtn, () => Arrays.length(filteredTracks()) == 0)
+
+  const headerRow = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [tabBar, Layout.spacer(ui), playAllBtn],
+  )
+  Modifiers.setSize(headerRow, height: 32.0)
+
+  const addFolderBtn = Controls.button(
+    ui,
+    title: () => "添加文件夹…",
+    style: ButtonStyle.Borderless,
+    onClick: () => {
+      if (Dialogs.pickDirectory(title: "选择本地音乐目录", canCreate: false) is Some(dir)) {
+        LibraryActions.addLocalFolder(st, dir)
+      }
+    },
+  )
+  const addFilesBtn = Controls.button(
+    ui,
+    title: () => "添加文件…",
+    style: ButtonStyle.Borderless,
+    onClick: () => LibraryActions.addLocalFiles(
+      st,
+      Dialogs.pickFiles(title: "选择音频文件", extensions: AUDIO_EXTENSIONS),
+    ),
+  )
+  const rescanBtn = Controls.button(
+    ui,
+    title: () => st.library.localScanning() ? "扫描中…" : "刷新扫描",
+    style: ButtonStyle.Borderless,
+    onClick: () => LibraryActions.refreshLocalTracks(st),
+  )
+  Controls.setButtonEnabled(ui, rescanBtn, () => !st.library.localScanning())
+  const openDlBtn = Controls.button(
+    ui,
+    title: () => "打开下载目录",
+    style: ButtonStyle.Borderless,
+    onClick: () => {
+      const _opened = Dialogs.revealInFinder(Storage.effectiveDownloadDir(st.library.settings()))
+    },
+  )
+  const localTools = Layout.hstack(
+    ui,
+    spacing: 8.0,
+    alignment: Alignment.Center,
+    children: [addFolderBtn, addFilesBtn, rescanBtn, Layout.spacer(ui), openDlBtn],
+  )
+  Modifiers.setSize(localTools, height: 28.0)
+  Modifiers.setHidden(ui, localTools, () => subTab() != 0)
+
+  const trackList = TrackList.buildTrackList(
+    ui,
+    st,
+    tracks: filteredTracks,
+    maxHeight: listMaxHeight,
+    selectedKey: selectedKey,
+    onSelect: (track, _idx) => setSelectedKey(Library.trackKey(track)),
+    onDoubleClick: (track) => Transport.playTrack(st, track, filteredTracks()),
+    scrollResetKey: Some(() => `${Int.toString(subTab())}:${filterQuery()}`),
+  )
+
+  const emptyBox = Sections.buildEmptyBox(ui, () => {
+    if (Str.trim(filterQuery()) != "") {
+      return "没有匹配的库内歌曲"
+    }
+    const tab = subTab()
+    if (tab == 0) {
+      return (st.library.localScanning() ? "正在后台扫描本地音乐…" : "暂无本地音频，可点击上方添加文件夹/文件，或下载在线歌曲")
+    }
+    if (tab == 1) {
+      return "暂无收藏歌曲，选中歌曲点击红心即可收藏"
+    }
+    return "暂无最近播放记录"
+  })
+
+  const body = Flow.switchView(
+    ui,
+    () => Arrays.length(filteredTracks()) > 0,
+    trackList.view,
+    emptyBox,
+  )
+  const bodyStack = Layout.vstack(ui, spacing: 8.0, children: [localTools, body])
+  const bodyBox = Glass.transitionBox(ui, bodyStack)
+  Cells.set(bodyBoxCell, Some(copy(bodyBox)))
+  const container = Layout.vstack(ui, spacing: 8.0, children: [headerRow, bodyBox])
+
+  const listHeight = trackList.height
+  const height = Ui.memo(ui, (): f64 => {
+    const toolsH = subTab() == 0 ? 36.0 : 0.0
+    const bodyH = Arrays.length(filteredTracks()) > 0 ? listHeight() : 38.0
+    return 32.0 + toolsH + 8.0 + bodyH
+  })
+
+  return SectionPane { view: container, height }
+}

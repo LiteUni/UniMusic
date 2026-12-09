@@ -1,0 +1,152 @@
+import * as Arrays from "std/array"
+import * as Float from "std/float"
+import * as Library from "app/library/tracks"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import { Track } from "app/types"
+import * as TrackRow from "app/ui/components/track_row"
+import * as FlowVirtual from "sapling/flow/virtual"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { ButtonStyle, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+const LOAD_MORE_FOOTER_HEIGHT = 28.0
+
+export struct TrackListView {
+  view: View
+  scrollView: View
+  height: Accessor<f64>
+  setViewport: (f64, f64) => void uses (io, alloc)
+  revealIndex: (index: int) => void uses (io, alloc)
+}
+
+export function buildTrackList(
+  ui: Scope,
+  state: AppState,
+  escaping tracks: () => Array<Track> uses alloc,
+  escaping maxHeight: () => f64 uses alloc,
+  escaping selectedKey: () => string uses alloc,
+  escaping onSelect: (track: Track, index: int) => void uses (io, alloc),
+  escaping onDoubleClick: (track: Track) => void uses (io, alloc),
+  scrollResetKey: Option<() => string uses alloc> = None,
+  canRemove: bool = false,
+  onRemove: Option<(track: Track, index: int) => void uses (io, alloc)> = None,
+  onReorder: Option<(fromIndex: int, toIndex: int) => void uses (io, alloc)> = None,
+  loadMoreVisible: Option<() => bool uses alloc> = None,
+  loadMoreTitle: Option<() => string uses alloc> = None,
+  onLoadMore: Option<() => void uses (io, alloc)> = None,
+): TrackListView uses io, alloc {
+  const st = copy(state)
+  const isKeySelected = Ui.selector(ui, selectedKey)
+  const vlist = FlowVirtual.virtualEach(
+    ui,
+    items: tracks,
+    key: (t) => Library.trackKey(t),
+    rowHeight: TrackRow.ROW_HEIGHT,
+    overscanBehind: 8,
+    overscanAhead: 14,
+    initialViewportHeight: 340.0,
+    render: (rowScope, trackAcc, indexAcc, hoveredAcc) => {
+      const rowKey = Ui.memo(rowScope, (): string => Library.trackKey(trackAcc()))
+      return TrackRow.renderTrackRow(
+        rowScope,
+        st,
+        trackAcc,
+        isSelected: () => isKeySelected(rowKey()),
+        isHovered: hoveredAcc,
+        onSelect: () => onSelect(trackAcc(), indexAcc()),
+        onDoubleClick: () => onDoubleClick(trackAcc()),
+        canRemove: canRemove,
+        onRemove: () => {
+          if (onRemove is Some(rmCb)) {
+            rmCb(trackAcc(), indexAcc())
+          }
+        },
+      )
+    },
+  )
+
+  if (onReorder is Some(moveCb)) {
+    const rangeAcc = vlist.range
+    Modifiers.onReorder(ui, vlist.sliceStack, (fromIdx, toIdx) => {
+      const base = rangeAcc().start
+      moveCb(base + fromIdx, base + toIdx)
+    })
+  }
+
+  let docView = copy(vlist.view)
+  if (onLoadMore is Some(moreCb)) {
+    const btnTitle = match (loadMoreTitle) { Some(t) => t, None => () => "加载更多" }
+    const loadMoreBtn = Controls.button(
+      ui,
+      title: btnTitle,
+      style: ButtonStyle.Borderless,
+      onClick: moreCb,
+    )
+    if (loadMoreVisible is Some(visFn)) {
+      Modifiers.setHidden(ui, loadMoreBtn, () => !visFn())
+    }
+    docView = Layout.vstack(ui, spacing: 4.0, children: [vlist.view, loadMoreBtn])
+  }
+
+  const height = Ui.memo(ui, (): f64 => {
+    const count = Arrays.length(tracks())
+    if (count == 0) {
+      return 0.0
+    }
+    const maxH = maxHeight()
+    const extra = match (loadMoreVisible) {
+      Some(visFn) => visFn() ? LOAD_MORE_FOOTER_HEIGHT : 0.0
+      None => 0.0
+    }
+    const needed = Float.fromInt(count) * TrackRow.ROW_HEIGHT + extra
+    return needed > maxH ? maxH : needed
+  })
+
+  const scrollView = Layout.scroll(ui, child: docView, maxHeight: 340.0)
+  Layout.bindScrollHeight(ui, scrollView, height)
+  Layout.onScrollViewport(ui, scrollView, vlist.setViewport)
+  if (onLoadMore is Some(bottomCb)) {
+    Layout.onScrollBottom(ui, scrollView, bottomCb)
+  }
+
+  if (scrollResetKey is Some(resetAcc)) {
+    const setVp = vlist.setViewport
+    const sv = copy(scrollView)
+    Ui.effect(ui, resetAcc, (_key) => {
+      Layout.setScrollOffset(sv, 0.0)
+      setVp(0.0, maxHeight())
+    })
+  }
+
+  const stPreload = copy(state)
+  const rangeAcc = vlist.range
+  Ui.effect(
+    ui,
+    () => #[rangeAcc(), tracks()],
+    (pair) => {
+      const #[r, curTracks] = pair
+      LibraryActions.preloadLocalRange(stPreload, curTracks, r.start, r.end + 8)
+    },
+  )
+
+  const svReveal = copy(scrollView)
+  const revealIndex = (idx: int) => {
+    Layout.scrollRangeToVisible(
+      svReveal,
+      Float.fromInt(idx) * TrackRow.ROW_HEIGHT,
+      TrackRow.ROW_HEIGHT,
+    )
+  }
+
+  return TrackListView {
+    view: copy(scrollView),
+    scrollView,
+    height,
+    setViewport: vlist.setViewport,
+    revealIndex,
+  }
+}

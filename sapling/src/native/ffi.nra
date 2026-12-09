@@ -1,0 +1,33 @@
+import * as Arrays from "std/array"
+import * as CStrings from "std/cstring"
+import * as Ptr from "std/ptr"
+
+export function cstrOrEmpty(text: string): CStrings.CString {
+  if (CStrings.from(text) is Some(cstr)) {
+    return cstr
+  }
+  if (CStrings.from("") is Some(empty)) {
+    return empty
+  }
+  panic("empty CString failed")
+}
+
+@trusted
+export function withIntArray(
+  handles: Array<int>,
+  call: (buffer: Ptr<int>, count: int) => void uses unsafe,
+) uses alloc {
+  const count = Arrays.length(handles)
+  unsafe {
+    if (count == 0) {
+      call(Ptr.null(), 0)
+      return
+    }
+    const buffer: Ptr<int> = Ptr.alloc(count)
+    for (const #[index, handle] of Arrays.entries(handles)) {
+      Ptr.write(Ptr.offset(buffer, index), handle)
+    }
+    call(buffer, count)
+    Ptr.free(buffer)
+  }
+}

@@ -1,0 +1,96 @@
+import * as Arrays from "std/array"
+import { Accessor, Scope } from "sapling/ui"
+import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, View } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
+
+export const STATUS_ROW_HEIGHT = 56.0
+
+export struct SectionPane {
+  view: View
+  height: Accessor<f64>
+}
+
+export function buildSectionToolbar(
+  ui: Scope,
+  escaping title: () => string uses alloc,
+  onBack: Option<() => void uses (io, alloc)> = None,
+  backTitle: string = "← 返回",
+  hint: Option<() => string uses alloc> = None,
+  trailing: Array<View> = [],
+): View uses io, alloc {
+  let children: Array<View> = []
+  if (onBack is Some(backFn)) {
+    Arrays.push(
+      mutable children,
+      Controls.button(ui, title: () => backTitle, style: ButtonStyle.Accessory, onClick: backFn),
+    )
+  }
+  Arrays.push(
+    mutable children,
+    Controls.text(ui, value: title, font: FontStyle.Semibold, size: 13.0, maxLines: 1),
+  )
+  if (hint is Some(hintFn)) {
+    Arrays.push(
+      mutable children,
+      Controls.text(ui, value: hintFn, size: 11.0, color: ColorRole.Tertiary, maxLines: 1),
+    )
+  }
+  Arrays.push(mutable children, Layout.spacer(ui))
+  for (const item of trailing) {
+    Arrays.push(mutable children, copy(item))
+  }
+  const bar = Layout.hstack(ui, spacing: 8.0, alignment: Alignment.Center, children: children)
+  Modifiers.setSize(bar, height: 32.0)
+  return bar
+}
+
+export function buildEmptyBox(
+  ui: Scope,
+  escaping message: () => string uses alloc,
+): View uses io, alloc {
+  const row = Layout.hstack(
+    ui,
+    insets: Some(Insets { top: 10.0, right: 10.0, bottom: 10.0, left: 10.0 }),
+    children: [Controls.text(ui, value: message, size: 13.0, color: ColorRole.Secondary)],
+  )
+  Modifiers.setSize(row, height: 38.0)
+  return row
+}
+
+export function buildStatusRow(
+  ui: Scope,
+  escaping symbol: () => string uses alloc,
+  escaping message: () => string uses alloc,
+  escaping tooltip: () => string uses alloc,
+  escaping actionTitle: () => string uses alloc,
+  escaping actionHidden: () => bool uses alloc,
+  escaping onAction: () => void uses (io, alloc),
+): View uses io, alloc {
+  const icon = Controls.imageSymbol(ui, symbol, size: 16.0)
+  const label = Controls.text(
+    ui,
+    value: message,
+    size: 13.0,
+    color: ColorRole.Secondary,
+    maxLines: 2,
+  )
+  Modifiers.bindTooltip(ui, label, tooltip)
+  const actionBtn = Controls.button(
+    ui,
+    title: actionTitle,
+    style: ButtonStyle.Accessory,
+    onClick: onAction,
+  )
+  Modifiers.setHidden(ui, actionBtn, actionHidden)
+  const row = Layout.hstack(
+    ui,
+    spacing: 10.0,
+    alignment: Alignment.Center,
+    insets: Some(Insets { top: 8.0, right: 12.0, bottom: 8.0, left: 12.0 }),
+    children: [icon, label, Layout.spacer(ui), actionBtn],
+  )
+  Modifiers.setSize(row, height: STATUS_ROW_HEIGHT)
+  return row
+}

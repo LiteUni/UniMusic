@@ -1,0 +1,158 @@
+import * as Plugins from "app/core/plugins"
+import * as Errors from "app/errors"
+import { AppState } from "app/player/state"
+import { PluginInfo, SubscriptionSyncResult, VarEntry } from "app/types"
+import * as Dialogs from "sapling/dialogs"
+
+function handlePluginsReply(
+  state: AppState,
+  res: Result<Array<PluginInfo>, string>,
+  alertOnErr: bool,
+) uses io, alloc {
+  match (res) {
+    Ok(list) => state.plugins.setList(list)
+    Err(msg) => {
+      if (alertOnErr) {
+        Dialogs.showAlert("插件操作失败", message: Errors.formatUserError(msg))
+      }
+    }
+  }
+}
+
+function finishBusyPluginsOp(
+  state: AppState,
+  res: Result<Array<PluginInfo>, string>,
+) uses io, alloc {
+  state.plugins.setBusy("")
+  handlePluginsReply(state, res, true)
+  if (res is Err) {
+    refreshPlugins(state)
+  }
+}
+
+function finishBusySubOp(
+  state: AppState,
+  res: Result<SubscriptionSyncResult, string>,
+) uses io, alloc {
+  state.plugins.setBusy("")
+  match (res) {
+    Ok(outcome) => {
+      state.plugins.setSubscriptions(outcome.subscriptions)
+      state.plugins.setList(outcome.plugins)
+    }
+    Err(msg) => {
+      Dialogs.showAlert("订阅操作失败", message: Errors.formatUserError(msg))
+      refreshSubscriptions(state)
+      refreshPlugins(state)
+    }
+  }
+}
+
+export function refreshPlugins(state: AppState) uses alloc {
+  const st = copy(state)
+  Plugins.listPlugins(state.scope, (res) => handlePluginsReply(st, res, false))
+}
+
+export function installPlugin(state: AppState, urlOrPath: string) uses io, alloc {
+  state.plugins.setBusy("正在安装…")
+  const st = copy(state)
+  Plugins.installPlugin(state.scope, urlOrPath, (res) => finishBusyPluginsOp(st, res))
+}
+
+export function updatePlugin(state: AppState, platform: string) uses io, alloc {
+  state.plugins.setBusy("正在更新…")
+  const st = copy(state)
+  Plugins.updatePlugin(state.scope, platform, (res) => finishBusyPluginsOp(st, res))
+}
+
+export function updateAllPlugins(state: AppState) uses io, alloc {
+  state.plugins.setBusy("正在更新全部…")
+  const st = copy(state)
+  Plugins.updateAllPlugins(state.scope, (res) => finishBusyPluginsOp(st, res))
+}
+
+export function setPluginEnabled(state: AppState, platform: string, enabled: bool) uses alloc {
+  const st = copy(state)
+  Plugins.setPluginEnabled(state.scope, platform, enabled, (res) => handlePluginsReply(
+    st,
+    res,
+    true,
+  ))
+}
+
+export function removePlugin(state: AppState, platform: string) uses alloc {
+  const st = copy(state)
+  Plugins.removePlugin(state.scope, platform, (res) => handlePluginsReply(st, res, true))
+}
+
+export function movePlugin(state: AppState, platform: string, newIndex: int) uses alloc {
+  const st = copy(state)
+  Plugins.movePlugin(state.scope, platform, newIndex, (res) => handlePluginsReply(st, res, true))
+}
+
+export function setPluginVariables(
+  state: AppState,
+  platform: string,
+  vars: Array<VarEntry>,
+) uses alloc {
+  const st = copy(state)
+  Plugins.setPluginVariables(state.scope, platform, vars, (res) => handlePluginsReply(
+    st,
+    res,
+    true,
+  ))
+}
+
+export function setPluginQuality(state: AppState, platform: string, quality: string) uses alloc {
+  const st = copy(state)
+  Plugins.setPluginQuality(state.scope, platform, quality, (res) => handlePluginsReply(
+    st,
+    res,
+    true,
+  ))
+}
+
+export function refreshSubscriptions(state: AppState) uses alloc {
+  const st = copy(state)
+  Plugins.listSubscriptions(state.scope, (res) => {
+    if (res is Ok(list)) {
+      st.plugins.setSubscriptions(list)
+    }
+  })
+}
+
+export function addSubscription(
+  state: AppState,
+  name: string,
+  url: string,
+  escaping onSuccess: () => void uses (io, alloc),
+) uses io, alloc {
+  state.plugins.setBusy("正在添加订阅…")
+  const st = copy(state)
+  Plugins.addSubscription(state.scope, name, url, (res) => {
+    const succeeded = res is Ok
+    finishBusySubOp(st, res)
+    if (succeeded) {
+      onSuccess()
+    }
+  })
+}
+
+export function removeSubscription(state: AppState, url: string) uses alloc {
+  const st = copy(state)
+  Plugins.removeSubscription(state.scope, url, (res) => {
+    match (res) {
+      Ok(list) => {
+        st.plugins.setSubscriptions(list)
+        refreshPlugins(st)
+      }
+      Err(msg) => Dialogs.showAlert("订阅操作失败", message: Errors.formatUserError(msg))
+    }
+  })
+}
+
+export function syncSubscriptions(state: AppState, url: string) uses io, alloc {
+  state.plugins.setBusy("正在同步订阅…")
+  const st = copy(state)
+  Plugins.syncSubscriptions(state.scope, url, (res) => finishBusySubOp(st, res))
+}

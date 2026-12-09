@@ -1,0 +1,9 @@
+[package]
+name = "sapling_demo"
+
+[dependencies]
+sapling = { workspace = true }
+
+[[binary]]
+name = "sapling_demo"
+entry = "sapling_demo/main.run"

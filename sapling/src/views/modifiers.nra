@@ -1,0 +1,218 @@
+import * as Str from "std/string"
+import * as NativeLayout from "sapling/native/layout"
+import * as NativeSurfaces from "sapling/native/surfaces"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
+import * as Views from "sapling/views"
+import { MenuTrigger, RevealStyle, RowState, View } from "sapling/views"
+
+export function setHidden(
+  ui: Scope,
+  view: View,
+  escaping hidden: () => bool uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, hidden, (isHidden) => NativeSurfaces.viewSetHidden(handle, isHidden))
+}
+
+export function setRevealed(
+  ui: Scope,
+  view: View,
+  escaping visible: () => bool uses alloc,
+  style: RevealStyle = RevealStyle.PopDown,
+) uses io, alloc {
+  const handle = view.handle
+  const code = Views.revealStyleCode(style)
+  Ui.effect(ui, visible, (isVisible) => NativeSurfaces.viewSetRevealed(handle, isVisible, code))
+}
+
+export function setExpanded(
+  ui: Scope,
+  view: View,
+  escaping expanded: () => bool uses alloc,
+) uses io, alloc {
+  setRevealed(ui, view, expanded, RevealStyle.PopDown)
+}
+
+export function setToastVisible(
+  ui: Scope,
+  view: View,
+  escaping visible: () => bool uses alloc,
+) uses io, alloc {
+  setRevealed(ui, view, visible, RevealStyle.Toast)
+}
+
+export function setSize(view: View, width: f64 = -1.0, height: f64 = -1.0) {
+  NativeSurfaces.viewSetSize(view.handle, width, height)
+}
+
+export function setTooltip(view: View, tooltip: string) {
+  NativeSurfaces.viewSetTooltip(view.handle, tooltip)
+}
+
+export function bindTooltip(
+  ui: Scope,
+  view: View,
+  escaping tooltip: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, tooltip, (tip) => NativeSurfaces.viewSetTooltip(handle, tip))
+}
+
+export function menuTrigger(
+  ui: Scope,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+): MenuTrigger uses alloc {
+  return MenuTrigger {
+    handlerId: Ui.registerHandler(ui, (payload) => onSelect(Views.parseIndexPayload(payload))),
+  }
+}
+
+export function popMenu(
+  trigger: MenuTrigger,
+  anchor: View,
+  items: Array<string>,
+  checkedIndex: int = -1,
+) uses alloc {
+  NativeSurfaces.viewPopMenu(anchor.handle, Str.join(items, "\n"), checkedIndex, trigger.handlerId)
+}
+
+export function popMenuAction(
+  ui: Scope,
+  escaping getAnchor: () => Option<View>,
+  escaping items: () => Array<string> uses alloc,
+  checkedIndex: Option<() => int uses alloc>,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+): () => void uses (io, alloc) uses alloc {
+  const trigger = menuTrigger(ui, onSelect)
+  const scopeCopy = copy(ui)
+  return () => {
+    if (getAnchor() is Some(anchor)) {
+      const labels = Ui.untrack(scopeCopy, () => items())
+      const checked = match (checkedIndex) {
+        Some(fn) => Ui.untrack(scopeCopy, () => fn())
+        None => -1
+      }
+      popMenu(trigger, anchor, labels, checked)
+    }
+  }
+}
+
+export function attachPopMenu(
+  ui: Scope,
+  anchor: View,
+  escaping items: () => Array<string> uses alloc,
+  escaping onSelect: (index: int) => void uses (io, alloc),
+  checkedIndex: Option<() => int uses alloc> = None,
+) uses alloc {
+  const target = copy(anchor)
+  onPress(ui, anchor, popMenuAction(ui, () => Some(copy(target)), items, checkedIndex, onSelect))
+}
+
+export function onReorder(
+  ui: Scope,
+  stackView: View,
+  escaping onMove: (fromIndex: int, toIndex: int) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => {
+    if (Views.parseReorderPayload(payload) is Some(#[fromIdx, toIdx])) {
+      onMove(fromIdx, toIdx)
+    }
+  })
+  NativeLayout.stackOnReorder(stackView.handle, handlerId)
+}
+
+export function enableFluidHover(stackView: View, cornerRadius: f64 = 10.0) {
+  NativeLayout.stackEnableFluidHover(stackView.handle, cornerRadius)
+}
+
+export function bindPillStrip(
+  ui: Scope,
+  stackView: View,
+  escaping selectedIndex: () => int uses alloc,
+  cornerRadius: f64 = 14.0,
+) uses io, alloc {
+  const handle = stackView.handle
+  Ui.effect(ui, selectedIndex, (idx) => NativeLayout.stackSetPillStrip(handle, idx, cornerRadius))
+}
+
+export function setHighlight(
+  ui: Scope,
+  view: View,
+  escaping highlighted: () => bool uses alloc,
+  cornerRadius: f64 = 8.0,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, highlighted, (isHighlighted) => NativeSurfaces.viewSetHighlight(
+    handle,
+    isHighlighted,
+    cornerRadius,
+  ))
+}
+
+export function setRowState(
+  ui: Scope,
+  view: View,
+  escaping state: () => RowState uses alloc,
+  cornerRadius: f64 = 10.0,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, state, (nextState) => NativeSurfaces.viewSetRowState(
+    handle,
+    Views.rowStateCode(nextState),
+    cornerRadius,
+  ))
+}
+
+export function onPress(
+  ui: Scope,
+  view: View,
+  escaping handler: () => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => handler())
+  NativeSurfaces.viewOnPress(view.handle, handlerId)
+}
+
+export function onDoubleClick(
+  ui: Scope,
+  view: View,
+  escaping handler: () => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (_payload) => handler())
+  NativeSurfaces.viewOnDoubleClick(view.handle, handlerId)
+}
+
+export function onHover(
+  ui: Scope,
+  view: View,
+  escaping handler: (hovering: bool) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => handler(payload == "1"))
+  NativeSurfaces.viewOnHover(view.handle, handlerId)
+}
+
+export function focus(view: View) {
+  NativeSurfaces.viewFocus(view.handle)
+}
+
+export function onKeyEquivalent(
+  ui: Scope,
+  view: View,
+  keys: Array<string>,
+  escaping handler: (key: string, modifiers: int) => void uses (io, alloc),
+) uses alloc {
+  const handlerId = Ui.registerHandler(ui, (payload) => {
+    if (Views.parseKeyEquivalentPayload(payload) is Some(#[key, mods])) {
+      handler(key, mods)
+    }
+  })
+  NativeSurfaces.viewSetKeyEquivalentHandler(view.handle, handlerId, Str.join(keys, "\n"))
+}
+
+export function setInteractiveSurface(view: View, interactive: bool = true) {
+  NativeSurfaces.viewSetInteractiveSurface(view.handle, interactive)
+}
+
+export function setPanelEntranceOrder(view: View, order: int) {
+  NativeSurfaces.viewSetPanelEntranceOrder(view.handle, order)
+}
