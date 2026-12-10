@@ -105,7 +105,7 @@ function createPluginEnv(): PluginEnv {
     get userVariables(): Record<string, string> {
       return { ...globalThis.__unimusic_user_vars }
     },
-    appVersion: '0.1.0',
+    appVersion: '0.1.1',
     os: 'macos',
     lang: 'zh-CN',
   }
