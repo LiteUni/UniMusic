@@ -100,12 +100,17 @@ void SPLStatusItemSetCustomView(int64_t statusHandle, int64_t viewHandle, double
   if (fabs(item.length - (CGFloat)fixedWidth) > 0.25) {
     item.length = (CGFloat)fixedWidth;
   }
-  item.button.title = @"";
-  item.button.image = nil;
-  // Keep vertical hugging below the status bar wrapper's 250-priority height constraint
-  [item.button setContentHuggingPriority:1.0F forOrientation:NSLayoutConstraintOrientationVertical];
+  if (item.button.title.length > 0) {
+    item.button.title = @"";
+  }
+  if (item.button.image != nil) {
+    item.button.image = nil;
+  }
   NSView *prev = objc_getAssociatedObject(item, kStatusCustomViewKey);
   if (prev != customView) {
+    // Keep vertical hugging below the status bar wrapper's 250-priority height constraint
+    [item.button setContentHuggingPriority:1.0F
+                            forOrientation:NSLayoutConstraintOrientationVertical];
     if (prev != nil) {
       [prev removeFromSuperview];
     }

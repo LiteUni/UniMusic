@@ -3,7 +3,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <MediaPlayer/MediaPlayer.h>
-#import <math.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
 
 #import "sapling_bridge.h"
 
@@ -34,6 +36,8 @@ static double ValidSeconds(CMTime time) {
 @property(nonatomic, copy) NSString *artworkURL;
 @property(nonatomic, strong) MPMediaItemArtwork *artworkObj;
 @property(nonatomic, assign) float volume;
+@property(nonatomic, assign) int64_t lastTickPosMs;
+@property(nonatomic, assign) int64_t lastTickDurMs;
 @end
 
 @implementation UniPlayerController
@@ -51,6 +55,8 @@ static double ValidSeconds(CMTime time) {
   self = [super init];
   if (self != nil) {
     _volume = 1.0F;
+    _lastTickPosMs = -1;
+    _lastTickDurMs = -1;
   }
   return self;
 }
@@ -89,6 +95,8 @@ static double ValidSeconds(CMTime time) {
                     name:AVPlayerItemFailedToPlayToEndTimeNotification
                   object:self.currentItem];
   self.currentItem = nil;
+  self.lastTickPosMs = -1;
+  self.lastTickDurMs = -1;
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -193,16 +201,25 @@ static double ValidSeconds(CMTime time) {
                                 usingBlock:^(CMTime time) {
                                   UniPlayerController *strongSelf = weakSelf;
                                   if (strongSelf == nil || strongSelf.player.currentItem == nil ||
-                                      strongSelf.player.rate <= 0.0F) {
+                                      strongSelf.player.rate <= 0.0F || strongSelf.handler == 0) {
                                     return;
                                   }
                                   double pos = ValidSeconds(time);
                                   double dur = ValidSeconds(strongSelf.player.currentItem.duration);
-                                  [strongSelf postJSON:@{
-                                    @"kind" : @"tick",
-                                    @"position" : @(pos),
-                                    @"duration" : @(dur),
-                                  }];
+                                  int64_t posMs = (int64_t)llround(pos * 1000.0);
+                                  int64_t durMs = (int64_t)llround(dur * 1000.0);
+                                  if (posMs == strongSelf.lastTickPosMs &&
+                                      durMs == strongSelf.lastTickDurMs) {
+                                    return;
+                                  }
+                                  strongSelf.lastTickPosMs = posMs;
+                                  strongSelf.lastTickDurMs = durMs;
+                                  char buf[128];
+                                  snprintf(
+                                      buf, sizeof(buf),
+                                      "{\"kind\":\"tick\",\"position\":%.3f,\"duration\":%.3f}",
+                                      pos, dur);
+                                  SPLPostEvent(strongSelf.handler, buf);
                                 }];
   }
   [self installRemoteCommands];

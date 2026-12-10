@@ -14,9 +14,20 @@
 @property(nonatomic, strong) CALayer *fillLayer;
 @property(nonatomic, strong) CALayer *thumbLayer;
 @property(nonatomic, assign) NSSize lastLayoutSize;
+@property(nonatomic, assign) CGFloat drawnFillWidth;
+@property(nonatomic, assign) CGFloat drawnTrackWidth;
+@property(nonatomic, assign) BOOL drawnActive;
 @end
 
 @implementation SaplingScrubber
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _drawnTrackWidth = -1.0;
+  }
+  return self;
+}
+
 - (NSSize)intrinsicContentSize {
   return NSMakeSize(NSViewNoIntrinsicMetric, 22.0);
 }
@@ -24,11 +35,13 @@
 - (void)ensureLayers {
   self.wantsLayer = YES;
   self.layer.masksToBounds = NO;
+  BOOL created = NO;
   if (self.grooveLayer == nil) {
     CALayer *gl = [CALayer layer];
     gl.cornerCurve = kCACornerCurveContinuous;
     [self.layer addSublayer:gl];
     self.grooveLayer = gl;
+    created = YES;
   }
   if (self.fillLayer == nil) {
     CALayer *fl = [CALayer layer];
@@ -36,6 +49,7 @@
     fl.cornerCurve = kCACornerCurveContinuous;
     [self.layer addSublayer:fl];
     self.fillLayer = fl;
+    created = YES;
   }
   if (self.thumbLayer == nil) {
     CALayer *tl = [CALayer layer];
@@ -49,6 +63,10 @@
     tl.shadowOffset = CGSizeMake(0.0, -1.0);
     [self.layer addSublayer:tl];
     self.thumbLayer = tl;
+    created = YES;
+  }
+  if (created) {
+    [self syncColors];
   }
 }
 
@@ -69,7 +87,7 @@
 }
 
 - (void)syncStateAnimated:(BOOL)animated isTick:(BOOL)isTick {
-  [self syncColors];
+  [self ensureLayers];
   CGFloat w = NSWidth(self.bounds);
   CGFloat h = NSHeight(self.bounds);
   if (w <= 0.0 || h <= 0.0) {
@@ -82,7 +100,19 @@
   CGFloat trackH = active ? 6.0 : 4.0;
   CGFloat midY = h * 0.5;
   double clamped = SPLClamp(self.fraction, 0.0, 1.0);
-  CGFloat fillW = trackW * (CGFloat)clamped;
+  CGFloat scale = (self.window != nil && self.window.backingScaleFactor > 0.0)
+                      ? self.window.backingScaleFactor
+                      : 2.0;
+  CGFloat fillW = round(trackW * (CGFloat)clamped * scale) / scale;
+
+  if ((isTick || !animated) && active == self.drawnActive &&
+      fabs(trackW - self.drawnTrackWidth) < 0.01 &&
+      fabs(fillW - self.drawnFillWidth) < (0.5 / scale)) {
+    return;
+  }
+  self.drawnFillWidth = fillW;
+  self.drawnTrackWidth = trackW;
+  self.drawnActive = active;
 
   CGRect grooveRect = CGRectMake(inset, midY - (trackH * 0.5), trackW, trackH);
   CGRect fillBounds = CGRectMake(0.0, 0.0, fillW, trackH);
@@ -178,6 +208,7 @@
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
+  [self syncColors];
   [self syncStateAnimated:NO isTick:NO];
 }
 
