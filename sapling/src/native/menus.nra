@@ -10,7 +10,11 @@ extern {
   @extern("SPLStatusItemSetTitle")
   function spl_status_item_set_title(handle: int, title: Ptr<u8>)
   @extern("SPLStatusItemSetSymbol")
-  function spl_status_item_set_symbol(handle: int, symbol_name: Ptr<u8>, tooltip: Ptr<u8>)
+  function spl_status_item_set_symbol(
+    handle: int,
+    symbol_name: Ptr<u8>,
+    accessibility_label: Ptr<u8>,
+  )
   @extern("SPLStatusItemSetCustomView")
   function spl_status_item_set_custom_view(status_handle: int, view_handle: int, fixed_width: f64)
   @extern("SPLStatusItemSetMenu")
@@ -58,11 +62,11 @@ export function statusItemSetTitle(handle: int, title: string) {
 }
 
 @trusted
-export function statusItemSetSymbol(handle: int, symbolName: string, tooltip: string) {
+export function statusItemSetSymbol(handle: int, symbolName: string, accessibilityLabel: string) {
   const cSymbol = Ffi.cstrOrEmpty(symbolName)
-  const cTooltip = Ffi.cstrOrEmpty(tooltip)
+  const cLabel = Ffi.cstrOrEmpty(accessibilityLabel)
   unsafe {
-    spl_status_item_set_symbol(handle, CStrings.pointer(cSymbol), CStrings.pointer(cTooltip))
+    spl_status_item_set_symbol(handle, CStrings.pointer(cSymbol), CStrings.pointer(cLabel))
   }
 }
 

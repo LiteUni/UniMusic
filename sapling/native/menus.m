@@ -57,7 +57,8 @@ void SPLStatusItemSetTitle(int64_t handle, const char *title) {
   }
 }
 
-void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName, const char *tooltip) {
+void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName,
+                            const char *accessibilityLabel) {
   id obj = SPLGetHandle(handle);
   if (![obj isKindOfClass:[NSStatusItem class]]) {
     return;
@@ -69,17 +70,16 @@ void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName, const char *
     return;
   }
   NSString *name = SPLStringFromUTF8(symbolName);
-  NSString *tipStr = SPLStringFromUTF8(tooltip);
-  NSString *tip = tipStr.length > 0 ? tipStr : nil;
   item.button.title = @"";
   if (name.length > 0) {
-    NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:tip];
+    NSString *label = SPLStringFromUTF8(accessibilityLabel);
+    NSImage *img = [NSImage imageWithSystemSymbolName:name
+                             accessibilityDescription:(label.length > 0 ? label : nil)];
     [img setTemplate:YES];
     item.button.image = img;
   } else {
     item.button.image = nil;
   }
-  item.button.toolTip = tip;
 }
 
 void SPLStatusItemSetCustomView(int64_t statusHandle, int64_t viewHandle, double fixedWidth) {

@@ -140,7 +140,7 @@ export function statusItem(
   escaping title: () => string uses alloc,
   escaping symbol: () => string uses alloc,
   attachedMenu: Menu,
-  tooltip: Option<() => string uses alloc> = None,
+  accessibilityLabel: Option<() => string uses alloc> = None,
   customView: Option<View> = None,
   customWidth: Option<() => f64 uses alloc> = None,
 ): StatusItem uses io, alloc {
@@ -152,12 +152,12 @@ export function statusItem(
     () => {
       const nextTitle = title()
       const nextSym = symbol()
-      const nextTip = match (tooltip) { Some(tipAcc) => tipAcc(), None => "" }
+      const nextLabel = match (accessibilityLabel) { Some(labelAcc) => labelAcc(), None => "" }
       const nextWidth = match (customWidth) { Some(widthAcc) => widthAcc(), None => 0.0 }
-      return #[nextTitle, nextSym, nextTip, nextWidth]
+      return #[nextTitle, nextSym, nextLabel, nextWidth]
     },
     (state) => {
-      const #[text, sym, tip, width] = state
+      const #[text, sym, label, width] = state
       if (customView is Some(view)) {
         if (width > 0.0) {
           Native.statusItemSetCustomView(handle, view.handle, width)
@@ -167,7 +167,7 @@ export function statusItem(
       if (text != "") {
         Native.statusItemSetTitle(handle, text)
       } else {
-        Native.statusItemSetSymbol(handle, sym, tip)
+        Native.statusItemSetSymbol(handle, sym, label)
       }
     },
   )

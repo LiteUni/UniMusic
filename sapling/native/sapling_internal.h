@@ -64,7 +64,7 @@ void SPLDialogShowAlert(const char *title, const char *message, const char *butt
 
 int64_t SPLStatusItemCreate(void);
 void SPLStatusItemSetTitle(int64_t handle, const char *title);
-void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName, const char *tooltip);
+void SPLStatusItemSetSymbol(int64_t handle, const char *symbolName, const char *accessibilityLabel);
 void SPLStatusItemSetCustomView(int64_t statusHandle, int64_t viewHandle, double fixedWidth);
 void SPLStatusItemSetMenu(int64_t handle, int64_t menuHandle);
 

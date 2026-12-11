@@ -275,7 +275,7 @@ export function buildStatusUI(
     title: () => "",
     symbol: () => "music.note",
     attachedMenu: rootMenu,
-    tooltip: Some(() => "UniMusic"),
+    accessibilityLabel: Some(() => "UniMusic"),
     customView: Some(lyric.view),
     customWidth: Some(lyric.width),
   )
