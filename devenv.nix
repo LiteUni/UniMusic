@@ -84,6 +84,7 @@ in {
       bash "$DEVENV_ROOT/scripts/dmg.sh"
     '';
     lint-all.exec = ''bash "$DEVENV_ROOT/scripts/lint-all.sh" "$@"'';
+    release.exec = ''bash "$DEVENV_ROOT/scripts/release.sh" "$@"'';
     test-all.exec = ''
       set -euo pipefail
       build-core
