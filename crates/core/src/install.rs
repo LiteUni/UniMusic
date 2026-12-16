@@ -98,7 +98,7 @@ impl Core {
         }
 
         let (plugin, mut granted_hosts) =
-            load_plugin_from_bytes(kind, bytes, HashMap::new(), &self.fetch_pool)?;
+            load_plugin_from_bytes(kind, bytes, HashMap::new(), &self.fetch_pool, &self.js_host)?;
         let mut meta = plugin.meta();
         let platform = meta.platform.clone();
         let declared_src_url = normalize_optional_http_url(meta.src_url.as_deref());
@@ -134,8 +134,13 @@ impl Core {
             Some(Arc::new(plugin))
         } else {
             drop(plugin);
-            let (reloaded, reloaded_hosts) =
-                load_plugin_from_bytes(kind, bytes, preserved_vars.clone(), &self.fetch_pool)?;
+            let (reloaded, reloaded_hosts) = load_plugin_from_bytes(
+                kind,
+                bytes,
+                preserved_vars.clone(),
+                &self.fetch_pool,
+                &self.js_host,
+            )?;
             granted_hosts = reloaded_hosts;
             meta = reloaded.meta();
             Some(Arc::new(reloaded))

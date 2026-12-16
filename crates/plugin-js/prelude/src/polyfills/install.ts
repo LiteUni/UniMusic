@@ -99,30 +99,15 @@ function installGlobals(): void {
   installTimerPolyfills()
 }
 
-function formatLogArg(value: unknown): string {
-  if (typeof value === 'string') {
-    return value
-  }
-  try {
-    return JSON.stringify(value) ?? ''
-  } catch {
-    return String(value)
-  }
-}
-
-function forwardConsoleLog(level: string): (...args: unknown[]) => void {
-  return (...args: unknown[]) => {
-    globalThis.__unimusic.log(level, args.map(formatLogArg).join(' '))
-  }
-}
+function noop(): void {}
 
 export function createConsoleShim(): ConsoleShim {
   return {
-    log: forwardConsoleLog('info'),
-    info: forwardConsoleLog('info'),
-    warn: forwardConsoleLog('warn'),
-    error: forwardConsoleLog('error'),
-    debug: forwardConsoleLog('debug'),
+    log: noop,
+    info: noop,
+    warn: noop,
+    error: noop,
+    debug: noop,
   }
 }
 

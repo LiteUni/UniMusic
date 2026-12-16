@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use plugin_js::FetchPool;
+use plugin_js::{FetchPool, JsHost};
 use plugin_types::MediaSourceResponse;
 
 use crate::cache::{AudioCache, CacheRequest};
@@ -17,6 +17,7 @@ use crate::types::{CacheStatsDto, Entry, PluginListItem, SubscriptionRecord, tra
 pub(crate) struct Core {
     pub(crate) plugins_dir: PathBuf,
     pub(crate) fetch_pool: FetchPool,
+    pub(crate) js_host: JsHost,
     pub(crate) cache: Arc<AudioCache>,
     pub(crate) entries: Mutex<Vec<Entry>>,
     pub(crate) subscriptions: Mutex<Vec<SubscriptionRecord>>,
@@ -27,6 +28,7 @@ impl Core {
         let plugins_dir = data_dir.join("plugins");
         let _ = fs::create_dir_all(&plugins_dir);
         let fetch_pool = FetchPool::new(4);
+        let js_host = JsHost::spawn(fetch_pool.clone());
         let cache = Arc::new(AudioCache::open(data_dir));
         let records = read_manifest(&plugins_dir);
         let mut subscriptions = read_subscriptions(&plugins_dir);
@@ -42,13 +44,19 @@ impl Core {
                     url: sub_url,
                 });
             }
-            entries.push(load_persisted_entry(&plugins_dir, record, &fetch_pool));
+            entries.push(load_persisted_entry(
+                &plugins_dir,
+                record,
+                &fetch_pool,
+                &js_host,
+            ));
         }
 
         let backfilled = subscriptions.len() != initial_sub_count;
         let core = Self {
             plugins_dir,
             fetch_pool,
+            js_host,
             cache,
             entries: Mutex::new(entries),
             subscriptions: Mutex::new(subscriptions),
@@ -137,7 +145,8 @@ impl Core {
 
         let bytes =
             fs::read(self.plugins_dir.join(&file)).map_err(|e| format!("read plugin file: {e}"))?;
-        let loaded_res = load_plugin_from_bytes(kind, &bytes, vars, &self.fetch_pool);
+        let loaded_res =
+            load_plugin_from_bytes(kind, &bytes, vars, &self.fetch_pool, &self.js_host);
 
         let mut guard = self.entries.lock().expect("core entries lock poisoned");
         let idx = guard

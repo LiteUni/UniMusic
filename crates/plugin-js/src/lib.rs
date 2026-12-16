@@ -7,7 +7,8 @@ mod host;
 mod worker;
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 pub use plugin_http::{FetchPool, default_tls_config};
@@ -15,44 +16,89 @@ pub use plugin_types::{
     LyricResponse, MediaSourceResponse, PluginMeta, SearchResponse, UserVariableDef,
 };
 use plugin_types::{decode_optional_lyric, decode_optional_media_source};
-use worker::{PluginMsg, spawn_plugin_worker};
+use worker::{HostMsg, spawn_host};
 
-pub struct JsPlugin {
-    meta: PluginMeta,
-    tx: mpsc::Sender<PluginMsg>,
+struct HostHandle {
+    tx: mpsc::Sender<HostMsg>,
+    next_id: AtomicU32,
     call_timeout: Duration,
 }
 
-impl JsPlugin {
-    /// # Errors
-    ///
-    /// Returns an error if the JavaScript source fails compilation or initialization
-    pub fn load(
-        source: &str,
-        user_vars: HashMap<String, String>,
-        fetch_pool: FetchPool,
-    ) -> Result<Self, String> {
-        Self::load_with_timeout(source, user_vars, fetch_pool, Duration::from_secs(30))
+impl HostHandle {
+    fn request<T>(
+        &self,
+        build: impl FnOnce(mpsc::Sender<Result<T, String>>) -> HostMsg,
+    ) -> Result<T, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(build(reply_tx))
+            .map_err(|_| "JS plugin host closed".to_owned())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "JS plugin host dropped reply".to_owned())?
+    }
+}
+
+impl Drop for HostHandle {
+    fn drop(&mut self) {
+        let _ = self.tx.send(HostMsg::Shutdown);
+    }
+}
+
+#[derive(Clone)]
+pub struct JsHost {
+    inner: Arc<HostHandle>,
+}
+
+impl JsHost {
+    #[must_use]
+    pub fn spawn(fetch_pool: FetchPool) -> Self {
+        Self::spawn_with_timeout(fetch_pool, Duration::from_secs(30))
+    }
+
+    #[must_use]
+    pub fn spawn_with_timeout(fetch_pool: FetchPool, call_timeout: Duration) -> Self {
+        let tx = spawn_host(fetch_pool, call_timeout);
+        Self {
+            inner: Arc::new(HostHandle {
+                tx,
+                next_id: AtomicU32::new(1),
+                call_timeout,
+            }),
+        }
     }
 
     /// # Errors
     ///
-    /// Returns an error if the plugin worker fails to spawn, initialize, or compile `source`
-    pub fn load_with_timeout(
+    /// Returns an error if serialization fails, the host closes, or the JavaScript source fails compilation
+    pub fn load(
+        &self,
         source: &str,
-        user_vars: HashMap<String, String>,
-        fetch_pool: FetchPool,
-        call_timeout: Duration,
-    ) -> Result<Self, String> {
-        let (meta, tx) =
-            spawn_plugin_worker(source.to_owned(), user_vars, fetch_pool, call_timeout)?;
-        Ok(Self {
+        user_vars: &HashMap<String, String>,
+    ) -> Result<JsPlugin, String> {
+        let user_vars_json = serde_json::to_string(user_vars).map_err(|e| e.to_string())?;
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let meta = self.inner.request(|reply| HostMsg::Load {
+            id,
+            source: source.to_owned(),
+            user_vars_json,
+            reply,
+        })?;
+        Ok(JsPlugin {
             meta,
-            tx,
-            call_timeout,
+            id,
+            host: self.clone(),
         })
     }
+}
 
+pub struct JsPlugin {
+    meta: PluginMeta,
+    id: u32,
+    host: JsHost,
+}
+
+impl JsPlugin {
     #[must_use]
     pub const fn meta(&self) -> &PluginMeta {
         &self.meta
@@ -60,23 +106,23 @@ impl JsPlugin {
 
     /// # Errors
     ///
-    /// Returns an error if the plugin worker has exited or fails to update variables
+    /// Returns an error if serialization fails, the host closes, or updating variables fails
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "preserves public API parity with WasmPlugin::set_user_variables"
+    )]
     pub fn set_user_variables(&self, vars: HashMap<String, String>) -> Result<(), String> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx
-            .send(PluginMsg::SetVariables {
-                vars,
-                reply: reply_tx,
-            })
-            .map_err(|_| "plugin worker closed".to_owned())?;
-        reply_rx
-            .recv()
-            .map_err(|_| "plugin worker dropped reply".to_owned())?
+        let user_vars_json = serde_json::to_string(&vars).map_err(|e| e.to_string())?;
+        self.host.inner.request(|reply| HostMsg::SetVariables {
+            id: self.id,
+            user_vars_json,
+            reply,
+        })
     }
 
     /// # Errors
     ///
-    /// Returns an error if serialization fails, the worker closes, or the JS call throws
+    /// Returns an error if serialization fails, the host closes, or the JS call throws
     #[expect(
         clippy::needless_pass_by_value,
         reason = "preserves public API parity with WasmPlugin::call_raw"
@@ -87,18 +133,13 @@ impl JsPlugin {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx
-            .send(PluginMsg::Call {
-                method: method.to_owned(),
-                args_json,
-                timeout: self.call_timeout,
-                reply: reply_tx,
-            })
-            .map_err(|_| "plugin worker closed".to_owned())?;
-        reply_rx
-            .recv()
-            .map_err(|_| "plugin worker dropped reply".to_owned())?
+        self.host.inner.request(|reply| HostMsg::Call {
+            id: self.id,
+            method: method.to_owned(),
+            args_json,
+            timeout: self.host.inner.call_timeout,
+            reply,
+        })
     }
 
     /// # Errors
@@ -169,6 +210,6 @@ impl JsPlugin {
 
 impl Drop for JsPlugin {
     fn drop(&mut self) {
-        let _ = self.tx.send(PluginMsg::Shutdown);
+        let _ = self.host.inner.tx.send(HostMsg::Unload { id: self.id });
     }
 }

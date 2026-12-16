@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -28,23 +27,6 @@ pub(crate) fn run_jobs_bounded(
     res
 }
 
-pub(crate) fn set_user_vars(
-    runtime: &Runtime,
-    context: &Context,
-    vars: &HashMap<String, String>,
-) -> Result<(), RuntimeError> {
-    let global = context.global_object()?;
-    let obj = context.new_object()?;
-    for (k, v) in vars {
-        let key = runtime.intern_property_key(k)?;
-        let val = JsString::try_from_utf8(v)?;
-        context.set_property(&obj, &key, Value::String(val))?;
-    }
-    let prop = runtime.intern_property_key("__unimusic_user_vars")?;
-    context.set_property(&global, &prop, Value::Object(obj))?;
-    Ok(())
-}
-
 pub(crate) fn lookup_global_callable(
     runtime: &Runtime,
     context: &Context,
@@ -71,13 +53,25 @@ pub(crate) fn lookup_global_callable(
 pub(crate) fn compile_plugin(
     runtime: &Runtime,
     context: &Context,
+    compile_fn: &CallableRef,
+    id: u32,
     source: &str,
+    user_vars_json: &str,
 ) -> Result<PluginMeta, String> {
-    let compile_fn = lookup_global_callable(runtime, context, "__unimusic_compile")?;
     let js_source =
         JsString::try_from_utf8(source).map_err(|err| format_runtime_error(runtime, err))?;
+    let js_vars = JsString::try_from_utf8(user_vars_json)
+        .map_err(|err| format_runtime_error(runtime, err))?;
     let value = context
-        .call(&compile_fn, Value::Undefined, &[Value::String(js_source)])
+        .call(
+            compile_fn,
+            Value::Undefined,
+            &[
+                Value::Float(f64::from(id)),
+                Value::String(js_source),
+                Value::String(js_vars),
+            ],
+        )
         .map_err(|err| format_runtime_error(runtime, err))?;
     let json = context
         .to_js_string(&value)
@@ -86,10 +80,34 @@ pub(crate) fn compile_plugin(
     serde_json::from_str(&json).map_err(|err| format!("invalid compiled metadata: {err}"))
 }
 
+pub(crate) fn set_plugin_variables(
+    runtime: &Runtime,
+    context: &Context,
+    set_vars_fn: &CallableRef,
+    id: u32,
+    user_vars_json: &str,
+) -> Result<(), String> {
+    let js_vars = JsString::try_from_utf8(user_vars_json)
+        .map_err(|err| format_runtime_error(runtime, err))?;
+    context
+        .call(
+            set_vars_fn,
+            Value::Undefined,
+            &[Value::Float(f64::from(id)), Value::String(js_vars)],
+        )
+        .map_err(|err| format_runtime_error(runtime, err))?;
+    Ok(())
+}
+
+pub(crate) fn unload_plugin(context: &Context, unload_fn: &CallableRef, id: u32) {
+    let _ = context.call(unload_fn, Value::Undefined, &[Value::Float(f64::from(id))]);
+}
+
 pub(crate) fn invoke_plugin_method(
     runtime: &Runtime,
     context: &Context,
     call_fn: &CallableRef,
+    id: u32,
     method: &str,
     args_json: &str,
 ) -> Result<ObjectRef, String> {
@@ -101,7 +119,11 @@ pub(crate) fn invoke_plugin_method(
         .call(
             call_fn,
             Value::Undefined,
-            &[Value::String(js_method), Value::String(js_args)],
+            &[
+                Value::Float(f64::from(id)),
+                Value::String(js_method),
+                Value::String(js_args),
+            ],
         )
         .map_err(|err| format_runtime_error(runtime, err))?
     else {

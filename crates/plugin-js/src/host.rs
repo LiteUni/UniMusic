@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -8,20 +8,10 @@ use quickjs_oxide_host::SystemHost;
 pub(crate) struct PluginHost {
     pub(crate) system: SystemHost,
     pub(crate) deadline: Rc<Cell<Option<Instant>>>,
-    pub(crate) logs: Rc<RefCell<Vec<String>>>,
 }
 
 impl Host for PluginHost {
-    fn write(&mut self, _stream: Stream, text: &[u8]) {
-        let line = String::from_utf8_lossy(text).trim_end().to_owned();
-        if !line.is_empty() {
-            let mut list = self.logs.borrow_mut();
-            if list.len() >= 128 {
-                list.remove(0);
-            }
-            list.push(line);
-        }
-    }
+    fn write(&mut self, _stream: Stream, _text: &[u8]) {}
 
     fn now_ms(&mut self) -> f64 {
         self.system.now_ms()

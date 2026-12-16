@@ -1,28 +1,24 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use plugin_js::{FetchPool, JsPlugin};
+use plugin_js::{FetchPool, JsHost};
 
 #[test]
 fn rejects_plugin_without_platform() {
     let pool = FetchPool::new(1);
-    let res = JsPlugin::load(
-        "module.exports = { version: '1.0.0' };",
-        HashMap::new(),
-        pool,
-    );
+    let res = JsHost::spawn(pool).load("module.exports = { version: '1.0.0' };", &HashMap::new());
     assert!(res.is_err());
 }
 
 #[test]
 fn returns_err_when_plugin_method_throws() {
     let pool = FetchPool::new(1);
-    let plugin = JsPlugin::load(
-        "module.exports = { platform: 'ErrTest', async search() { throw new Error('boom'); } };",
-        HashMap::new(),
-        pool,
-    )
-    .expect("load");
+    let plugin = JsHost::spawn(pool)
+        .load(
+            "module.exports = { platform: 'ErrTest', async search() { throw new Error('boom'); } };",
+            &HashMap::new(),
+        )
+        .expect("load");
     let err = plugin
         .search("x", 1, "music")
         .expect_err("expected thrown error");
@@ -33,8 +29,9 @@ fn returns_err_when_plugin_method_throws() {
 #[test]
 fn omits_stack_trace_from_rejected_axios_errors() {
     let pool = FetchPool::new(1);
-    let plugin = JsPlugin::load(
-        r#"
+    let plugin = JsHost::spawn(pool)
+        .load(
+            r#"
         const axios = require("axios");
         module.exports = {
             platform: "AxiosErrTest",
@@ -43,10 +40,9 @@ fn omits_stack_trace_from_rejected_axios_errors() {
             },
         };
         "#,
-        HashMap::new(),
-        pool,
-    )
-    .expect("load");
+            &HashMap::new(),
+        )
+        .expect("load");
     let err = plugin
         .search("x", 1, "music")
         .expect_err("expected thrown error");
@@ -55,26 +51,24 @@ fn omits_stack_trace_from_rejected_axios_errors() {
 
 #[test]
 fn enforces_timeout_on_hung_promise_and_infinite_loop() {
-    let pool = FetchPool::new(1);
-    let hung = JsPlugin::load_with_timeout(
-        "module.exports = { platform: 'HangAsync', search() { return new Promise(() => {}); } };",
-        HashMap::new(),
-        pool.clone(),
-        Duration::from_millis(120),
-    )
-    .expect("load hung");
+    let host = JsHost::spawn_with_timeout(FetchPool::new(1), Duration::from_millis(120));
+    let hung = host
+        .load(
+            "module.exports = { platform: 'HangAsync', search() { return new Promise(() => {}); } };",
+            &HashMap::new(),
+        )
+        .expect("load hung");
     let err = hung
         .search("x", 1, "music")
         .expect_err("expected hung timeout error");
     assert!(err.contains("timed out"), "unexpected error: {err}");
 
-    let spin = JsPlugin::load_with_timeout(
-        "module.exports = { platform: 'SpinSync', search() { while (true) {} } };",
-        HashMap::new(),
-        pool,
-        Duration::from_millis(120),
-    )
-    .expect("load spin");
+    let spin = host
+        .load(
+            "module.exports = { platform: 'SpinSync', search() { while (true) {} } };",
+            &HashMap::new(),
+        )
+        .expect("load spin");
     let err = spin
         .search("x", 1, "music")
         .expect_err("expected spin interrupt error");
@@ -99,7 +93,9 @@ module.exports = {
     },
 };
 "#;
-    let plugin = JsPlugin::load(src, HashMap::new(), pool).expect("load shadowed script");
+    let plugin = JsHost::spawn(pool)
+        .load(src, &HashMap::new())
+        .expect("load shadowed script");
     let res = plugin.search("ok", 1, "music").expect("search");
     assert_eq!(res.data[0]["title"], "ok-1-shadow-1");
 }
@@ -108,7 +104,7 @@ module.exports = {
 fn rejects_lx_music_script_with_clear_message() {
     let pool = FetchPool::new(1);
     let src = "const { EVENT_NAMES, request, on, send, utils, env } = globalThis.lx;";
-    let Err(err) = JsPlugin::load(src, HashMap::new(), pool) else {
+    let Err(err) = JsHost::spawn(pool).load(src, &HashMap::new()) else {
         panic!("expected LX script to be rejected");
     };
     assert!(
@@ -139,7 +135,9 @@ module.exports = {
     },
 };
 "#;
-    let plugin = JsPlugin::load(src, HashMap::new(), pool).expect("load ProEnvTest");
+    let plugin = JsHost::spawn(pool)
+        .load(src, &HashMap::new())
+        .expect("load ProEnvTest");
     let lyric = plugin
         .get_lyric(&serde_json::json!({ "id": "1" }))
         .expect("get_lyric")
@@ -162,7 +160,9 @@ module.exports = {
     },
 };
 "#;
-    let plugin = JsPlugin::load(src, HashMap::new(), pool).expect("load QualityTest");
+    let plugin = JsHost::spawn(pool)
+        .load(src, &HashMap::new())
+        .expect("load QualityTest");
     assert_eq!(
         plugin.meta().supported_qualities,
         vec!["128k", "320k", "flac", "master"]
@@ -187,4 +187,56 @@ module.exports = {
         .expect("fallback on thrown error")
         .expect("source some");
     assert_eq!(s2.url, "http://example.com/2/320k.mp3");
+}
+
+#[test]
+fn plugins_on_one_host_keep_separate_state() {
+    let host = JsHost::spawn(FetchPool::new(1));
+    let src_for = |platform: &str| {
+        format!(
+            r#"
+module.exports = {{
+    platform: "{platform}",
+    async search() {{
+        return {{
+            isEnd: true,
+            data: [{{ id: "1", title: env.getUserVariables().name ?? "", artist: "T" }}],
+        }};
+    }},
+}};
+"#
+        )
+    };
+
+    let vars_a = HashMap::from([("name".to_owned(), "alpha".to_owned())]);
+    let vars_b = HashMap::from([("name".to_owned(), "beta".to_owned())]);
+    let plugin_a = host.load(&src_for("PluginA"), &vars_a).expect("load A");
+    let plugin_b = host.load(&src_for("PluginB"), &vars_b).expect("load B");
+
+    assert_eq!(
+        plugin_a.search("q", 1, "music").expect("search A").data[0]["title"],
+        "alpha"
+    );
+    assert_eq!(
+        plugin_b.search("q", 1, "music").expect("search B").data[0]["title"],
+        "beta"
+    );
+
+    plugin_a
+        .set_user_variables(HashMap::from([("name".to_owned(), "gamma".to_owned())]))
+        .expect("update A vars");
+    assert_eq!(
+        plugin_a.search("q", 1, "music").expect("search A2").data[0]["title"],
+        "gamma"
+    );
+    assert_eq!(
+        plugin_b.search("q", 1, "music").expect("search B2").data[0]["title"],
+        "beta"
+    );
+
+    drop(plugin_a);
+    assert_eq!(
+        plugin_b.search("q", 1, "music").expect("search B3").data[0]["title"],
+        "beta"
+    );
 }

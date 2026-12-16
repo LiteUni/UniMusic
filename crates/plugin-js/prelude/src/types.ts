@@ -2,7 +2,6 @@ export interface UnimusicHostBridge {
   fetch: (requestJson: string) => Promise<string>
   setTimeout: (callback: () => void, delayMs: number, repeat: boolean) => number
   clearTimer: (timerId: number) => void
-  log: (level: string, text: string) => void
   textDecode: (hexBytes: string, label: string) => string
 }
 

@@ -1,4 +1,4 @@
-import type { ConsoleShim, PluginDefinition, PluginMethodHandler } from '../types.ts'
+import type { ConsoleShim, PluginDefinition, PluginMethodHandler, QualityRuntimeConfig } from '../types.ts'
 import type { PluginRequire } from './modules.ts'
 import { createConsoleShim } from '../polyfills/install.ts'
 import { isRecord, isUnknownArray } from '../types.ts'
@@ -99,11 +99,45 @@ function normalizeMediaItems(items: unknown, platform: string): Record<string, u
   return items.filter(hasValidId).map(item => normalizeMediaItem(item, platform))
 }
 
-function createPluginEnv(): PluginEnv {
+interface PluginUserState {
+  userVariables: Record<string, string>
+}
+
+interface LoadedPlugin {
+  definition: PluginDefinition
+  qualityConfig: QualityRuntimeConfig
+  state: PluginUserState
+}
+
+const loadedPlugins = new Map<number, LoadedPlugin>()
+
+function parseUserVariables(userVariablesJson: string): Record<string, string> {
+  const parsed: unknown = JSON.parse(userVariablesJson)
+  if (!isRecord(parsed)) {
+    return {}
+  }
+  const variables: Record<string, string> = {}
+  for (const [key, value] of Object.entries(parsed)) {
+    if (typeof value === 'string') {
+      variables[key] = value
+    }
+  }
+  return variables
+}
+
+function getLoadedPlugin(id: number): LoadedPlugin {
+  const loaded = loadedPlugins.get(id)
+  if (loaded === undefined) {
+    throw new Error('Plugin not loaded')
+  }
+  return loaded
+}
+
+function createPluginEnv(state: PluginUserState): PluginEnv {
   const env: PluginEnv = {
-    getUserVariables: () => ({ ...globalThis.__unimusic_user_vars }),
+    getUserVariables: () => ({ ...state.userVariables }),
     get userVariables(): Record<string, string> {
-      return { ...globalThis.__unimusic_user_vars }
+      return { ...state.userVariables }
     },
     appVersion: '0.1.2',
     os: 'macos',
@@ -198,8 +232,8 @@ function normalizeCallResult(method: string, rawResult: unknown, platform: strin
   return rawResult ?? null
 }
 
-function evaluatePluginModule(source: string): unknown {
-  const env = createPluginEnv()
+function evaluatePluginModule(source: string, state: PluginUserState): unknown {
+  const env = createPluginEnv(state)
   const moduleObject: { exports: unknown } = { exports: {} }
   const processObject = {
     platform: env.os,
@@ -249,8 +283,11 @@ function isPluginDefinition(value: unknown): value is PluginDefinition {
   return isRecord(value) && typeof value.platform === 'string' && value.platform !== ''
 }
 
-export function compilePlugin(source: string): string {
-  const pluginDefinition = evaluatePluginModule(source)
+export function compilePlugin(id: number, source: string, userVariablesJson: string): string {
+  const state: PluginUserState = {
+    userVariables: parseUserVariables(userVariablesJson),
+  }
+  const pluginDefinition = evaluatePluginModule(source, state)
   if (!isPluginDefinition(pluginDefinition)) {
     throw new Error('Plugin missing valid platform string')
   }
@@ -261,11 +298,14 @@ export function compilePlugin(source: string): string {
     isLegacyQuality = true
     supportedQualities = [...defaultProQualities]
   }
-  globalThis.__unimusic_plugin = pluginDefinition
-  globalThis.__unimusic_quality_cfg = {
-    legacy: isLegacyQuality,
-    supported: supportedQualities,
-  }
+  loadedPlugins.set(id, {
+    definition: pluginDefinition,
+    qualityConfig: {
+      legacy: isLegacyQuality,
+      supported: supportedQualities,
+    },
+    state,
+  })
   const { supportedSearchType, userVariables } = pluginDefinition
   const meta: PluginMetaOutput = {
     platform: pluginDefinition.platform,
@@ -282,11 +322,16 @@ export function compilePlugin(source: string): string {
   return JSON.stringify(meta)
 }
 
-export async function callPlugin(method: string, argsJson: string): Promise<string> {
-  const pluginDefinition = globalThis.__unimusic_plugin
-  if (pluginDefinition === undefined) {
-    throw new Error('Plugin not loaded')
-  }
+export function setPluginVariables(id: number, userVariablesJson: string): void {
+  getLoadedPlugin(id).state.userVariables = parseUserVariables(userVariablesJson)
+}
+
+export function unloadPlugin(id: number): void {
+  loadedPlugins.delete(id)
+}
+
+export async function callPlugin(id: number, method: string, argsJson: string): Promise<string> {
+  const { definition: pluginDefinition, qualityConfig } = getLoadedPlugin(id)
   const parsed: unknown = JSON.parse(argsJson !== '' ? argsJson : '[]')
   const args = isUnknownArray(parsed) ? parsed : []
   const handler = resolveMethod(pluginDefinition, method)
@@ -302,10 +347,6 @@ export async function callPlugin(method: string, argsJson: string): Promise<stri
     args[2] = 'sheet'
   }
   if (method === 'getMediaSource') {
-    const qualityConfig = globalThis.__unimusic_quality_cfg ?? {
-      legacy: false,
-      supported: [],
-    }
     const media = await invokeGetMediaSource({
       pluginDefinition,
       handler,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use plugin_js::{FetchPool, JsPlugin};
+use plugin_js::{FetchPool, JsHost};
 use tiny_http::{Header, Response, Server};
 
 const MOCK_SOURCE: &str = include_str!("fixtures/mock-source.js");
@@ -86,7 +86,9 @@ fn mock_source_runs_full_musicfree_contract() {
     vars.insert("apiBase".to_owned(), srv.base_url.clone());
     vars.insert("token".to_owned(), "secret-42".to_owned());
 
-    let plugin = JsPlugin::load(MOCK_SOURCE, vars, pool).expect("load mock-source");
+    let plugin = JsHost::spawn(pool)
+        .load(MOCK_SOURCE, &vars)
+        .expect("load mock-source");
     let meta = plugin.meta();
     assert_eq!(meta.platform, "MockSource");
     assert_eq!(meta.version.as_deref(), Some("1.2.3"));
@@ -168,7 +170,9 @@ module.exports = {{
 "#
     );
 
-    let plugin = JsPlugin::load(&src, HashMap::new(), pool).expect("load ChainTest");
+    let plugin = JsHost::spawn(pool)
+        .load(&src, &HashMap::new())
+        .expect("load ChainTest");
     let res = plugin.search("test", 1, "music").expect("chained search");
     assert_eq!(res.data.len(), 1);
     assert_eq!(res.data[0]["title"], "first|p1:nested,p2|last");
@@ -204,7 +208,9 @@ module.exports = {{
 "#
     );
 
-    let plugin = JsPlugin::load(&src, HashMap::new(), pool).expect("load CompatTest");
+    let plugin = JsHost::spawn(pool)
+        .load(&src, &HashMap::new())
+        .expect("load CompatTest");
     let res = plugin.search("hello", 1, "music").expect("compat search");
     assert_eq!(res.data.len(), 1);
     assert_eq!(res.data[0]["title"], "Rock & Roll");

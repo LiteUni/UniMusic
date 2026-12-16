@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use plugin_js::{FetchPool, JsPlugin};
+use plugin_js::{FetchPool, JsHost, JsPlugin};
 use plugin_types::{LyricResponse, MediaSourceResponse, PluginMeta, SearchResponse};
 use plugin_wasm::WasmPlugin;
 
@@ -98,12 +98,13 @@ pub(crate) fn load_plugin_from_bytes(
     bytes: &[u8],
     vars: HashMap<String, String>,
     fetch_pool: &FetchPool,
+    js_host: &JsHost,
 ) -> Result<(LoadedPlugin, Option<Vec<String>>), String> {
     match kind {
         PluginKind::Js => {
             let source =
                 std::str::from_utf8(bytes).map_err(|e| format!("JS plugin is not UTF-8: {e}"))?;
-            let plugin = JsPlugin::load(source, vars, fetch_pool.clone())?;
+            let plugin = js_host.load(source, &vars)?;
             Ok((LoadedPlugin::Js(Box::new(plugin)), None))
         }
         PluginKind::Wasm => {
@@ -124,6 +125,7 @@ pub(crate) fn load_persisted_entry(
     plugins_dir: &Path,
     mut record: PersistedPlugin,
     fetch_pool: &FetchPool,
+    js_host: &JsHost,
 ) -> Entry {
     if !record.enabled {
         return Entry {
@@ -135,8 +137,13 @@ pub(crate) fn load_persisted_entry(
     let path = plugins_dir.join(&record.file);
     match fs::read(&path) {
         Ok(bytes) => {
-            match load_plugin_from_bytes(record.kind, &bytes, record.variables.clone(), fetch_pool)
-            {
+            match load_plugin_from_bytes(
+                record.kind,
+                &bytes,
+                record.variables.clone(),
+                fetch_pool,
+                js_host,
+            ) {
                 Ok((plugin, hosts)) => {
                     let meta = plugin.meta();
                     apply_meta_to_record(&mut record, &meta);

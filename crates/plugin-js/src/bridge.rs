@@ -11,7 +11,7 @@ use quickjs_oxide::engine::api::core::{
     Scope, Value,
 };
 
-use crate::worker::PluginMsg;
+use crate::worker::HostMsg;
 
 pub(crate) struct TimerEntry {
     pub(crate) callback: CallableRef,
@@ -20,11 +20,10 @@ pub(crate) struct TimerEntry {
 
 pub(crate) struct BridgeState<'a> {
     pub(crate) fetch_pool: &'a FetchPool,
-    pub(crate) msg_tx: &'a mpsc::Sender<PluginMsg>,
+    pub(crate) msg_tx: &'a mpsc::Sender<HostMsg>,
     pub(crate) pending_fetches: &'a Rc<RefCell<HashMap<u64, PromiseCapability>>>,
     pub(crate) pending_timers: &'a Rc<RefCell<HashMap<u64, TimerEntry>>>,
     pub(crate) next_id: &'a Rc<Cell<u64>>,
-    pub(crate) logs: &'a Rc<RefCell<Vec<String>>>,
 }
 
 pub(crate) fn install_host_bridge(
@@ -37,7 +36,6 @@ pub(crate) fn install_host_bridge(
 
     register_fetch(context, &bridge, state)?;
     register_timers(context, &bridge, state)?;
-    register_log(context, &bridge, state)?;
     register_text_decode(context, &bridge)?;
 
     let key = runtime.intern_property_key("__unimusic")?;
@@ -80,7 +78,7 @@ fn register_fetch(
                         r#"{{"status":0,"statusText":"","headers":{{}},"bodyBase64":"","error":"{e}"}}"#
                     )
                 });
-                let _ = tx_reply.send(PluginMsg::FetchDone { req_id, json });
+                let _ = tx_reply.send(HostMsg::FetchDone { req_id, json });
             }) {
                 fetches_ref.borrow_mut().remove(&req_id);
                 return Err(scope.throw_error(NativeErrorKind::Internal, &err));
@@ -126,7 +124,7 @@ fn register_timers(
                     if flag.load(Ordering::Relaxed) {
                         break;
                     }
-                    if tx.send(PluginMsg::TimerFired { timer_id, repeat }).is_err() || !repeat {
+                    if tx.send(HostMsg::TimerFired { timer_id, repeat }).is_err() || !repeat {
                         break;
                     }
                 }
@@ -156,24 +154,6 @@ fn register_timers(
                     entry.cancelled.store(true, Ordering::Relaxed);
                 }
             }
-            Ok(())
-        },
-    )?;
-    Ok(())
-}
-
-fn register_log(
-    context: &Context,
-    bridge: &ObjectRef,
-    state: &BridgeState<'_>,
-) -> Result<(), RuntimeError> {
-    let logs_ref = Rc::clone(state.logs);
-    context.define_function(
-        bridge,
-        "log",
-        2,
-        move |_: &mut Scope<'_>, level: String, text: String| {
-            logs_ref.borrow_mut().push(format!("[{level}] {text}"));
             Ok(())
         },
     )?;
