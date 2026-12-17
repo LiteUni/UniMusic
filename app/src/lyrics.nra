@@ -1,0 +1,22 @@
+import * as Parser from "app/lyrics/parser"
+import * as Timeline from "app/lyrics/timeline"
+
+export type LyricWord = Parser.LyricWord
+export type LyricLine = Parser.LyricLine
+export type StatusLyricFrame = Timeline.StatusLyricFrame
+
+export function parseLrc(rawLrc: string, rawTranslation: string = ""): Array<LyricLine> uses alloc {
+  return Parser.parseLrc(rawLrc, rawTranslation)
+}
+
+export function findLineIndex(lines: Array<LyricLine>, positionMs: int): Option<int> {
+  return Timeline.findLineIndex(lines, positionMs)
+}
+
+export function computeStatusLyricFrame(
+  lines: Array<LyricLine>,
+  positionMs: int,
+  showTranslation: bool,
+): StatusLyricFrame uses alloc {
+  return Timeline.computeStatusLyricFrame(lines, positionMs, showTranslation)
+}

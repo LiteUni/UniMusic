@@ -1,0 +1,213 @@
+import * as Catalog from "app/core/catalog"
+import * as Plugins from "app/core/plugins"
+import {
+  CacheStats,
+  DownloadOutcome,
+  LyricData,
+  MediaSource,
+  PluginInfo,
+  SearchChunk,
+  SubscriptionInfo,
+  SubscriptionSyncResult,
+  TopListGroup,
+  TopListItem,
+  Track,
+  VarEntry,
+} from "app/types"
+import { Scope } from "sapling/ui"
+
+export function init(dataDir: string) {
+  Plugins.init(dataDir)
+}
+
+export function search(
+  requestScope: Scope,
+  platform: string,
+  query: string,
+  page: int,
+  searchType: string,
+  escaping onChunk: (result: Result<SearchChunk, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.search(requestScope, platform, query, page, searchType, onChunk)
+}
+
+export function getMediaSource(
+  ui: Scope,
+  track: Track,
+  quality: string,
+  escaping onDone: (result: Result<Option<MediaSource>, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.getMediaSource(ui, track, quality, onDone)
+}
+
+export function getLyric(
+  ui: Scope,
+  track: Track,
+  escaping onDone: (result: Result<Option<LyricData>, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.getLyric(ui, track, onDone)
+}
+
+export function getTopLists(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<TopListGroup>, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.getTopLists(ui, platform, onDone)
+}
+
+export function getTopListDetail(
+  ui: Scope,
+  item: TopListItem,
+  page: int,
+  escaping onDone: (result: Result<SearchChunk, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.getTopListDetail(ui, item, page, onDone)
+}
+
+export function importPlaylist(
+  ui: Scope,
+  platform: string,
+  urlOrId: string,
+  escaping onDone: (result: Result<Array<Track>, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.importPlaylist(ui, platform, urlOrId, onDone)
+}
+
+export function downloadTrack(
+  ui: Scope,
+  track: Track,
+  quality: string,
+  destDir: string,
+  escaping onDone: (result: Result<DownloadOutcome, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.downloadTrack(ui, track, quality, destDir, onDone)
+}
+
+export function getCacheStats(
+  ui: Scope,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.getCacheStats(ui, onDone)
+}
+
+export function setCacheMaxBytes(
+  ui: Scope,
+  maxBytes: int,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.setCacheMaxBytes(ui, maxBytes, onDone)
+}
+
+export function clearCache(
+  ui: Scope,
+  escaping onDone: (result: Result<CacheStats, string>) => void uses (io, alloc),
+) uses alloc {
+  Catalog.clearCache(ui, onDone)
+}
+
+export function listPlugins(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.listPlugins(ui, onDone)
+}
+
+export function installPlugin(
+  ui: Scope,
+  urlOrPath: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.installPlugin(ui, urlOrPath, onDone)
+}
+
+export function setPluginEnabled(
+  ui: Scope,
+  platform: string,
+  enabled: bool,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.setPluginEnabled(ui, platform, enabled, onDone)
+}
+
+export function removePlugin(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.removePlugin(ui, platform, onDone)
+}
+
+export function updatePlugin(
+  ui: Scope,
+  platform: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.updatePlugin(ui, platform, onDone)
+}
+
+export function updateAllPlugins(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.updateAllPlugins(ui, onDone)
+}
+
+export function setPluginVariables(
+  ui: Scope,
+  platform: string,
+  vars: Array<VarEntry>,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.setPluginVariables(ui, platform, vars, onDone)
+}
+
+export function setPluginQuality(
+  ui: Scope,
+  platform: string,
+  quality: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.setPluginQuality(ui, platform, quality, onDone)
+}
+
+export function movePlugin(
+  ui: Scope,
+  platform: string,
+  newIndex: int,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.movePlugin(ui, platform, newIndex, onDone)
+}
+
+export function listSubscriptions(
+  ui: Scope,
+  escaping onDone: (result: Result<Array<SubscriptionInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.listSubscriptions(ui, onDone)
+}
+
+export function addSubscription(
+  ui: Scope,
+  name: string,
+  url: string,
+  escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.addSubscription(ui, name, url, onDone)
+}
+
+export function removeSubscription(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<Array<SubscriptionInfo>, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.removeSubscription(ui, url, onDone)
+}
+
+export function syncSubscriptions(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
+) uses alloc {
+  Plugins.syncSubscriptions(ui, url, onDone)
+}

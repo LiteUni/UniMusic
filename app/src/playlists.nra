@@ -5,7 +5,7 @@ import * as Json from "std/json"
 import * as Path from "std/path"
 import * as Str from "std/string"
 import * as Test from "std/test"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import { Playlist, PlaylistsData, Track } from "app/types"
 
 export function loadPlaylists(dataDir: string): PlaylistsData uses io, alloc {

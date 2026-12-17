@@ -1,6 +1,6 @@
-import * as PluginsCore from "app/core/plugins"
+import * as Core from "app/core"
 import * as Hotkey from "app/hotkey"
-import * as Storage from "app/library/storage"
+import * as Library from "app/library"
 import * as Native from "app/native"
 import * as Events from "app/player/events"
 import * as LibraryActions from "app/player/library_actions"
@@ -36,11 +36,11 @@ export function run(_args: Array<string>): int {
   )
 
   const dataDir = Native.dataDir()
-  PluginsCore.init(dataDir)
+  Core.init(dataDir)
 
-  let initialSettings = Storage.loadSettings(dataDir)
+  let initialSettings = Library.loadSettings(dataDir)
   initialSettings.launchAtLogin = Native.launchAtLoginGet()
-  const initialLibrary = Storage.loadLibrary(dataDir)
+  const initialLibrary = Library.loadLibrary(dataDir)
   const initialPlaylists = Playlists.loadPlaylists(dataDir)
 
   const ui = Ui.root((s) => {

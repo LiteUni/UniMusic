@@ -66,3 +66,8 @@ allow_attributes_without_reason = "deny"
 multiple_crate_versions = "allow"
 # Contradicts rustc::unreachable_pub in multi-module crates
 redundant_pub_crate = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

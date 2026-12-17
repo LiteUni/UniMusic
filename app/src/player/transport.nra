@@ -3,10 +3,10 @@ import * as Cells from "std/cell"
 import * as Float from "std/float"
 import * as Fs from "std/fs"
 import * as Random from "std/random"
-import * as Catalog from "app/core/catalog"
+import * as Core from "app/core"
 import * as Errors from "app/errors"
-import * as Library from "app/library/tracks"
-import * as Parser from "app/lyrics/parser"
+import * as Library from "app/library"
+import * as Lyrics from "app/lyrics"
 import * as Native from "app/native"
 import * as Fallback from "app/player/fallback"
 import * as LibraryActions from "app/player/library_actions"
@@ -64,7 +64,7 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
     const stLocal = copy(state)
     Native.readLocalLyricAsync(state.scope, track.id, (localLrc) => {
       if (Cells.get(stLocal.playback.requestSeq) == mySeq && localLrc != "") {
-        stLocal.playback.setLyricLines(Parser.parseLrc(localLrc, ""))
+        stLocal.playback.setLyricLines(Lyrics.parseLrc(localLrc, ""))
       }
     })
     return
@@ -79,7 +79,7 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
     track.platform,
   )
   state.playback.setActiveQuality(quality)
-  Catalog.getMediaSource(
+  Core.getMediaSource(
     state.scope,
     copy(track),
     quality,
@@ -350,7 +350,7 @@ export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses
   const wasPaused = !state.playback.isPlaying()
   const mySeq = State.bumpRequestSeq(state.playback.requestSeq)
   const st = copy(state)
-  Catalog.getMediaSource(
+  Core.getMediaSource(
     state.scope,
     copy(track),
     targetQuality,

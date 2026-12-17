@@ -2,6 +2,10 @@ name: Build
 
 on:
   push:
+    branches:
+      - '**'
+    tags:
+      - 'app/v*'
   pull_request:
   workflow_dispatch:
 
@@ -10,15 +14,101 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   checks:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/app/v')
     uses: ./.github/workflows/check.yml
+
+  select-mode:
+    name: Select Mode
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      app-version: ${{ steps.mode.outputs.app-version }}
+      app-tag: ${{ steps.mode.outputs.app-tag }}
+    steps:
+      - name: Checkout
+        if: github.ref == 'refs/heads/main'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Select mode
+        id: mode
+        run: |
+          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            bash scripts/release-mode.sh
+          elif [[ "${GITHUB_REF}" == refs/tags/app/v* ]]; then
+            version="${GITHUB_REF_NAME#app/v}"
+            {
+              echo "mode=none"
+              echo "app-version=${version}"
+              echo "app-tag=${GITHUB_REF_NAME}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "mode=none"
+              echo "app-version="
+              echo "app-tag="
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  version:
+    name: Version Packages
+    needs: [select-mode, checks]
+    if: github.ref == 'refs/heads/main' && needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-cache.service.mzwing.eu.org
+            extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk=
+
+      - name: Version packages with narrac changeset
+        run: |
+          nur_rev="$(jq -r '.nodes["nur-packages"].locked.rev' devenv.lock)"
+          nix shell "github:mzwing/nur-packages/${nur_rev}#narra" -c narrac changeset version | tee "$RUNNER_TEMP/version-notes.txt"
+          bash scripts/sync-version.sh
+
+      - name: Push branch and open version PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: changeset-release/main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add -A
+          git commit -m "chore: version packages"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+          {
+            echo "Merging this pull request releases these versions:"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/version-notes.txt"
+          } > "$RUNNER_TEMP/body.md"
+          pr_num="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$pr_num" ]]; then
+            gh pr edit "$pr_num" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
+          fi
 
   build:
     name: Build (aarch64-darwin)
+    needs: [select-mode]
     runs-on: xcode-27
 
     defaults:
@@ -74,11 +164,16 @@ jobs:
           key: ${{ runner.os }}-build-cargo-${{ hashFiles('Cargo.lock', 'devenv.lock') }}
           restore-keys: ${{ runner.os }}-build-cargo-
 
-      # A tag names a release, and any other build is a preview named after its commit
+      # A release build uses app/narra.toml (or app/v* tag); preview builds use the commit SHA
       - name: Build
+        env:
+          PUBLISH_MODE: ${{ needs.select-mode.outputs.mode }}
+          APP_VERSION: ${{ needs.select-mode.outputs.app-version }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            version="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF}" == refs/tags/app/v* ]]; then
+            version="${GITHUB_REF_NAME#app/v}"
+          elif [[ "${PUBLISH_MODE}" == "publish" && -n "${APP_VERSION}" ]]; then
+            version="${APP_VERSION}"
           else
             version="${GITHUB_SHA::7}"
           fi
@@ -102,16 +197,78 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  release:
-    name: Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, checks]
+  tag:
+    name: Tag Releases
+    needs: [select-mode, build, checks]
+    if: github.ref == 'refs/heads/main' && needs.select-mode.outputs.mode == 'publish'
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-cache.service.mzwing.eu.org
+            extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk=
+
+      - name: Create and push member tags
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          nur_rev="$(jq -r '.nodes["nur-packages"].locked.rev' devenv.lock)"
+          nix shell "github:mzwing/nur-packages/${nur_rev}#narra" -c narrac changeset tag | tee "$RUNNER_TEMP/tags.txt"
+          refs=()
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            ver="${tag#*/v}"
+            if git rev-parse -q --verify "refs/tags/v${ver}" >/dev/null 2>&1; then
+              continue
+            fi
+            refs+=("refs/tags/${tag}")
+          done < <(sed -n 's/^created tag \(.*\)$/\1/p' "$RUNNER_TEMP/tags.txt")
+          if ((${#refs[@]} > 0)); then
+            git push origin "${refs[@]}"
+          fi
+
+  release:
+    name: Release
+    needs: [select-mode, build, checks, tag]
+    if: >-
+      always()
+      && needs.build.result == 'success'
+      && needs.checks.result == 'success'
+      && (startsWith(github.ref, 'refs/tags/app/v')
+          || (needs.select-mode.outputs.mode == 'publish'
+              && needs.tag.result == 'success'
+              && needs.select-mode.outputs.app-tag != ''))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Extract changelog notes
+        env:
+          APP_VERSION: ${{ needs.select-mode.outputs.app-version }}
+        run: |
+          : > "$RUNNER_TEMP/release-notes.md"
+          if [[ -n "$APP_VERSION" && -f app/CHANGELOG.md ]]; then
+            awk -v ver="$APP_VERSION" '
+              $0 == "## " ver { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' app/CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          fi
+
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -122,7 +279,10 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.select-mode.outputs.app-tag }}
+          name: UniMusic v${{ needs.select-mode.outputs.app-version }}
+          body_path: ${{ runner.temp }}/release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(needs.select-mode.outputs.app-version, '-') }}

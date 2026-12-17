@@ -1,9 +1,37 @@
+use std::hint::unlikely;
+
 use url::Url;
 
 fn strip_ipv6_brackets(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host)
+}
+
+fn host_matches_pattern(host: &str, pattern: &str) -> bool {
+    let pat = strip_ipv6_brackets(pattern.trim());
+    if pat.is_empty() {
+        return false;
+    }
+    if !pat.contains(['*', '?', '[']) {
+        return pat.eq_ignore_ascii_case(host);
+    }
+    if let Some(suffix) = pat.strip_prefix("*.")
+        && !suffix.is_empty()
+        && !suffix.contains(['*', '?', '['])
+        && let Some(dot_idx) = host.len().checked_sub(suffix.len() + 1)
+        && dot_idx > 0
+        && host.as_bytes().get(dot_idx) == Some(&b'.')
+        && host
+            .get(dot_idx + 1..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    {
+        return true;
+    }
+    let pat_lower = pat.to_ascii_lowercase();
+    let host_lower = host.to_ascii_lowercase();
+    glob::Pattern::new(&pat_lower)
+        .map_or_else(|_| pat_lower == host_lower, |g| g.matches(&host_lower))
 }
 
 /// # Errors
@@ -14,19 +42,15 @@ pub fn check_url_allowed(raw_url: &str, allowed_hosts: &[String]) -> Result<Url,
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!("HTTP request to {raw_url} is not allowed"));
     }
-    let host = strip_ipv6_brackets(parsed.host_str().unwrap_or_default()).to_ascii_lowercase();
-    if host.is_empty() {
+    let host = strip_ipv6_brackets(parsed.host_str().unwrap_or_default());
+    if unlikely(host.is_empty()) {
         return Err(format!("HTTP request to {raw_url} is not allowed"));
     }
 
-    let allowed = allowed_hosts.iter().any(|pat| {
-        let pat_clean = strip_ipv6_brackets(pat.trim()).to_ascii_lowercase();
-        if pat_clean.is_empty() {
-            return false;
-        }
-        glob::Pattern::new(&pat_clean).map_or_else(|_| pat_clean == host, |g| g.matches(&host))
-    });
-    if !allowed {
+    if !allowed_hosts
+        .iter()
+        .any(|pat| host_matches_pattern(host, pat))
+    {
         return Err(format!("HTTP request to {raw_url} is not allowed"));
     }
     Ok(parsed)

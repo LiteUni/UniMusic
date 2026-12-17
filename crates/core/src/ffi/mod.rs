@@ -1,7 +1,8 @@
 mod playback;
 mod plugins;
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, c_char};
+use std::hint::unlikely;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -25,20 +26,31 @@ pub type PostFn = unsafe extern "C" fn(u64, *const c_char);
 static POST_CB: OnceLock<PostFn> = OnceLock::new();
 pub(super) static CORE: OnceLock<Core> = OnceLock::new();
 
-pub(super) fn post_result<T: Serialize>(handler: u64, res: Result<T, String>) {
-    let json = match res {
-        Ok(value) => serde_json::json!({ "ok": value }),
-        Err(msg) => serde_json::json!({ "err": msg }),
-    }
-    .to_string();
-    let cstr = CString::new(json).expect("serialized JSON contains NUL");
+#[derive(Serialize)]
+enum FfiEnvelope<'a, T> {
+    #[serde(rename = "ok")]
+    Ok(T),
+    #[serde(rename = "err")]
+    Err(&'a str),
+}
+
+pub(super) fn post_result<T: Serialize>(handler: u64, res: &Result<T, String>) {
+    let mut buf = Vec::with_capacity(256);
+    let ser_res = match res {
+        Ok(value) => serde_json::to_writer(&mut buf, &FfiEnvelope::Ok(value)),
+        Err(msg) => serde_json::to_writer(&mut buf, &FfiEnvelope::<()>::Err(msg)),
+    };
+    ser_res.expect("serialize FFI response envelope");
+    buf.push(0);
+
     let post = POST_CB.get().expect("uc_init not called");
+    let cstr = CStr::from_bytes_with_nul(&buf).expect("serialized JSON contains NUL");
     // SAFETY: `post` was registered via `uc_init` and `cstr` points to a valid NUL-terminated buffer for this call
     unsafe { post(handler, cstr.as_ptr()) };
 }
 
 pub(super) unsafe fn copy_c_str(ptr: *const c_char) -> String {
-    if ptr.is_null() {
+    if unlikely(ptr.is_null()) {
         return String::new();
     }
     // SAFETY: caller guarantees any non-null pointer references a valid NUL-terminated C string
@@ -53,9 +65,9 @@ where
     F: FnOnce(&Core) -> Result<T, String> + Send + 'static,
 {
     let core = CORE.get().expect("uc_init not called");
-    std::thread::spawn(move || {
+    core.task_pool.execute(move || {
         let res = task(core);
-        post_result(handler, res);
+        post_result(handler, &res);
     });
 }
 

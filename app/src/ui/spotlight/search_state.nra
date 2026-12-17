@@ -4,9 +4,9 @@ import { Cell } from "std/cell"
 import * as Str from "std/string"
 import * as Int from "std/int"
 import * as Test from "std/test"
-import * as Catalog from "app/core/catalog"
+import * as Core from "app/core"
 import * as Errors from "app/errors"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import { SearchChunk, Track } from "app/types"
@@ -241,7 +241,7 @@ export function createSearchState(
     setPendingCount(expected)
 
     const _started = Ui.replaceSlot(searchSlot, (reqScope) => {
-      Catalog.search(
+      Core.search(
         reqScope,
         target,
         term,
@@ -333,7 +333,7 @@ export function createSearchState(
     const _started = Ui.replaceSlot(loadMoreSlot, (moreScope) => {
       for (const plat of targets) {
         const stCb = copy(stMore)
-        Catalog.search(
+        Core.search(
           copy(moreScope),
           plat,
           term,

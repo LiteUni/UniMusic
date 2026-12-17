@@ -3,7 +3,7 @@ import * as Int from "std/int"
 import * as Format from "app/format"
 import * as Hotkey from "app/hotkey"
 import { HotkeyBinding } from "app/hotkey"
-import * as Storage from "app/library/storage"
+import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
@@ -150,7 +150,7 @@ export function buildGeneralTab(
     Layout.spacer(ui),
     Controls.text(
       ui,
-      value: () => Storage.effectiveDownloadDir(st.library.settings()),
+      value: () => Library.effectiveDownloadDir(st.library.settings()),
       size: 12.5,
       color: ColorRole.Secondary,
       maxLines: 1,
@@ -170,7 +170,7 @@ export function buildGeneralTab(
       title: () => "打开",
       style: ButtonStyle.Borderless,
       onClick: () => {
-        const _opened = Dialogs.revealInFinder(Storage.effectiveDownloadDir(st.library.settings()))
+        const _opened = Dialogs.revealInFinder(Library.effectiveDownloadDir(st.library.settings()))
       },
     ),
   ])

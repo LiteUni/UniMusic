@@ -4,8 +4,8 @@ import { Cell } from "std/cell"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
-import * as Catalog from "app/core/catalog"
-import * as Parser from "app/lyrics/parser"
+import * as Core from "app/core"
+import * as Lyrics from "app/lyrics"
 import * as Native from "app/native"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
@@ -86,14 +86,14 @@ function enabledPluginPlatforms(
 
 export function loadOnlineLyricsForTrack(state: AppState, track: Track, mySeq: int) uses io, alloc {
   const st = copy(state)
-  Catalog.getLyric(state.scope, track, (res) => {
+  Core.getLyric(state.scope, track, (res) => {
     if (Cells.get(st.playback.requestSeq) != mySeq) {
       return
     }
     if (res is Ok(Some(lyricData))) {
       const raw = match (lyricData.rawLrc) { Some(text) => text, None => "" }
       const trans = match (lyricData.translation) { Some(text) => text, None => "" }
-      st.playback.setLyricLines(Parser.parseLrc(raw, trans))
+      st.playback.setLyricLines(Lyrics.parseLrc(raw, trans))
     }
   })
 }
@@ -120,7 +120,7 @@ function tryFallbackCandidates(
     cand.platform,
   )
   const st = copy(state)
-  Catalog.getMediaSource(
+  Core.getMediaSource(
     state.scope,
     copy(cand),
     quality,
@@ -173,7 +173,7 @@ export function tryCrossSourceFallback(
     state.playback.fallbackSearchSlot,
     (searchScope) => {
       for (const plat of otherPlatforms) {
-        Catalog.search(
+        Core.search(
           copy(searchScope),
           plat,
           query,

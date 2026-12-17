@@ -2,9 +2,9 @@ import * as Arrays from "std/array"
 import * as Float from "std/float"
 import * as Int from "std/int"
 import * as Str from "std/string"
-import * as Catalog from "app/core/catalog"
+import * as Core from "app/core"
 import * as Errors from "app/errors"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
@@ -48,7 +48,7 @@ export function importIntoPlaylist(
   }
   setBusy(true)
   const st = copy(state)
-  Catalog.importPlaylist(ui, "*", input, (res) => {
+  Core.importPlaylist(ui, "*", input, (res) => {
     setBusy(false)
     match (res) {
       Ok(tracks) => {

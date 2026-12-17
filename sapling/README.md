@@ -22,7 +22,7 @@ CC="$PWD/scripts/cc" narrac run sapling/examples/gallery
 CC="$PWD/scripts/cc" narrac test sapling
 ```
 
-Sapling provides scoped fine-grained reactivity (`sapling/ui`), app lifecycle, timers, and global hotkeys (`sapling/app`), keyed list reconciliation and viewport virtualization (`sapling/flow`), AppKit and Liquid Glass views (`sapling/views` and `sapling/views/*`), windows, floating panels, and tabbed settings windows (`sapling/windows`), menu-bar status items (`sapling/menus`), and native dialogs (`sapling/dialogs`). Native Objective-C extensions can register `NSView` handles and post events back to Narra through [`sapling_bridge.h`](include/sapling_bridge.h).
+Sapling exports its primary types and modifier constants at the root (`sapling`) alongside scoped fine-grained reactivity (`sapling/ui`), app lifecycle, timers, and global hotkeys (`sapling/app`), keyed list reconciliation and viewport virtualization (`sapling/flow`), AppKit and Liquid Glass views (`sapling/views` and `sapling/views/*`), windows, floating panels, and tabbed settings windows (`sapling/windows`), menu-bar status items (`sapling/menus`), and native dialogs (`sapling/dialogs`). Native Objective-C extensions can register `NSView` handles and post events back to Narra through [`sapling_bridge.h`](include/sapling_bridge.h).
 
 ## Credits
 

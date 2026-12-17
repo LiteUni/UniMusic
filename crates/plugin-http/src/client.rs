@@ -1,10 +1,12 @@
 use std::collections::HashMap;
+use std::hint::unlikely;
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use plugin_types::{HttpBatchRequest, HttpBatchResponse};
+use ureq::RequestExt as _;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem};
 use url::Url;
 
@@ -14,6 +16,16 @@ const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 10;
 
 static TLS_CONFIG: OnceLock<TlsConfig> = OnceLock::new();
+static PROXY_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn shared_agent(bypass_proxy: bool) -> &'static ureq::Agent {
+    if bypass_proxy {
+        DIRECT_AGENT.get_or_init(|| build_http_agent(true))
+    } else {
+        PROXY_AGENT.get_or_init(|| build_http_agent(false))
+    }
+}
 
 #[must_use]
 pub fn default_tls_config() -> TlsConfig {
@@ -85,21 +97,27 @@ fn send_request_body<B: ureq::AsSendBody>(
     agent: &ureq::Agent,
     builder: ureq::http::request::Builder,
     body: B,
+    timeout: Duration,
 ) -> Result<ureq::http::Response<ureq::Body>, Box<HttpBatchResponse>> {
     let req = builder
         .body(body)
         .map_err(|err| Box::new(batch_error(err.to_string(), "ERR_BAD_REQUEST")))?;
-    agent.run(req).map_err(|err| match err {
-        ureq::Error::Timeout(_) => {
-            Box::new(batch_error("timeout exceeded".to_owned(), "ECONNABORTED"))
-        }
-        other => Box::new(batch_error(other.to_string(), "ERR_NETWORK")),
-    })
+    req.with_agent(agent)
+        .configure()
+        .timeout_global(Some(timeout))
+        .run()
+        .map_err(|err| match err {
+            ureq::Error::Timeout(_) => {
+                Box::new(batch_error("timeout exceeded".to_owned(), "ECONNABORTED"))
+            }
+            other => Box::new(batch_error(other.to_string(), "ERR_NETWORK")),
+        })
 }
 
 fn send_single_hop(
     agent: &ureq::Agent,
     state: &RequestState,
+    timeout: Duration,
 ) -> Result<ureq::http::Response<ureq::Body>, Box<HttpBatchResponse>> {
     let mut builder = ureq::http::Request::builder()
         .method(state.method.clone())
@@ -108,19 +126,20 @@ fn send_single_hop(
         builder = builder.header(name.as_str(), value.as_str());
     }
     match state.body_bytes.as_deref() {
-        Some(bytes) => send_request_body(agent, builder, bytes),
+        Some(bytes) => send_request_body(agent, builder, bytes, timeout),
         None if matches!(state.method.as_str(), "POST" | "PUT" | "PATCH") => {
-            send_request_body(agent, builder, b"".as_slice())
+            send_request_body(agent, builder, b"".as_slice(), timeout)
         }
-        None => send_request_body(agent, builder, ()),
+        None => send_request_body(agent, builder, (), timeout),
     }
 }
 
 fn extract_response_headers(
     resp: &ureq::http::Response<ureq::Body>,
 ) -> (HashMap<String, String>, Vec<(String, String)>) {
-    let mut headers = HashMap::new();
-    let mut raw_headers = Vec::new();
+    let cap = resp.headers().len();
+    let mut headers = HashMap::with_capacity(cap);
+    let mut raw_headers = Vec::with_capacity(cap);
     for (name, value) in resp.headers() {
         if let Ok(text) = value.to_str() {
             let lower = name.as_str().to_ascii_lowercase();
@@ -229,20 +248,15 @@ pub fn execute_batch_request(
     let timeout_ms = req.timeout_ms.unwrap_or(10_000).clamp(100, 60_000);
     let total_budget = Duration::from_millis(timeout_ms);
     let deadline = Instant::now() + total_budget;
-    let mut direct_agent: Option<ureq::Agent> = None;
-    let mut proxy_agent: Option<ureq::Agent> = None;
     let mut hops = 0;
 
     loop {
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if unlikely(remaining.is_zero()) {
             return batch_error("timeout exceeded".to_owned(), "ECONNABORTED");
         }
-        let agent = if is_loopback_url(&state.url) {
-            direct_agent.get_or_insert_with(|| build_http_agent(total_budget, true))
-        } else {
-            proxy_agent.get_or_insert_with(|| build_http_agent(total_budget, false))
-        };
-        let mut resp = match send_single_hop(agent, &state) {
+        let agent = shared_agent(is_loopback_url(&state.url));
+        let mut resp = match send_single_hop(agent, &state, remaining) {
             Ok(resp) => resp,
             Err(err_resp) => return *err_resp,
         };
@@ -267,21 +281,22 @@ pub fn execute_batch_request(
             Ok(bytes) => bytes,
             Err(err_resp) => return *err_resp,
         };
+        let mut body_base64 = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        base64::engine::general_purpose::STANDARD.encode_string(&bytes, &mut body_base64);
         return HttpBatchResponse {
             status,
             status_text,
             headers,
             raw_headers,
-            body_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            body_base64,
             error: None,
             code: None,
         };
     }
 }
 
-fn build_http_agent(timeout: Duration, bypass_proxy: bool) -> ureq::Agent {
+fn build_http_agent(bypass_proxy: bool) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
         .tls_config(default_tls_config());

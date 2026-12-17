@@ -1,2 +1,8 @@
 [workspace]
-members = ["sapling", "sapling/examples/demo", "sapling/examples/gallery", "app"]
+members = ["sapling", "sapling/examples/*", "app"]
+
+[fmt]
+printWidth = 100
+tabWidth = 2
+useTabs = false
+trailingComma = "all"

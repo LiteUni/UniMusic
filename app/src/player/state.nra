@@ -2,11 +2,9 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
-import * as Storage from "app/library/storage"
-import * as Library from "app/library/tracks"
-import { LyricLine } from "app/lyrics/parser"
-import * as Timeline from "app/lyrics/timeline"
-import { StatusLyricFrame } from "app/lyrics/timeline"
+import * as Library from "app/library"
+import * as Lyrics from "app/lyrics"
+import { LyricLine, StatusLyricFrame } from "app/lyrics"
 import * as Native from "app/native"
 import { QueueState } from "app/player/queue"
 import {
@@ -124,7 +122,7 @@ export function syncNowPlaying(state: AppState) uses alloc {
 
 export function updateSettings(state: AppState, nextSettings: AppSettings) uses io, alloc {
   state.library.setSettings(copy(nextSettings))
-  Storage.saveSettings(state.dataDir, nextSettings)
+  Library.saveSettings(state.dataDir, nextSettings)
 }
 
 export function showNotice(state: AppState, message: string) uses io, alloc {
@@ -176,7 +174,7 @@ function buildPlaybackState(
       return StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 }
     }
     const posMs = match (Float.truncate(positionSec() * 1000.0)) { Some(ms) => ms, None => 0 }
-    return Timeline.computeStatusLyricFrame(
+    return Lyrics.computeStatusLyricFrame(
       lyricLines(),
       posMs,
       curSettings.statusBarLyricTranslation,

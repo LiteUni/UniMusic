@@ -10,6 +10,7 @@
 typedef void (*SPLPostEventFn)(uint64_t handler, const char *payload);
 
 void SPLPostEvent(uint64_t handler, const char *payload);
+void *SPLPostEventPtr(void);
 #ifdef __OBJC__
 int64_t SPLRegisterView(NSView *view);
 NSView *SPLResolveView(int64_t handle);

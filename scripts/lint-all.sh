@@ -68,10 +68,35 @@ lint_rust() {
   rust-analyzer unresolved-references "${root_dir}"
 }
 
+resolve_changeset_since() {
+  local root_dir="$1"
+  local head_branch
+  head_branch="$(git -C "${root_dir}" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+
+  if [[ ${GITHUB_HEAD_REF:-} == changeset-release/* ]] \
+    || [[ ${GITHUB_REF_NAME:-} == changeset-release/* ]] \
+    || [[ ${head_branch} == changeset-release/* ]]; then
+    printf '%s\n' "HEAD"
+  elif [[ ${GITHUB_EVENT_NAME:-} == "pull_request" && -n ${GITHUB_BASE_REF:-} ]]; then
+    printf 'origin/%s\n' "${GITHUB_BASE_REF}"
+  elif git -C "${root_dir}" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then
+    printf '%s\n' "main"
+  elif git -C "${root_dir}" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    printf '%s\n' "origin/main"
+  else
+    printf '%s\n' "HEAD"
+  fi
+}
+
 lint_narra() {
   local root_dir="$1"
+  local since_ref
+  since_ref="$(resolve_changeset_since "${root_dir}")"
+
   narrac fmt --check "${root_dir}"
   CC="${root_dir}/scripts/cc" narrac check --all-targets "${root_dir}"
+  (cd -- "${root_dir}" && narrac changeset status --since "${since_ref}")
+  bash "${root_dir}/scripts/sync-version.sh" --check
 }
 
 main() {

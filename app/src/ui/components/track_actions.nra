@@ -1,7 +1,7 @@
 import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Str from "std/string"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as Queue from "app/player/queue"
 import * as State from "app/player/state"

@@ -3,8 +3,7 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Int from "std/int"
 import * as Str from "std/string"
-import * as Storage from "app/library/storage"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
 import * as Transport from "app/player/transport"
@@ -145,7 +144,7 @@ export function buildLibrarySection(
     title: () => "打开下载目录",
     style: ButtonStyle.Borderless,
     onClick: () => {
-      const _opened = Dialogs.revealInFinder(Storage.effectiveDownloadDir(st.library.settings()))
+      const _opened = Dialogs.revealInFinder(Library.effectiveDownloadDir(st.library.settings()))
     },
   )
   const localTools = Layout.hstack(

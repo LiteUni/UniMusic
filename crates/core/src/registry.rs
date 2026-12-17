@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpmc};
 
 use plugin_js::{FetchPool, JsHost};
 use plugin_types::MediaSourceResponse;
@@ -14,11 +14,40 @@ use crate::runtime::{
 use crate::storage::{read_manifest, read_subscriptions, save_manifest, save_subscriptions};
 use crate::types::{CacheStatsDto, Entry, PluginListItem, SubscriptionRecord, track_cache_id};
 
+type CoreJob = Box<dyn FnOnce() + Send>;
+
+pub(crate) struct TaskPool {
+    tx: mpmc::Sender<CoreJob>,
+}
+
+impl TaskPool {
+    fn new(workers: usize) -> Self {
+        let (tx, rx) = mpmc::channel::<CoreJob>();
+        for idx in 0..workers.max(1) {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("unimusic-core-{idx}"))
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        job();
+                    }
+                })
+                .expect("spawn core worker");
+        }
+        Self { tx }
+    }
+
+    pub(crate) fn execute(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.tx.send(Box::new(job));
+    }
+}
+
 pub(crate) struct Core {
     pub(crate) plugins_dir: PathBuf,
     pub(crate) fetch_pool: FetchPool,
     pub(crate) js_host: JsHost,
     pub(crate) cache: Arc<AudioCache>,
+    pub(crate) task_pool: TaskPool,
     pub(crate) entries: Mutex<Vec<Entry>>,
     pub(crate) subscriptions: Mutex<Vec<SubscriptionRecord>>,
 }
@@ -30,6 +59,7 @@ impl Core {
         let fetch_pool = FetchPool::new(4);
         let js_host = JsHost::spawn(fetch_pool.clone());
         let cache = Arc::new(AudioCache::open(data_dir));
+        let task_pool = TaskPool::new(6);
         let records = read_manifest(&plugins_dir);
         let mut subscriptions = read_subscriptions(&plugins_dir);
         let initial_sub_count = subscriptions.len();
@@ -58,6 +88,7 @@ impl Core {
             fetch_pool,
             js_host,
             cache,
+            task_pool,
             entries: Mutex::new(entries),
             subscriptions: Mutex::new(subscriptions),
         };

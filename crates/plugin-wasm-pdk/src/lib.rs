@@ -1,3 +1,5 @@
+#![feature(likely_unlikely, iter_intersperse)]
+
 pub mod env;
 mod host_abi;
 pub mod http;

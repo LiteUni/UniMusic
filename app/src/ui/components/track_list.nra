@@ -1,11 +1,11 @@
 import * as Arrays from "std/array"
 import * as Float from "std/float"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
 import { Track } from "app/types"
 import * as TrackRow from "app/ui/components/track_row"
-import * as FlowVirtual from "sapling/flow/virtual"
+import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
 import { ButtonStyle, View } from "sapling/views"
@@ -41,7 +41,7 @@ export function buildTrackList(
 ): TrackListView uses io, alloc {
   const st = copy(state)
   const isKeySelected = Ui.selector(ui, selectedKey)
-  const vlist = FlowVirtual.virtualEach(
+  const vlist = Flow.virtualEach(
     ui,
     items: tracks,
     key: (t) => Library.trackKey(t),

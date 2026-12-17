@@ -1,5 +1,6 @@
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as Ptr from "std/ptr"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Native from "sapling/native/app"
@@ -59,6 +60,10 @@ export function run(ui: Scope) uses io, alloc {
 
 export function quit() {
   Native.quit()
+}
+
+export function postEventFnPtr(): Ptr<u8> {
+  return Native.postEventFnPtr()
 }
 
 export function timer(

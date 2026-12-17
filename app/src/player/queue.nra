@@ -2,7 +2,7 @@ import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Random from "std/random"
 import * as Test from "std/test"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import { PlayMode, Track } from "app/types"
 
 export struct QueueState derives Equatable, Show {

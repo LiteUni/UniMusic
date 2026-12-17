@@ -84,17 +84,14 @@ in {
       bash "$DEVENV_ROOT/scripts/dmg.sh"
     '';
     lint-all.exec = ''bash "$DEVENV_ROOT/scripts/lint-all.sh" "$@"'';
-    release.exec = ''bash "$DEVENV_ROOT/scripts/release.sh" "$@"'';
+    sync-version.exec = ''bash "$DEVENV_ROOT/scripts/sync-version.sh" "$@"'';
     test-all.exec = ''
       set -euo pipefail
       build-core
       build-plugins
       cargo test --workspace --exclude archive-org
-      CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT/sapling"
-      CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT/app"
-      CC="$DEVENV_ROOT/scripts/cc" narrac check "$DEVENV_ROOT/sapling/examples/demo"
-      CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT/sapling/examples/gallery"
-      NARRA_CHECK_LEAKS=1 CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT/sapling"
+      CC="$DEVENV_ROOT/scripts/cc" narrac check --all-targets "$DEVENV_ROOT"
+      NARRA_CHECK_LEAKS=1 CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT"
     '';
   };
 

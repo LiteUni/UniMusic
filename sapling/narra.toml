@@ -2,6 +2,23 @@
 name = "sapling"
 version = "0.1.2"
 
+[exports]
+"sapling" = "src/index.nra"
+"sapling/app" = "src/app.nra"
+"sapling/dialogs" = "src/dialogs.nra"
+"sapling/flow" = "src/flow.nra"
+"sapling/menus" = "src/menus.nra"
+"sapling/ui" = "src/ui.nra"
+"sapling/views" = "src/views.nra"
+"sapling/views/components" = "src/views/components.nra"
+"sapling/views/controls" = "src/views/controls.nra"
+"sapling/views/glass" = "src/views/glass.nra"
+"sapling/views/layout" = "src/views/layout.nra"
+"sapling/views/modifiers" = "src/views/modifiers.nra"
+"sapling/windows" = "src/windows.nra"
+
 [c]
+include = ["include"]
+
+[c.os.MacOS]
 sources = ["native/*.m"]
-include = ["include", "native"]

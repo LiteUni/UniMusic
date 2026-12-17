@@ -5,9 +5,14 @@ version = "0.1.2"
 [dependencies]
 sapling = { workspace = true }
 
+[exports]
+"app" = "src/main.nra"
+
 [c]
-sources = ["native/*.m"]
 include = ["native"]
+
+[c.os.MacOS]
+sources = ["native/*.m"]
 
 [link]
 search = ["../target/release"]

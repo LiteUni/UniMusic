@@ -1,0 +1,104 @@
+import * as Storage from "app/library/storage"
+import * as Tracks from "app/library/tracks"
+import { AppSettings, LibraryData, Track } from "app/types"
+import { Scope } from "sapling/ui"
+
+export function effectiveDownloadDir(settings: AppSettings): string uses alloc {
+  return Storage.effectiveDownloadDir(settings)
+}
+
+export function collectUnhydratedPaths(
+  tracks: Array<Track>,
+  start: int,
+  end: int,
+  inFlight: Map<string, bool>,
+): Array<string> uses alloc {
+  return Storage.collectUnhydratedPaths(tracks, start, end, inFlight)
+}
+
+export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[
+  Array<Track>,
+  bool,
+] uses alloc {
+  return Storage.mergeHydratedTracks(existing, hydrated)
+}
+
+export function hydrateLocalTracksAsync(
+  ui: Scope,
+  dataDir: string,
+  paths: Array<string>,
+  escaping onDone: (tracks: Array<Track>) => void uses (io, alloc),
+) uses alloc {
+  Storage.hydrateLocalTracksAsync(ui, dataDir, paths, onDone)
+}
+
+export function scanLocalTracksAsync(
+  ui: Scope,
+  dataDir: string,
+  settings: AppSettings,
+  escaping onDone: (tracks: Array<Track>) => void uses (io, alloc),
+) uses alloc {
+  Storage.scanLocalTracksAsync(ui, dataDir, settings, onDone)
+}
+
+export function loadSettings(dataDir: string): AppSettings uses io, alloc {
+  return Storage.loadSettings(dataDir)
+}
+
+export function saveSettings(dataDir: string, settings: AppSettings) uses io, alloc {
+  Storage.saveSettings(dataDir, settings)
+}
+
+export function loadLibrary(dataDir: string): LibraryData uses io, alloc {
+  return Storage.loadLibrary(dataDir)
+}
+
+export function saveLibrary(dataDir: string, lib: LibraryData) uses io, alloc {
+  Storage.saveLibrary(dataDir, lib)
+}
+
+export function trackKey(track: Track): string uses alloc {
+  return Tracks.trackKey(track)
+}
+
+export function matchesTextFilter(haystack: string, rawQuery: string): bool uses alloc {
+  return Tracks.matchesTextFilter(haystack, rawQuery)
+}
+
+export function filterTracks(tracks: Array<Track>, rawQuery: string): Array<Track> uses alloc {
+  return Tracks.filterTracks(tracks, rawQuery)
+}
+
+export function removeTrackAt(mutable tracks: Array<Track>, index: int): bool uses alloc {
+  return Tracks.removeTrackAt(mutable tracks, index)
+}
+
+export function reorderTracks(mutable tracks: Array<Track>, fromIndex: int, toIndex: int): bool {
+  return Tracks.reorderTracks(mutable tracks, fromIndex, toIndex)
+}
+
+export function appendUniqueTracks(
+  mutable existing: Array<Track>,
+  incoming: Array<Track>,
+): int uses alloc {
+  return Tracks.appendUniqueTracks(mutable existing, incoming)
+}
+
+export function withoutString(items: Array<string>, target: string): #[
+  Array<string>,
+  bool,
+] uses alloc {
+  return Tracks.withoutString(items, target)
+}
+
+export function isFavorite(lib: LibraryData, track: Track): bool uses alloc {
+  return Tracks.isFavorite(lib, track)
+}
+
+export function toggleFavorite(mutable lib: LibraryData, track: Track): bool uses alloc {
+  return Tracks.toggleFavorite(mutable lib, track)
+}
+
+export function recordRecent(mutable lib: LibraryData, track: Track) uses alloc {
+  Tracks.recordRecent(mutable lib, track)
+}

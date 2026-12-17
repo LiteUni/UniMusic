@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use extism::{CurrentPlugin, Function, UserData, Val, ValType};
 use plugin_http::FetchPool;
@@ -8,9 +8,14 @@ use plugin_types::HttpBatchRequest;
 const DEFAULT_MAX_KV_BYTES: usize = 4 * 1024 * 1024;
 const UNIMUSIC_NAMESPACE: &str = "unimusic";
 
+struct KvStore {
+    entries: HashMap<String, Vec<u8>>,
+    used_bytes: usize,
+}
+
 pub(crate) struct WasmSharedState {
     pub(crate) fetch_pool: FetchPool,
-    pub(crate) kv: RwLock<HashMap<String, Vec<u8>>>,
+    kv: RwLock<KvStore>,
     pub(crate) max_kv_bytes: usize,
 }
 
@@ -18,9 +23,23 @@ impl WasmSharedState {
     pub(crate) fn new(fetch_pool: FetchPool) -> Self {
         Self {
             fetch_pool,
-            kv: RwLock::new(HashMap::new()),
+            kv: RwLock::new(KvStore {
+                entries: HashMap::new(),
+                used_bytes: 0,
+            }),
             max_kv_bytes: DEFAULT_MAX_KV_BYTES,
         }
+    }
+
+    fn get_kv(&self, key: &str) -> Result<Option<MappedRwLockReadGuard<'_, [u8]>>, extism::Error> {
+        let guard = self
+            .kv
+            .read()
+            .map_err(|_| extism::Error::msg("WASM KV lock poisoned"))?;
+        Ok(
+            RwLockReadGuard::filter_map(guard, |store| store.entries.get(key).map(Vec::as_slice))
+                .ok(),
+        )
     }
 }
 
@@ -61,18 +80,14 @@ fn handle_kv_get(
 ) -> Result<(), extism::Error> {
     let state = clone_user_data(&user_data)?;
     drop(user_data);
-    let key = plugin.memory_get_val::<&str>(&inputs[0])?.to_owned();
     let encoded = {
-        let guard = state
-            .kv
-            .read()
-            .map_err(|_| extism::Error::msg("WASM KV lock poisoned"))?;
-        guard.get(&key).map_or_else(
+        let key = plugin.memory_get_val::<&str>(&inputs[0])?;
+        state.get_kv(key)?.map_or_else(
             || vec![0],
             |val| {
                 let mut buf = Vec::with_capacity(1 + val.len());
                 buf.push(1);
-                buf.extend_from_slice(val);
+                buf.extend_from_slice(&val);
                 buf
             },
         )
@@ -90,25 +105,36 @@ fn handle_kv_set(
     let state = clone_user_data(&user_data)?;
     drop(user_data);
     let key = plugin.memory_get_val::<&str>(&inputs[0])?.to_owned();
-    let payload = plugin.memory_get_val::<&[u8]>(&inputs[1])?.to_vec();
     {
+        let payload = plugin.memory_get_val::<&[u8]>(&inputs[1])?;
         let mut guard = state
             .kv
             .write()
             .map_err(|_| extism::Error::msg("WASM KV lock poisoned"))?;
         if payload.is_empty() || payload[0] == 0 {
-            guard.remove(&key);
+            if let Some(removed) = guard.entries.remove(&key) {
+                guard.used_bytes -= key.len() + removed.len();
+            }
         } else {
             let val = &payload[1..];
-            let existing_total: usize = guard
-                .iter()
-                .filter(|(k, _)| k.as_str() != key)
-                .map(|(k, v)| k.len() + v.len())
-                .sum();
-            if existing_total + key.len() + val.len() > state.max_kv_bytes {
-                return Err(extism::Error::msg("WASM KV store quota exceeded"));
+            let cur_used = guard.used_bytes;
+            if let Some(existing) = guard.entries.get_mut(&key) {
+                let next_total = cur_used - existing.len() + val.len();
+                if next_total > state.max_kv_bytes {
+                    return Err(extism::Error::msg("WASM KV store quota exceeded"));
+                }
+                existing.clear();
+                existing.extend_from_slice(val);
+                guard.used_bytes = next_total;
+            } else {
+                let added = key.len() + val.len();
+                let next_total = cur_used.saturating_add(added);
+                if next_total > state.max_kv_bytes {
+                    return Err(extism::Error::msg("WASM KV store quota exceeded"));
+                }
+                guard.used_bytes = next_total;
+                guard.entries.insert(key, val.to_vec());
             }
-            guard.insert(key, val.to_vec());
         }
     }
     plugin.memory_set_val(&mut outputs[0], b"1".as_slice())?;

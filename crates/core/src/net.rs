@@ -1,12 +1,17 @@
-use std::fmt::Write as _;
 use std::fs;
+use std::hint::likely;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use plugin_types::MediaSourceResponse;
 
 pub(crate) const MAX_AUDIO_STREAM_BYTES: u64 = 512 * 1024 * 1024;
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+static CORE_PROXY_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static CORE_DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 pub(crate) fn is_http_url(input: &str) -> bool {
     input.starts_with("http://") || input.starts_with("https://")
@@ -18,10 +23,12 @@ pub(crate) fn normalize_http_url(raw: &str) -> String {
         if b == b'\r' || b == b'\n' {
             continue;
         }
-        if b == b' ' || b >= 0x80 {
-            let _ = write!(out, "%{b:02X}");
-        } else {
+        if likely(b != b' ' && b < 0x80) {
             out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX_UPPER[usize::from(b >> 4)] as char);
+            out.push(HEX_UPPER[usize::from(b & 0x0F)] as char);
         }
     }
     out
@@ -86,14 +93,20 @@ fn looks_like_html(bytes: &[u8]) -> bool {
         || starts_with_ignore_ascii_case(tail, b"<html")
 }
 
-pub(crate) fn build_core_http_agent(timeout: Duration, target_url: &str) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .tls_config(plugin_http::default_tls_config());
-    if plugin_http::is_loopback_url_str(target_url) {
+fn build_core_http_agent(bypass_proxy: bool) -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder().tls_config(plugin_http::default_tls_config());
+    if bypass_proxy {
         builder = builder.proxy(None);
     }
     ureq::Agent::new_with_config(builder.build())
+}
+
+fn core_http_agent(target_url: &str) -> &'static ureq::Agent {
+    if plugin_http::is_loopback_url_str(target_url) {
+        CORE_DIRECT_AGENT.get_or_init(|| build_core_http_agent(true))
+    } else {
+        CORE_PROXY_AGENT.get_or_init(|| build_core_http_agent(false))
+    }
 }
 
 pub(crate) fn fetch_http_bytes(raw_url: &str, bust_cache: bool) -> Result<Vec<u8>, String> {
@@ -103,9 +116,12 @@ pub(crate) fn fetch_http_bytes(raw_url: &str, bust_cache: bool) -> Result<Vec<u8
     } else {
         url.clone()
     };
-    let agent = build_core_http_agent(Duration::from_secs(30), &fetch_url);
+    let agent = core_http_agent(&fetch_url);
     let mut resp = agent
         .get(&fetch_url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
         .header(
             "User-Agent",
             concat!("UniMusic/", env!("CARGO_PKG_VERSION")),
@@ -187,8 +203,12 @@ pub(crate) fn detect_audio_ext(content_type: Option<&str>, url: &str) -> &'stati
 
 pub(crate) fn open_media_stream(media: &MediaSourceResponse) -> Result<MediaHttpStream, String> {
     let dl_url = normalize_http_url(media.url.trim());
-    let agent = build_core_http_agent(Duration::from_secs(120), &dl_url);
-    let mut req = agent.get(&dl_url);
+    let agent = core_http_agent(&dl_url);
+    let mut req = agent
+        .get(&dl_url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build();
     let mut has_ua = false;
     for (k, v) in &media.headers {
         if k.eq_ignore_ascii_case("user-agent") {

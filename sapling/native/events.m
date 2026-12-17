@@ -165,6 +165,8 @@ void SPLPostEvent(uint64_t handler, const char *payload) {
   PostWakeEvent();
 }
 
+void *SPLPostEventPtr(void) { return (void *)SPLPostEvent; }
+
 void SPLQuit(void) {
   pthread_mutex_lock(&gLock);
   gShouldQuit = YES;

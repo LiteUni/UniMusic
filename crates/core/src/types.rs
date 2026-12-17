@@ -191,9 +191,9 @@ pub(crate) fn flatten_track(item: &serde_json::Value, fallback_platform: &str) -
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Array(arr)) => arr
             .iter()
-            .filter_map(|v| v.as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
+            .filter_map(serde_json::Value::as_str)
+            .intersperse(", ")
+            .collect(),
         _ => String::new(),
     };
     let album = str_field(item, "album");

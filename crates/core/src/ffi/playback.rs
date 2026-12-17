@@ -1,4 +1,5 @@
 use std::ffi::c_char;
+use std::sync::Arc;
 
 use plugin_types::SearchResponse;
 
@@ -49,10 +50,10 @@ pub unsafe extern "C" fn uc_search(
     if target == "*" {
         let targets = core.enabled_plugins("*");
         if targets.is_empty() {
-            std::thread::spawn(move || {
+            core.task_pool.execute(move || {
                 post_result(
                     handler,
-                    Ok(FlattenedSearchResult {
+                    &Ok(FlattenedSearchResult {
                         platform: "*".to_owned(),
                         is_end: true,
                         data: Vec::new(),
@@ -61,15 +62,17 @@ pub unsafe extern "C" fn uc_search(
             });
             return;
         }
+        let query_arc: Arc<str> = Arc::from(query_str);
+        let kind_arc: Arc<str> = Arc::from(kind_str);
         for (name, plugin) in targets {
-            let q = query_str.clone();
-            let k = kind_str.clone();
-            std::thread::spawn(move || {
+            let q = Arc::clone(&query_arc);
+            let k = Arc::clone(&kind_arc);
+            core.task_pool.execute(move || {
                 let res = plugin
                     .search(&q, page, &k)
                     .map(|resp| build_flattened_search(&name, resp))
                     .map_err(|err| format!("[{name}] {err}"));
-                post_result(handler, res);
+                post_result(handler, &res);
             });
         }
         return;

@@ -25,9 +25,15 @@ resolve_version() {
     printf '%s\n' "${UNIMUSIC_VERSION}"
     return
   fi
-  local parsed
-  parsed="$(sed -n 's/^version = "\(.*\)"/\1/p' "${root_dir}/Cargo.toml" | head -n 1)"
-  printf '%s\n' "${parsed}"
+  awk '
+    /^\[/ { in_pkg = ($0 == "[package]") }
+    in_pkg && /^version = ".*"$/ {
+      sub(/^version = "/, "")
+      sub(/"$/, "")
+      print
+      exit 0
+    }
+  ' "${root_dir}/app/narra.toml"
 }
 
 write_info_plist() {
@@ -91,7 +97,7 @@ main() {
   local version
   version="$(resolve_version "${root_dir}")"
   if [[ -z ${version} ]]; then
-    err "Unable to read version from ${root_dir}/Cargo.toml"
+    err "Unable to read version from ${root_dir}/app/narra.toml"
     exit 1
   fi
   if [[ ! -f ${bin_path} ]]; then

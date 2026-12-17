@@ -1,24 +1,37 @@
-use std::fmt::Write;
+use std::hint::likely;
+
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+fn push_encoded_component(out: &mut String, input: &str) {
+    for byte in input.bytes() {
+        if likely(byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~')) {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX_UPPER[usize::from(byte >> 4)] as char);
+            out.push(HEX_UPPER[usize::from(byte & 0x0F)] as char);
+        }
+    }
+}
 
 #[must_use]
 pub fn encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
+    push_encoded_component(&mut out, input);
     out
 }
 
 #[must_use]
 pub fn encode_path(path: &str) -> String {
-    path.split('/')
-        .map(encode_component)
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut out = String::with_capacity(path.len());
+    for seg in path.split('/').intersperse("/") {
+        if seg == "/" {
+            out.push('/');
+        } else {
+            push_encoded_component(&mut out, seg);
+        }
+    }
+    out
 }
 
 #[must_use]
@@ -28,17 +41,16 @@ where
     K: AsRef<str>,
     V: AsRef<str>,
 {
-    pairs
-        .into_iter()
-        .map(|(k, v)| {
-            format!(
-                "{}={}",
-                encode_component(k.as_ref()),
-                encode_component(v.as_ref())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("&")
+    let mut out = String::new();
+    for (idx, (k, v)) in pairs.into_iter().enumerate() {
+        if idx > 0 {
+            out.push('&');
+        }
+        push_encoded_component(&mut out, k.as_ref());
+        out.push('=');
+        push_encoded_component(&mut out, v.as_ref());
+    }
+    out
 }
 
 #[must_use]

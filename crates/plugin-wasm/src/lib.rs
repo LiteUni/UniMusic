@@ -1,3 +1,4 @@
+#![feature(mapped_lock_guards)]
 #![forbid(unsafe_code)]
 
 mod abi;

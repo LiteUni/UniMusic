@@ -1,3 +1,5 @@
+#![feature(mpmc_channel, likely_unlikely, iter_intersperse)]
+
 mod cache;
 mod download;
 mod ffi;

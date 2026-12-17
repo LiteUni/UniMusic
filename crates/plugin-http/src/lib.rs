@@ -1,3 +1,4 @@
+#![feature(mpmc_channel, likely_unlikely)]
 #![forbid(unsafe_code)]
 
 mod client;

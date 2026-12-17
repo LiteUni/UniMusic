@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, mpmc, mpsc};
 
 use plugin_types::{HttpBatchRequest, HttpBatchResponse};
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ type PoolJob = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
 pub struct FetchPool {
-    tx: mpsc::Sender<PoolJob>,
+    tx: mpmc::Sender<PoolJob>,
 }
 
 impl FetchPool {
@@ -57,21 +57,13 @@ impl FetchPool {
     /// Panics if the OS refuses to spawn a fetch worker thread
     #[must_use]
     pub fn new(workers: usize) -> Self {
-        let (tx, rx) = mpsc::channel::<PoolJob>();
-        let rx = Arc::new(Mutex::new(rx));
+        let (tx, rx) = mpmc::channel::<PoolJob>();
         for idx in 0..workers.max(1) {
-            let rx = Arc::clone(&rx);
+            let rx = rx.clone();
             std::thread::Builder::new()
                 .name(format!("unimusic-fetch-{idx}"))
                 .spawn(move || {
-                    loop {
-                        let job = {
-                            let guard = rx.lock().expect("fetch pool lock poisoned");
-                            guard.recv()
-                        };
-                        let Ok(job) = job else {
-                            break;
-                        };
+                    while let Ok(job) = rx.recv() {
                         job();
                     }
                 })

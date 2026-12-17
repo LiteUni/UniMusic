@@ -16,6 +16,8 @@ extern {
   function spl_event_payload(): Ptr<u8>
   @extern("SPLPostEvent")
   function spl_post_event(handler: u64, payload: Ptr<u8>)
+  @extern("SPLPostEventPtr")
+  function spl_post_event_ptr(): Ptr<u8>
   @extern("SPLQuit")
   function spl_quit()
   @extern("SPLRelease")
@@ -69,6 +71,15 @@ export function postEvent(handler: int, payload: string) {
   unsafe {
     spl_post_event(U64.wrap(handler), CStrings.pointer(cPayload))
   }
+}
+
+@trusted
+export function postEventFnPtr(): Ptr<u8> {
+  let fnPtr: Ptr<u8> = Ptr.null()
+  unsafe {
+    fnPtr = spl_post_event_ptr()
+  }
+  return fnPtr
 }
 
 @trusted

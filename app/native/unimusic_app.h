@@ -4,8 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void *UNIPostEventFn(void);
-
 void UNIPlayerSetup(uint64_t handler);
 void UNIPlayerPlayURL(const char *url, const char *headersJson, const char *userAgent);
 void UNIPlayerSetPaused(bool paused);

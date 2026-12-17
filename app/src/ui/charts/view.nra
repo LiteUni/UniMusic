@@ -2,9 +2,9 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Str from "std/string"
-import * as Catalog from "app/core/catalog"
+import * as Core from "app/core"
 import * as Errors from "app/errors"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Transport from "app/player/transport"
@@ -73,7 +73,7 @@ export function buildChartsSection(
     })
     const expected = mySeq
     setLoadingList(true)
-    Catalog.getTopLists(ui, platform, (res) => {
+    Core.getTopLists(ui, platform, (res) => {
       if (Cells.get(reqSeq) != expected) {
         return
       }
@@ -120,7 +120,7 @@ export function buildChartsSection(
     setLoadingDetail(true)
     const chartCopy = copy(chart)
     const stChart = copy(st)
-    Catalog.getTopListDetail(ui, chart, page, (res) => {
+    Core.getTopListDetail(ui, chart, page, (res) => {
       if (Cells.get(reqSeq) != expected) {
         return
       }

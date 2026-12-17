@@ -20,17 +20,11 @@ main() {
     fi
   done
 
-  local script_dir
-  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-  local repo_root
-  repo_root="$(cd -- "${script_dir}/.." && pwd)"
-
   if ((has_compile == 1)); then
     if ((has_objc == 1)); then
       exec xcrun clang \
         -fobjc-arc \
         -mmacosx-version-min=26.0 \
-        -I"${repo_root}/sapling/include" \
         -Wall \
         -Wextra \
         -Wpedantic \

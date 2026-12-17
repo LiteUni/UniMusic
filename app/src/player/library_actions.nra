@@ -3,11 +3,10 @@ import * as Cells from "std/cell"
 import * as Float from "std/float"
 import * as Maps from "std/map"
 import * as Str from "std/string"
-import * as Catalog from "app/core/catalog"
+import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Format from "app/format"
-import * as Storage from "app/library/storage"
-import * as Library from "app/library/tracks"
+import * as Library from "app/library"
 import * as Native from "app/native"
 import { QueueState } from "app/player/queue"
 import * as State from "app/player/state"
@@ -19,7 +18,7 @@ import * as Dialogs from "sapling/dialogs"
 import * as Ui from "sapling/ui"
 
 function persistLibrary(state: AppState) uses io, alloc {
-  Storage.saveLibrary(state.dataDir, LibraryData {
+  Library.saveLibrary(state.dataDir, LibraryData {
     favorites: copy(state.library.favorites()),
     recent: copy(state.library.recent()),
   })
@@ -38,7 +37,7 @@ export function preloadLocalRange(
   start: int,
   end: int,
 ) uses io, alloc {
-  const paths = Storage.collectUnhydratedPaths(
+  const paths = Library.collectUnhydratedPaths(
     tracks,
     start,
     end,
@@ -58,7 +57,7 @@ export function preloadLocalRange(
     },
   )
   const st = copy(state)
-  Storage.hydrateLocalTracksAsync(
+  Library.hydrateLocalTracksAsync(
     state.scope,
     state.dataDir,
     paths,
@@ -75,7 +74,7 @@ export function preloadLocalRange(
       }
       let saveNeeded = false
       Ui.batch(st.scope, () => {
-        const #[nextLocal, localChanged] = Storage.mergeHydratedTracks(
+        const #[nextLocal, localChanged] = Library.mergeHydratedTracks(
           st.library.localTracks(),
           hydrated,
         )
@@ -83,7 +82,7 @@ export function preloadLocalRange(
           st.library.setLocalTracks(nextLocal)
         }
         const q = st.playback.queue()
-        const #[nextQueueTracks, qChanged] = Storage.mergeHydratedTracks(q.tracks, hydrated)
+        const #[nextQueueTracks, qChanged] = Library.mergeHydratedTracks(q.tracks, hydrated)
         if (qChanged) {
           st.playback.setQueue(QueueState {
             tracks: nextQueueTracks,
@@ -100,7 +99,7 @@ export function preloadLocalRange(
             }
           }
         }
-        const #[nextFavs, favChanged] = Storage.mergeHydratedTracks(
+        const #[nextFavs, favChanged] = Library.mergeHydratedTracks(
           st.library.favorites(),
           hydrated,
         )
@@ -108,7 +107,7 @@ export function preloadLocalRange(
           st.library.setFavorites(nextFavs)
           saveNeeded = true
         }
-        const #[nextRecent, recentChanged] = Storage.mergeHydratedTracks(
+        const #[nextRecent, recentChanged] = Library.mergeHydratedTracks(
           st.library.recent(),
           hydrated,
         )
@@ -129,7 +128,7 @@ export function refreshLocalTracks(state: AppState) uses io, alloc {
   state.library.setLocalScanning(true)
   const st = copy(state)
   const _started = Ui.replaceSlot(state.library.localScanSlot, (scanScope) => {
-    Storage.scanLocalTracksAsync(
+    Library.scanLocalTracksAsync(
       scanScope,
       st.dataDir,
       st.library.settings(),
@@ -254,7 +253,7 @@ export function setLaunchAtLogin(state: AppState, enabled: bool) uses io, alloc 
 
 export function refreshCacheStats(state: AppState) uses io, alloc {
   const st = copy(state)
-  Catalog.getCacheStats(state.scope, (res) => {
+  Core.getCacheStats(state.scope, (res) => {
     if (res is Ok(stats)) {
       st.library.setCacheStats(stats)
     }
@@ -268,7 +267,7 @@ export function adjustCacheLimit(state: AppState, delta: int) uses io, alloc {
     return
   }
   const st = copy(state)
-  Catalog.setCacheMaxBytes(state.scope, nextLimit, (res) => {
+  Core.setCacheMaxBytes(state.scope, nextLimit, (res) => {
     match (res) {
       Ok(stats) => {
         st.library.setCacheStats(stats)
@@ -281,7 +280,7 @@ export function adjustCacheLimit(state: AppState, delta: int) uses io, alloc {
 
 export function clearAudioCache(state: AppState) uses io, alloc {
   const st = copy(state)
-  Catalog.clearCache(state.scope, (res) => {
+  Core.clearCache(state.scope, (res) => {
     match (res) {
       Ok(stats) => {
         st.library.setCacheStats(stats)
@@ -321,10 +320,10 @@ export function downloadTrack(state: AppState, track: Track) uses io, alloc {
       }
     }
   }
-  const destDir = Storage.effectiveDownloadDir(state.library.settings())
+  const destDir = Library.effectiveDownloadDir(state.library.settings())
   const st = copy(state)
   const trackCopy = copy(track)
-  Catalog.downloadTrack(state.scope, track, q, destDir, (res) => {
+  Core.downloadTrack(state.scope, track, q, destDir, (res) => {
     const _removed = Ui.setRemove(st.library.downloading, key)
     match (res) {
       Ok(_out) => {

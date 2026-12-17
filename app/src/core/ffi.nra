@@ -6,6 +6,7 @@ import * as Ptr from "std/ptr"
 import { Shape, Value } from "std/shape"
 import * as Test from "std/test"
 import { cstrOrEmpty } from "app/native"
+import * as App from "sapling/app"
 import {
   CacheStats,
   MediaSource,
@@ -16,11 +17,6 @@ import {
   UserVariableDef,
   VarEntry,
 } from "app/types"
-
-extern {
-  @extern("UNIPostEventFn")
-  function uni_post_event_fn(): Ptr<u8>
-} from "c"
 
 extern {
   export function uc_init(data_dir: Ptr<u8>, post: Ptr<u8>)
@@ -97,7 +93,7 @@ struct MediaSourceRaw derives Shape {
 export function initCore(dataDir: string) {
   const cDir = cstrOrEmpty(dataDir)
   unsafe {
-    uc_init(CStrings.pointer(cDir), uni_post_event_fn())
+    uc_init(CStrings.pointer(cDir), App.postEventFnPtr())
   }
 }
 
