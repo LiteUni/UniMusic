@@ -1,6 +1,6 @@
 [package]
 name = "sapling"
-version = "0.1.2"
+version = "0.2.0"
 
 [exports]
 "sapling" = "src/index.nra"
