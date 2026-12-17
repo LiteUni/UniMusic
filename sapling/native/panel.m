@@ -20,9 +20,11 @@ static const CGFloat kPanelPadBottom = 48.0;
 @property(nonatomic, assign) CGFloat targetHeight;
 @property(nonatomic, assign) CGFloat anchorX;
 @property(nonatomic, assign) CGFloat anchorTopY;
+@property(nonatomic, assign) BOOL suppressNextShowAnim;
 @end
 
 static NSHashTable<SaplingPanel *> *gLivePanels = nil;
+static NSMutableArray<SaplingPanel *> *gParkedPanels = nil;
 
 @implementation SaplingPanel
 - (void)dealloc {
@@ -158,9 +160,47 @@ static void ResetLayerTransform(CALayer *layer) {
   layer.transform = CATransform3DIdentity;
 }
 
+BOOL SPLPanelTryPark(id obj) {
+  if (![obj isKindOfClass:[SaplingPanel class]]) {
+    return NO;
+  }
+  if (gParkedPanels == nil) {
+    gParkedPanels = [[NSMutableArray alloc] init];
+  }
+  SaplingPanel *panel = (SaplingPanel *)obj;
+  panel.dismissHandler = 0;
+  panel.dismissPending = NO;
+  panel.suppressNextShowAnim = panel.logicalVisible && panel.isVisible;
+  [gParkedPanels addObject:panel];
+  return YES;
+}
+
+void SPLPanelFlushRecycled(void) {
+  for (SaplingPanel *panel in gParkedPanels) {
+    panel.dismissHandler = 0;
+    panel.logicalVisible = NO;
+    [panel removeGlobalClickMonitor];
+    [panel orderOut:nil];
+  }
+  [gParkedPanels removeAllObjects];
+}
+
 int64_t SPLPanelCreate(double width, double topAnchorRatio, uint64_t dismissHandler) {
   CGFloat w = width > 0.0 ? (CGFloat)width : 600.0;
   CGFloat ratio = (topAnchorRatio > 0.0 && topAnchorRatio <= 1.0) ? (CGFloat)topAnchorRatio : 0.78;
+  if (gParkedPanels.count > 0) {
+    SaplingPanel *panel = gParkedPanels.firstObject;
+    [gParkedPanels removeObjectAtIndex:0];
+    panel.targetWidth = w;
+    panel.topAnchorRatio = ratio;
+    panel.contentMinSize =
+        NSMakeSize(w + (kPanelPadX * 2.0), 48.0 + kPanelPadTop + kPanelPadBottom);
+    panel.contentMaxSize = NSMakeSize(w + (kPanelPadX * 2.0), 4000.0);
+    panel.dismissHandler = dismissHandler;
+    panel.dismissPending = NO;
+    RefreshPanelAnchor(panel);
+    return SPLPutHandle(panel);
+  }
   NSRect initial =
       NSMakeRect(0.0, 0.0, w + (kPanelPadX * 2.0), 48.0 + kPanelPadTop + kPanelPadBottom);
   SaplingPanel *panel = [[SaplingPanel alloc]
@@ -247,6 +287,9 @@ void SPLPanelResizeHeight(int64_t panelHandle, double height, bool animated) {
     return;
   }
 
+  if (SPLHotIsRestoring()) {
+    animated = false;
+  }
   if (animated && !SPLReduceMotion()) {
     NSTimeInterval dur = delta > 0 ? kSaplingMotionSlow : kSaplingMotionSlowExit;
     CAMediaTimingFunction *tf = delta > 0 ? SPLEaseEnter() : SPLEaseExit();
@@ -272,6 +315,10 @@ void SPLPanelShow(int64_t panelHandle, bool animated) {
     return;
   }
   SaplingPanel *panel = (SaplingPanel *)panelObj;
+  if (panel.suppressNextShowAnim || SPLHotIsRestoring()) {
+    panel.suppressNextShowAnim = NO;
+    animated = false;
+  }
   uint64_t token = ++panel.animToken;
   BOOL wasVisible = panel.isVisible && panel.alphaValue > 0.02;
   panel.logicalVisible = YES;
@@ -341,7 +388,11 @@ void SPLPanelShow(int64_t panelHandle, bool animated) {
     ResetLayerTransform(host.layer);
     panel.alphaValue = 1.0;
     [panel setFrame:finalRect display:YES];
-    [panel makeKeyAndOrderFront:nil];
+    if (wasVisible && SPLHotIsRestoring() && !panel.isKeyWindow) {
+      [panel orderFrontRegardless];
+    } else {
+      [panel makeKeyAndOrderFront:nil];
+    }
     [panel invalidateShadow];
   }
 }

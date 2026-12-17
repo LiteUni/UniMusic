@@ -1,5 +1,6 @@
 import * as App from "sapling/app"
 import * as Flow from "sapling/flow"
+import * as Hot from "sapling/hot"
 import * as Menus from "sapling/menus"
 import * as Ui from "sapling/ui"
 import * as Views from "sapling/views"
@@ -11,6 +12,7 @@ export const MOD_CTRL = App.MOD_CTRL
 export const MOD_SHIFT = App.MOD_SHIFT
 
 export type ActivationPolicy = App.ActivationPolicy
+export type ReloadKind = Hot.ReloadKind
 
 export type Accessor<T> = Ui.Accessor<T>
 export type Setter<T> = Ui.Setter<T>

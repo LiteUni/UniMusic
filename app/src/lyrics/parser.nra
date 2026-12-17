@@ -4,13 +4,13 @@ import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
 
-export struct LyricWord derives Equatable, Show {
+export struct LyricWord derives Equatable, Show, Shape {
   startMs: int
   endMs: int
   text: string
 }
 
-export struct LyricLine derives Equatable, Show {
+export struct LyricLine derives Equatable, Show, Shape {
   timeMs: int
   endMs: int = 0
   text: string

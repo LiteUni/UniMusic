@@ -12,6 +12,7 @@ import { AppState } from "app/player/state"
 import { SearchChunk, Track } from "app/types"
 import * as App from "sapling/app"
 import { Debouncer } from "sapling/app"
+import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
 
@@ -142,11 +143,11 @@ export function createSearchState(
   app: AppState,
   escaping resetScrollView: () => void uses (io, alloc),
 ): SearchState uses io, alloc {
-  const #[query, setQuery] = Ui.signal(ui, "")
-  const #[tabIndex, setTabIndex] = Ui.signal(ui, 0)
+  const #[query, setQuery] = Hot.signal(ui, "app.search.query", "")
+  const #[tabIndex, setTabIndex] = Hot.signal(ui, "app.search.tabIndex", 0)
   const emptyResults: Array<Track> = []
-  const #[results, setResults] = Ui.signal(ui, emptyResults)
-  const #[selectedIndex, setSelectedIndex] = Ui.signal(ui, 0)
+  const #[results, setResults] = Hot.signal(ui, "app.search.results", emptyResults)
+  const #[selectedIndex, setSelectedIndex] = Hot.signal(ui, "app.search.selectedIndex", 0)
   const #[pendingCount, setPendingCount] = Ui.signal(ui, 0)
   const #[loadingMore, setLoadingMore] = Ui.signal(ui, false)
   const #[hasMore, setHasMore] = Ui.signal(ui, false)

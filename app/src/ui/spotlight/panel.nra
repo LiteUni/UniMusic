@@ -12,6 +12,7 @@ import * as SearchPane from "app/ui/spotlight/search_pane"
 import * as SearchState from "app/ui/spotlight/search_state"
 import * as TopBar from "app/ui/spotlight/top_bar"
 import * as App from "sapling/app"
+import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
 import * as Views from "sapling/views"
@@ -70,8 +71,8 @@ export function buildSearchUI(
   escaping onOpenSettings: () => void uses (io, alloc),
 ) uses io, alloc {
   const st = copy(state)
-  const #[activeMode, setActiveMode] = Ui.signal(ui, 0)
-  const #[queueOpen, setQueueOpen] = Ui.signal(ui, false)
+  const #[activeMode, setActiveMode] = Hot.signal(ui, "app.spotlight.mode", 0)
+  const #[queueOpen, setQueueOpen] = Hot.signal(ui, "app.spotlight.queueOpen", false)
   const listMaxHeight = Ui.memo(ui, (): f64 => queueOpen() ? 168.0 : 340.0)
 
   const openSettingsPanel = () => {

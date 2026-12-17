@@ -33,6 +33,17 @@ static SaplingAppDelegate *gDelegate = nil;
 static NSMutableDictionary<NSNumber *, NSNumber *> *gHotkeyHandlers = nil;
 static uint32_t gNextHotkeyId = 1;
 static BOOL gHotkeyInstalled = NO;
+static BOOL gAppFinishedLaunching = NO;
+
+static BOOL HasVisibleRegularWindow(void) {
+  for (NSWindow *win in NSApp.windows) {
+    if (win.isVisible && ![win isKindOfClass:[NSPanel class]] &&
+        (win.styleMask & NSWindowStyleMaskTitled) != 0) {
+      return YES;
+    }
+  }
+  return NO;
+}
 
 static OSStatus HotkeyCallback(EventHandlerCallRef next, EventRef event, void *userData) {
   (void)next;
@@ -64,12 +75,17 @@ void SPLAppInit(int32_t activationPolicy) {
       break;
   }
   [NSApplication sharedApplication];
-  [NSApp setActivationPolicy:gDefaultActivationPolicy];
+  if (!HasVisibleRegularWindow()) {
+    [NSApp setActivationPolicy:gDefaultActivationPolicy];
+  }
   if (gDelegate == nil) {
     gDelegate = [[SaplingAppDelegate alloc] init];
     [NSApp setDelegate:gDelegate];
   }
-  [NSApp finishLaunching];
+  if (!gAppFinishedLaunching) {
+    gAppFinishedLaunching = YES;
+    [NSApp finishLaunching];
+  }
 }
 
 static NSMenuItem *MenuActionItem(NSString *title, SEL action, NSString *key,
@@ -120,6 +136,11 @@ void SPLAppInstallStandardMenu(const char *titlesNl) {
 
 void SPLRelease(int64_t handle) {
   id obj = SPLGetHandle(handle);
+  if (SPLHotIsReloading() &&
+      (SPLWindowTryPark(obj) || SPLPanelTryPark(obj) || SPLStatusItemTryPark(obj))) {
+    SPLDropHandle(handle);
+    return;
+  }
   if ([obj isKindOfClass:[NSTimer class]]) {
     [(NSTimer *)obj invalidate];
   } else if ([obj isKindOfClass:[SaplingHotKeyBox class]]) {

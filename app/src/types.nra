@@ -24,12 +24,12 @@ export struct UserVariableDef derives Equatable, Show, Shape {
   hint: Option<string>
 }
 
-export struct VarEntry derives Equatable, Show {
+export struct VarEntry derives Equatable, Show, Shape {
   key: string
   value: string
 }
 
-export struct PluginInfo derives Equatable, Show {
+export struct PluginInfo derives Equatable, Show, Shape {
   platform: string
   version: Option<string>
   author: Option<string>

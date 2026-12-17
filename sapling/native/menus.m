@@ -6,6 +6,7 @@
 
 static const void *const kMenuTargetKey = (const void *)&kMenuTargetKey;
 static const void *const kStatusCustomViewKey = (const void *)&kStatusCustomViewKey;
+static NSMutableArray<NSStatusItem *> *gParkedStatusItems = nil;
 
 // Modifier bitflags from Narra: 1=Cmd, 2=Opt, 4=Ctrl, 8=Shift
 static NSEventModifierFlags MenuModifiers(int32_t modifiers) {
@@ -37,7 +38,35 @@ static void DetachStatusCustomView(NSStatusItem *item) {
   }
 }
 
+BOOL SPLStatusItemTryPark(id obj) {
+  if (![obj isKindOfClass:[NSStatusItem class]]) {
+    return NO;
+  }
+  if (gParkedStatusItems == nil) {
+    gParkedStatusItems = [[NSMutableArray alloc] init];
+  }
+  NSStatusItem *item = (NSStatusItem *)obj;
+  DetachStatusCustomView(item);
+  item.menu = nil;
+  [gParkedStatusItems addObject:item];
+  return YES;
+}
+
+void SPLStatusItemFlushRecycled(void) {
+  for (NSStatusItem *item in gParkedStatusItems) {
+    DetachStatusCustomView(item);
+    item.menu = nil;
+    [[NSStatusBar systemStatusBar] removeStatusItem:item];
+  }
+  [gParkedStatusItems removeAllObjects];
+}
+
 int64_t SPLStatusItemCreate(void) {
+  if (gParkedStatusItems.count > 0) {
+    NSStatusItem *item = gParkedStatusItems.firstObject;
+    [gParkedStatusItems removeObjectAtIndex:0];
+    return SPLPutHandle(item);
+  }
   NSStatusItem *item =
       [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
   return SPLPutHandle(item);

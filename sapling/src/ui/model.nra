@@ -1,10 +1,28 @@
 import * as Arenas from "std/arena"
 import { Arena, Handle } from "std/arena"
 import * as Arrays from "std/array"
+import * as Build from "std/build"
+import { Os } from "std/build"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Sets from "std/set"
 import { Set } from "std/set"
+
+@target(os = Os.MacOS)
+extern {
+  @extern("SPLHandlerBase")
+  function spl_handler_base(): int
+} from "c"
+
+@trusted
+@target(os = Os.MacOS)
+function initialHandlerIdMac(): int {
+  let base = 1
+  unsafe {
+    base = spl_handler_base()
+  }
+  return base
+}
 
 export type Accessor<T> = () => T uses alloc
 export type Setter<T> = (value: T) => void uses (io, alloc)
@@ -78,6 +96,10 @@ export struct ScopeSlot {
 }
 
 export function createRuntime(): Runtime uses alloc {
+  let startHandlerId = 1
+  if (Build.os == Os.MacOS) {
+    startHandlerId = initialHandlerIdMac()
+  }
   return Runtime {
     owners: Cells.create(Arenas.create()),
     sources: Cells.create(Arenas.create()),
@@ -88,7 +110,7 @@ export function createRuntime(): Runtime uses alloc {
     batchDepth: Cells.create(0),
     flushing: Cells.create(false),
     handlers: Cells.create(Map<int, Handler> {}),
-    nextHandlerId: Cells.create(1),
+    nextHandlerId: Cells.create(startHandlerId),
   }
 }
 

@@ -275,6 +275,9 @@ export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, a
     },
   )
   Controls.bindSearchText(ui, searchInput, st.query)
+  if ((st.query)() != "") {
+    Controls.setSearchText(searchInput, (st.query)())
+  }
 
   const clearBtn = Glass.glassIconButton(
     ui,

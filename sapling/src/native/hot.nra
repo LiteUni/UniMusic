@@ -1,0 +1,79 @@
+import * as CStrings from "std/cstring"
+import * as I32 from "std/i32"
+import * as Int from "std/int"
+import * as Ptr from "std/ptr"
+import * as Ffi from "sapling/native/ffi"
+
+extern {
+  @extern("SPLFreeString")
+  function spl_free_string(str: Ptr<u8>)
+  @extern("SPLHotReloadKind")
+  function spl_hot_reload_kind(): i32
+  @extern("SPLHotIsReloading")
+  function spl_hot_is_reloading(): bool
+  @extern("SPLHotCopySlot")
+  function spl_hot_copy_slot(key: Ptr<u8>): Ptr<u8>
+  @extern("SPLHotSetSlot")
+  function spl_hot_set_slot(key: Ptr<u8>, json: Ptr<u8>)
+  @extern("SPLHotClearSlots")
+  function spl_hot_clear_slots()
+  @extern("SPLHotSetTestReloadMode")
+  function spl_hot_set_test_reload_mode(reload_kind: i32, reloading: bool)
+} from "c"
+
+@trusted
+export function hotReloadKind(): int {
+  let kind: i32 = I32.wrap(0)
+  unsafe {
+    kind = spl_hot_reload_kind()
+  }
+  return Int.from(kind)
+}
+
+@trusted
+export function hotIsReloading(): bool {
+  let reloading = false
+  unsafe {
+    reloading = spl_hot_is_reloading()
+  }
+  return reloading
+}
+
+@trusted
+export function hotGetSlot(key: string): string uses alloc {
+  const cKey = Ffi.cstrOrEmpty(key)
+  let out = ""
+  unsafe {
+    const ptr = spl_hot_copy_slot(CStrings.pointer(cKey))
+    if (!Ptr.isNull(ptr)) {
+      if (CStrings.read(ptr) is Ok(text)) {
+        out = text
+      }
+      spl_free_string(ptr)
+    }
+  }
+  return out
+}
+
+@trusted
+export function hotSetSlot(key: string, json: string) {
+  const cKey = Ffi.cstrOrEmpty(key)
+  const cJson = Ffi.cstrOrEmpty(json)
+  unsafe {
+    spl_hot_set_slot(CStrings.pointer(cKey), CStrings.pointer(cJson))
+  }
+}
+
+@trusted
+export function hotClearSlots() {
+  unsafe {
+    spl_hot_clear_slots()
+  }
+}
+
+@trusted
+export function hotSetTestReloadMode(reloadKind: int, reloading: bool) {
+  unsafe {
+    spl_hot_set_test_reload_mode(I32.wrap(reloadKind), reloading)
+  }
+}

@@ -1,0 +1,168 @@
+import * as Build from "std/build"
+import * as Cells from "std/cell"
+import { Cell } from "std/cell"
+import * as Json from "std/json"
+import { Shape } from "std/shape"
+import * as Test from "std/test"
+import * as Native from "sapling/native/hot"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, Setter } from "sapling/ui"
+
+export enum ReloadKind derives Equatable, Show {
+  Cold
+  InProcess
+  ProcessRestart
+}
+
+struct HotSamplePayload derives Equatable, Show, Shape {
+  count: int
+  label: string
+}
+
+export function reloadKind(): ReloadKind {
+  if (!Build.debug) {
+    return ReloadKind.Cold
+  }
+  const code = Native.hotReloadKind()
+  if (code == 1) {
+    return ReloadKind.InProcess
+  }
+  if (code == 2) {
+    return ReloadKind.ProcessRestart
+  }
+  return ReloadKind.Cold
+}
+
+export function isReloading(): bool {
+  if (!Build.debug) {
+    return false
+  }
+  return Native.hotIsReloading()
+}
+
+export function clearSlots() {
+  if (!Build.debug) {
+    return
+  }
+  Native.hotClearSlots()
+}
+
+function readSlot<T: Shape>(key: string): Option<T> uses alloc {
+  const raw = Native.hotGetSlot(key)
+  if (raw != "") {
+    if (Json.decode<T>(raw) is Ok(decoded)) {
+      return Some(decoded)
+    }
+  }
+  return None
+}
+
+export function signal<T: Equatable & Shape>(ui: Scope, key: string, initial: T): #[
+  Accessor<T>,
+  Setter<T>,
+] uses alloc {
+  if (!Build.debug) {
+    return Ui.signal(ui, initial)
+  }
+  const startValue = match (readSlot<T>(key)) { Some(decoded) => decoded, None => copy(initial) }
+  const #[get, set] = Ui.signal(ui, startValue)
+  Ui.onCleanup(ui, () => {
+    if (Native.hotIsReloading()) {
+      Native.hotSetSlot(key, Json.encode(get()))
+    }
+  })
+  return #[get, set]
+}
+
+export function preserve<T: Shape>(
+  ui: Scope,
+  key: string,
+  restore: (value: T) => void uses (io, alloc),
+  escaping capture: () => T uses alloc,
+) uses io, alloc {
+  if (!Build.debug) {
+    return
+  }
+  if (readSlot<T>(key) is Some(decoded)) {
+    restore(decoded)
+  }
+  Ui.onCleanup(ui, () => {
+    if (Native.hotIsReloading()) {
+      Native.hotSetSlot(key, Json.encode(capture()))
+    }
+  })
+}
+
+test "hot signal preserves state across reload and ignores normal dispose" {
+  clearSlots()
+  Native.hotSetTestReloadMode(0, false)
+  Test.eq(reloadKind(), ReloadKind.Cold)
+
+  const coldUi = Ui.root((s) => {
+    const #[count, setCount] = signal(s, "test.hot.count", 10)
+    Test.eq(count(), 10)
+    setCount(42)
+  })
+  Ui.dispose(coldUi)
+  Test.eq(Native.hotGetSlot("test.hot.count"), "")
+
+  Native.hotSetTestReloadMode(1, true)
+  Test.eq(reloadKind(), ReloadKind.InProcess)
+  const reloadingUi = Ui.root((s) => {
+    const #[count, setCount] = signal(s, "test.hot.count", 10)
+    Test.eq(count(), 10)
+    setCount(77)
+  })
+  Ui.dispose(reloadingUi)
+
+  Native.hotSetTestReloadMode(2, false)
+  Test.eq(reloadKind(), ReloadKind.ProcessRestart)
+  const restoredUi = Ui.root((s) => {
+    const #[count, _setCount] = signal(s, "test.hot.count", 10)
+    Test.eq(count(), 77)
+  })
+  Ui.dispose(restoredUi)
+
+  Native.hotSetTestReloadMode(0, false)
+  clearSlots()
+}
+
+test "hot signal falls back on schema mismatch and hot preserve round-trips structs" {
+  clearSlots()
+  Native.hotSetSlot("test.hot.mismatch", `"not-an-int"`)
+
+  const mismatchUi = Ui.root((s) => {
+    const #[num, _setNum] = signal(s, "test.hot.mismatch", 99)
+    Test.eq(num(), 99)
+  })
+  Ui.dispose(mismatchUi)
+
+  Native.hotSetTestReloadMode(1, true)
+  const firstPreserve = Ui.root((s) => {
+    const box: Cell<HotSamplePayload> = Cells.create(HotSamplePayload { count: 1, label: "a" })
+    preserve<HotSamplePayload>(
+      s,
+      "test.hot.payload",
+      (v) => Cells.set(box, v),
+      () => copy(Cells.get(box)),
+    )
+    Cells.set(box, HotSamplePayload { count: 5, label: "updated" })
+  })
+  Ui.dispose(firstPreserve)
+
+  Native.hotSetTestReloadMode(1, false)
+  const secondPreserve = Ui.root((s) => {
+    const box: Cell<HotSamplePayload> = Cells.create(HotSamplePayload { count: 0, label: "" })
+    preserve<HotSamplePayload>(
+      s,
+      "test.hot.payload",
+      (v) => Cells.set(box, v),
+      () => copy(Cells.get(box)),
+    )
+    Test.eq(Cells.get(box), HotSamplePayload { count: 5, label: "updated" })
+  })
+  Ui.dispose(secondPreserve)
+
+  Native.hotSetTestReloadMode(0, false)
+  clearSlots()
+}

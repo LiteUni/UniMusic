@@ -6,6 +6,7 @@ import * as Str from "std/string"
 import * as Test from "std/test"
 import * as App from "sapling/app"
 import { Debouncer } from "sapling/app"
+import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
 import { View } from "sapling/views"
@@ -156,7 +157,7 @@ export function generateCatalog(count: int): Array<CatalogItem> uses alloc {
 }
 
 export function createGalleryState(ui: Scope): GalleryState uses io, alloc {
-  const #[activeTab, setActiveTab] = Ui.signal(ui, 0)
+  const #[activeTab, setActiveTab] = Hot.signal(ui, "gallery.activeTab", 0)
   const contentHostCell: Cell<Option<View>> = Cells.create(None)
   const switchTab = (nextTab: int) => {
     const prevTab = activeTab()
@@ -172,10 +173,11 @@ export function createGalleryState(ui: Scope): GalleryState uses io, alloc {
   }
 
   const #[items, setItems] = Ui.signal(ui, generateCatalog(CATALOG_SIZE))
-  const #[selectedId, setSelectedId] = Ui.signal<Option<int>>(ui, Some(1))
-  const #[inspectorOpen, setInspectorOpen] = Ui.signal(ui, true)
-  const #[query, setQuery] = Ui.signal(ui, "")
-  const #[categoryFilter, setCategoryFilter] = Ui.signal(ui, "All")
+  const noSelected: Option<int> = Some(1)
+  const #[selectedId, setSelectedId] = Hot.signal<Option<int>>(ui, "gallery.selectedId", noSelected)
+  const #[inspectorOpen, setInspectorOpen] = Hot.signal(ui, "gallery.inspectorOpen", true)
+  const #[query, setQuery] = Hot.signal(ui, "gallery.query", "")
+  const #[categoryFilter, setCategoryFilter] = Hot.signal(ui, "gallery.categoryFilter", "All")
   const batchScope = copy(ui)
   const clearFilters = () => Ui.batch(batchScope, () => {
     setQuery("")
@@ -184,10 +186,10 @@ export function createGalleryState(ui: Scope): GalleryState uses io, alloc {
   const #[orderModified, setOrderModified] = Ui.signal(ui, false)
   const revealRowCell: Cell<Option<(index: int) => void>> = Cells.create(None)
 
-  const #[timelinePlaying, setTimelinePlaying] = Ui.signal(ui, true)
-  const #[timelineProgress, setTimelineProgress] = Ui.signal(ui, 0.25)
-  const #[timelineSpeedIdx, setTimelineSpeedIdx] = Ui.signal(ui, 1)
-  const #[paletteOpen, setPaletteOpen] = Ui.signal(ui, false)
+  const #[timelinePlaying, setTimelinePlaying] = Hot.signal(ui, "gallery.timelinePlaying", true)
+  const #[timelineProgress, setTimelineProgress] = Hot.signal(ui, "gallery.timelineProgress", 0.25)
+  const #[timelineSpeedIdx, setTimelineSpeedIdx] = Hot.signal(ui, "gallery.timelineSpeedIdx", 1)
+  const #[paletteOpen, setPaletteOpen] = Hot.signal(ui, "gallery.paletteOpen", false)
   const #[hotkeyDisplay, setHotkeyDisplay] = Ui.signal(ui, "Not set")
   const hotkeySlot = Ui.createSlot(ui)
 

@@ -45,11 +45,11 @@ lint_objc() {
 
   local dir
   local file
-  for dir in "${root_dir}/sapling/native" "${root_dir}/app/native"; do
+  for dir in "${root_dir}/sapling/native" "${root_dir}/sapling/dev" "${root_dir}/app/native"; do
     for file in "${dir}"/*.m; do
       clang-tidy --quiet "${file}" -- \
         -x objective-c -fobjc-arc -mmacosx-version-min=26.0 \
-        -isysroot "${sdk}" -I"${root_dir}/sapling/include" -I"${dir}"
+        -isysroot "${sdk}" -I"${root_dir}/sapling/include" -I"${root_dir}/sapling/native" -I"${dir}"
     done
   done
 }

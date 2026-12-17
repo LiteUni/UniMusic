@@ -1,5 +1,6 @@
 import * as Int from "std/int"
 import * as App from "sapling/app"
+import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import * as Views from "sapling/views"
 import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets } from "sapling/views"
@@ -15,8 +16,8 @@ export function run(args: Array<string>): int {
   App.installStandardMenu()
 
   const ui = Ui.root((s) => {
-    const #[count, setCount] = Ui.signal(s, 0)
-    const #[step, setStep] = Ui.signal(s, 1)
+    const #[count, setCount] = Hot.signal(s, "demo.count", 0)
+    const #[step, setStep] = Hot.signal(s, "demo.step", 1)
     const decrement = () => setCount(count() - step())
     const increment = () => setCount(count() + step())
     const resetCount = () => setCount(0)

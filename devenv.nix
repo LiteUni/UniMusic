@@ -78,6 +78,7 @@ in {
     build-core.exec = "cargo build --release -p unimusic-core";
     build-plugins.exec = "cargo build --release -p archive-org --target wasm32-unknown-unknown";
     build-app.exec = ''bash "$DEVENV_ROOT/scripts/build-app.sh" "$@"'';
+    dev.exec = ''bash "$DEVENV_ROOT/scripts/dev.sh" "$@"'';
     build-dmg.exec = ''
       set -euo pipefail
       build-app

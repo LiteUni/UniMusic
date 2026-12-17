@@ -133,7 +133,7 @@ NSView *SPLResolveView(int64_t handle) {
   return [obj isKindOfClass:[NSView class]] ? (NSView *)obj : nil;
 }
 
-static void PostWakeEvent(void) {
+void SPLWakeEventLoop(void) {
   if (NSApp == nil) {
     return;
   }
@@ -155,6 +155,10 @@ void SPLPostEvent(uint64_t handler, const char *payload) {
   if (handler == 0) {
     return;
   }
+  uint32_t curGen = SPLCurrentHandlerGeneration();
+  if (curGen > 0 && (uint32_t)(handler >> 32) != curGen) {
+    return;
+  }
   SaplingEvent *ev = [[SaplingEvent alloc] init];
   ev.handler = handler;
   ev.payload = strdup(payload != NULL ? payload : "");
@@ -162,7 +166,7 @@ void SPLPostEvent(uint64_t handler, const char *payload) {
   EnsureInitTablesLocked();
   [gEvents addObject:ev];
   pthread_mutex_unlock(&gLock);
-  PostWakeEvent();
+  SPLWakeEventLoop();
 }
 
 void *SPLPostEventPtr(void) { return (void *)SPLPostEvent; }
@@ -171,16 +175,51 @@ void SPLQuit(void) {
   pthread_mutex_lock(&gLock);
   gShouldQuit = YES;
   pthread_mutex_unlock(&gLock);
-  PostWakeEvent();
+  SPLWakeEventLoop();
+}
+
+bool SPLShouldQuit(void) {
+  pthread_mutex_lock(&gLock);
+  BOOL quit = gShouldQuit;
+  pthread_mutex_unlock(&gLock);
+  return quit ? true : false;
+}
+
+void SPLClearStaleEvents(uint32_t activeGeneration) {
+  pthread_mutex_lock(&gLock);
+  EnsureInitTablesLocked();
+  if (activeGeneration == 0) {
+    [gEvents removeAllObjects];
+  } else {
+    NSMutableIndexSet *drop = [[NSMutableIndexSet alloc] init];
+    for (NSUInteger i = 0; i < gEvents.count; i++) {
+      if ((uint32_t)(gEvents[i].handler >> 32) != activeGeneration) {
+        [drop addIndex:i];
+      }
+    }
+    if (drop.count > 0) {
+      [gEvents removeObjectsAtIndexes:drop];
+    }
+  }
+  pthread_mutex_unlock(&gLock);
 }
 
 uint64_t SPLNextEvent(void) {
+  SPLHotFinishRestore();
   while (1) {
+    if (SPLHotHasPendingTransition()) {
+      return 0;
+    }
     pthread_mutex_lock(&gLock);
     EnsureInitTablesLocked();
     if (gEvents.count > 0) {
       SaplingEvent *ev = gEvents.firstObject;
       [gEvents removeObjectAtIndex:0];
+      uint32_t curGen = SPLCurrentHandlerGeneration();
+      if (curGen > 0 && (uint32_t)(ev.handler >> 32) != curGen) {
+        pthread_mutex_unlock(&gLock);
+        continue;
+      }
       if (gCurrentPayload != NULL) {
         free(gCurrentPayload);
         gCurrentPayload = NULL;

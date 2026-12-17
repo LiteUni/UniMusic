@@ -5,7 +5,7 @@ import * as Test from "std/test"
 import * as Library from "app/library"
 import { PlayMode, Track } from "app/types"
 
-export struct QueueState derives Equatable, Show {
+export struct QueueState derives Equatable, Show, Shape {
   tracks: Array<Track>
   currentIndex: int = -1
   mode: PlayMode = PlayMode.RepeatAll

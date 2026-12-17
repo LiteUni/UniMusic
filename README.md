@@ -17,7 +17,7 @@ build-app
 open build/UniMusic.app
 ```
 
-Other `devenv shell` commands: `build-dmg`, `test-all`, `lint-all`.
+Other `devenv shell` commands: `dev` (hot reload), `build-dmg`, `test-all`, `lint-all`.
 
 Press `⌥Space` to toggle the floating panel, and open Settings (`⌘,`) to add local folders, subscriptions, or `.js` / `.wasm` plugins (such as [`plugins/archive-org`](plugins/archive-org/Cargo.toml)).
 

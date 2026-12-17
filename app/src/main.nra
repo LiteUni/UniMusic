@@ -1,3 +1,4 @@
+import * as Arrays from "std/array"
 import * as Core from "app/core"
 import * as Hotkey from "app/hotkey"
 import * as Library from "app/library"
@@ -7,12 +8,15 @@ import * as LibraryActions from "app/player/library_actions"
 import * as PluginActions from "app/player/plugin_actions"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
 import * as Playlists from "app/playlists"
 import * as SettingsUI from "app/ui/settings/window"
 import * as SpotlightPanel from "app/ui/spotlight/panel"
 import * as StatusUI from "app/ui/status"
 import * as App from "sapling/app"
 import * as Dialogs from "sapling/dialogs"
+import * as Hot from "sapling/hot"
+import { ReloadKind } from "sapling/hot"
 import * as Ui from "sapling/ui"
 import * as Windows from "sapling/windows"
 import { SettingsWindow } from "sapling/windows"
@@ -46,10 +50,22 @@ export function run(_args: Array<string>): int {
   const ui = Ui.root((s) => {
     const state = State.createState(s, dataDir, initialSettings, initialLibrary, initialPlaylists)
     Events.bindPlayer(s, state)
-    PluginActions.refreshPlugins(state)
-    PluginActions.refreshSubscriptions(state)
-    LibraryActions.refreshLocalTracks(state)
+    const reloadKind = Hot.reloadKind()
+    if (reloadKind != ReloadKind.InProcess || Arrays.length(state.plugins.list()) == 0) {
+      PluginActions.refreshPlugins(state)
+    }
+    if (reloadKind != ReloadKind.InProcess || Arrays.length(state.plugins.subscriptions()) == 0) {
+      PluginActions.refreshSubscriptions(state)
+    }
+    if (reloadKind != ReloadKind.InProcess || Arrays.length(state.library.localTracks()) == 0) {
+      LibraryActions.refreshLocalTracks(state)
+    }
     LibraryActions.refreshCacheStats(state)
+    if (reloadKind == ReloadKind.InProcess) {
+      State.syncNowPlaying(state)
+    } else if (reloadKind == ReloadKind.ProcessRestart) {
+      Transport.resumeAfterRestart(state)
+    }
 
     const stHotkey = copy(state)
     const hotkeys = Hotkey.binding(s, () => stHotkey.ui.setSearchVisible(

@@ -40,6 +40,15 @@ BOOL SPLViewParentHandlesReorder(NSView *view);
 void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *event);
 BOOL SPLHitVisibleSurface(NSView *view, NSPoint windowPoint, BOOL *foundAny);
 void SPLAnimatePanelEntranceViews(NSView *hostedView, CALayer *hostLayer);
+
+BOOL SPLWindowTryPark(id obj);
+void SPLWindowFlushRecycled(void);
+NSDictionary *SPLWindowExportShellMeta(void);
+void SPLWindowImportShellMeta(NSDictionary *meta);
+BOOL SPLPanelTryPark(id obj);
+void SPLPanelFlushRecycled(void);
+BOOL SPLStatusItemTryPark(id obj);
+void SPLStatusItemFlushRecycled(void);
 #endif
 
 void SPLAppInit(int32_t activationPolicy);
@@ -48,6 +57,28 @@ uint64_t SPLNextEvent(void);
 const char *SPLEventPayload(void);
 void SPLQuit(void);
 void SPLRelease(int64_t handle);
+void SPLWakeEventLoop(void);
+bool SPLShouldQuit(void);
+void SPLClearStaleEvents(uint32_t activeGeneration);
+
+int64_t SPLHandlerBase(void);
+uint32_t SPLCurrentHandlerGeneration(void);
+int32_t SPLHotReloadKind(void);
+bool SPLHotIsReloading(void);
+bool SPLHotIsRestoring(void);
+char *SPLHotCopySlot(const char *key);
+void SPLHotSetSlot(const char *key, const char *json);
+void SPLHotClearSlots(void);
+void SPLHotEnterGeneration(int32_t reloadKind);
+void SPLHotFinishRestore(void);
+void SPLHotScheduleDylib(const char *dylibPath);
+bool SPLHotConsumePendingDylib(char **outDylibPath);
+void SPLHotScheduleHostRestart(const char *stateFilePath, const char *nextDylibPath);
+bool SPLHotConsumeHostRestart(char **outStateFilePath, char **outDylibPath);
+bool SPLHotHasPendingTransition(void);
+bool SPLHotWriteStateFile(const char *path);
+bool SPLHotReadStateFile(const char *path);
+void SPLHotSetTestReloadMode(int32_t reloadKind, bool reloading);
 
 int64_t SPLTimerStart(int64_t ms, bool repeat, uint64_t handler);
 void SPLTimerStop(int64_t handle);

@@ -272,6 +272,29 @@ export function togglePause(state: AppState) uses io, alloc {
   State.syncNowPlaying(state)
 }
 
+export function resumeAfterRestart(state: AppState) uses io, alloc {
+  const q = state.playback.queue()
+  if (q.currentIndex < 0 || q.currentIndex >= Arrays.length(q.tracks)) {
+    return
+  }
+  const resumeSec = state.playback.positionSec()
+  const wasPaused = !state.playback.isPlaying()
+  const savedLyrics = copy(state.playback.lyricLines())
+  playAtIndex(state, q.currentIndex, false)
+  Cells.set(state.playback.pendingSeekSec, resumeSec > 0.5 ? Some(resumeSec) : None)
+  Cells.set(state.playback.pendingStartPaused, wasPaused)
+  if (resumeSec > 0.5) {
+    state.playback.setPositionSec(resumeSec)
+  }
+  if (wasPaused) {
+    state.playback.setPlaying(false)
+  }
+  if (Arrays.length(savedLyrics) > 0) {
+    state.playback.setLyricLines(savedLyrics)
+  }
+  State.syncNowPlaying(state)
+}
+
 export function next(state: AppState, userInitiated: bool) uses io, alloc {
   const seed = nextRandomSeed()
   if (Queue.nextIndex(state.playback.queue(), seed, userInitiated) is Some(idx)) {

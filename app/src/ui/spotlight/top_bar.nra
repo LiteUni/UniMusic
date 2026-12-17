@@ -70,6 +70,9 @@ export function buildTopBar(
     },
   )
   Cells.set(inputCell, Some(copy(searchInput)))
+  if (search.query() != "") {
+    Controls.setSearchText(searchInput, search.query())
+  }
   Controls.setSearchPlaceholder(ui, searchInput, () => {
     const m = activeMode()
     if (m == 1) {
