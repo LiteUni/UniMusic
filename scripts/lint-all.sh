@@ -79,10 +79,10 @@ resolve_changeset_since() {
     printf '%s\n' "HEAD"
   elif [[ ${GITHUB_EVENT_NAME:-} == "pull_request" && -n ${GITHUB_BASE_REF:-} ]]; then
     printf 'origin/%s\n' "${GITHUB_BASE_REF}"
-  elif git -C "${root_dir}" rev-parse -q --verify refs/heads/main >/dev/null 2>&1; then
-    printf '%s\n' "main"
-  elif git -C "${root_dir}" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
-    printf '%s\n' "origin/main"
+  elif git -C "${root_dir}" rev-parse -q --verify refs/heads/master >/dev/null 2>&1; then
+    printf '%s\n' "master"
+  elif git -C "${root_dir}" rev-parse -q --verify refs/remotes/origin/master >/dev/null 2>&1; then
+    printf '%s\n' "origin/master"
   else
     printf '%s\n' "HEAD"
   fi

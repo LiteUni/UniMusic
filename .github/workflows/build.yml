@@ -14,11 +14,11 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   checks:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/app/v')
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/app/v')
     uses: ./.github/workflows/check.yml
 
   select-mode:
@@ -30,7 +30,7 @@ jobs:
       app-tag: ${{ steps.mode.outputs.app-tag }}
     steps:
       - name: Checkout
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/master'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -38,7 +38,7 @@ jobs:
       - name: Select mode
         id: mode
         run: |
-          if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+          if [[ "${GITHUB_REF}" == "refs/heads/master" ]]; then
             bash scripts/release-mode.sh
           elif [[ "${GITHUB_REF}" == refs/tags/app/v* ]]; then
             version="${GITHUB_REF_NAME#app/v}"
@@ -58,7 +58,7 @@ jobs:
   version:
     name: Version Packages
     needs: [select-mode, checks]
-    if: github.ref == 'refs/heads/main' && needs.select-mode.outputs.mode == 'version'
+    if: github.ref == 'refs/heads/master' && needs.select-mode.outputs.mode == 'version'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -86,7 +86,7 @@ jobs:
       - name: Push branch and open version PR
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: changeset-release/main
+          BRANCH: changeset-release/master
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -99,11 +99,11 @@ jobs:
             echo
             sed 's/^/- /' "$RUNNER_TEMP/version-notes.txt"
           } > "$RUNNER_TEMP/body.md"
-          pr_num="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          pr_num="$(gh pr list --head "$BRANCH" --base master --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$pr_num" ]]; then
             gh pr edit "$pr_num" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh pr create --base main --head "$BRANCH" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
+            gh pr create --base master --head "$BRANCH" --title "chore: version packages" --body-file "$RUNNER_TEMP/body.md"
           fi
 
   build:
@@ -200,7 +200,7 @@ jobs:
   tag:
     name: Tag Releases
     needs: [select-mode, build, checks]
-    if: github.ref == 'refs/heads/main' && needs.select-mode.outputs.mode == 'publish'
+    if: github.ref == 'refs/heads/master' && needs.select-mode.outputs.mode == 'publish'
     runs-on: ubuntu-latest
     permissions:
       contents: write
