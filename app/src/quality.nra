@@ -269,6 +269,15 @@ export function resolveTrackQuality(
   return resolveEffectiveDefault(settings.defaultQuality, commonQualities(plugins))
 }
 
+export function resolveActualQuality(reported: Option<string>, requested: string): string {
+  if (reported is Some(q)) {
+    if (q != "") {
+      return normalizeQuality(q)
+    }
+  }
+  return normalizeQuality(requested)
+}
+
 function makePlugin(
   platform: string,
   enabled: bool,
@@ -317,4 +326,11 @@ test "resolveTrackQuality prefers per-plugin override over shared default" {
   const settings = AppSettings { defaultQuality: "high" }
   Test.eq(resolveTrackQuality(settings, [p1, p2], "wy"), "master")
   Test.eq(resolveTrackQuality(settings, [p1, p2], "qs"), "flac")
+}
+
+test "resolveActualQuality prefers non-empty reported quality and normalizes aliases" {
+  Test.eq(resolveActualQuality(Some("320k"), "master"), "320k")
+  Test.eq(resolveActualQuality(Some("standard"), "master"), "320k")
+  Test.eq(resolveActualQuality(Some(""), "high"), "flac")
+  Test.eq(resolveActualQuality(None, "high"), "flac")
 }

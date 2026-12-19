@@ -114,6 +114,7 @@ fn mock_source_runs_full_musicfree_contract() {
         .expect("get_media_source")
         .expect("source some");
     assert_eq!(source.url, format!("{}/audio/42.mp3", srv.base_url));
+    assert_eq!(source.quality.as_deref(), Some("flac"));
     assert_eq!(
         source.headers.get("Referer").map(String::as_str),
         Some(srv.base_url.as_str())

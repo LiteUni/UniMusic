@@ -117,6 +117,12 @@ function hasResolvedMediaUrl(response: unknown): response is MediaSourceResult {
   return isRecord(response) && typeof response.url === 'string' && response.url.length > 0
 }
 
+function withResolvedQuality(response: MediaSourceResult, attemptedQuality: string): MediaSourceResult {
+  const reported = typeof response.quality === 'string' ? response.quality.trim() : ''
+  const quality = reported !== '' ? toProQuality(reported) : toProQuality(attemptedQuality)
+  return { ...response, quality }
+}
+
 export async function invokeGetMediaSource({
   pluginDefinition,
   handler,
@@ -126,7 +132,9 @@ export async function invokeGetMediaSource({
   const [musicItem, rawQualityArg] = args
   const rawQuality = typeof rawQualityArg === 'string' && rawQualityArg !== '' ? rawQualityArg : defaultQuality
   if (qualityConfig.legacy) {
-    return handler.call(pluginDefinition, musicItem, toLegacyQuality(rawQuality))
+    const legacyQuality = toLegacyQuality(rawQuality)
+    const response = await handler.call(pluginDefinition, musicItem, legacyQuality)
+    return hasResolvedMediaUrl(response) ? withResolvedQuality(response, legacyQuality) : response
   }
   const candidates = rankQualityCandidates(musicItem, rawQuality, qualityConfig.supported)
   let firstError: unknown = null
@@ -134,7 +142,7 @@ export async function invokeGetMediaSource({
     try {
       const response = await handler.call(pluginDefinition, musicItem, candidate)
       if (hasResolvedMediaUrl(response)) {
-        return response
+        return withResolvedQuality(response, candidate)
       }
     } catch (error) {
       if (firstError === null) {

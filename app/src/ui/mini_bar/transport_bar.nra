@@ -207,11 +207,9 @@ export function buildMiniBar(
           if (activePlatform() == LOCAL_PLATFORM) {
             return "本地"
           }
-          if (st.playback.tempQualityOverride() is Some(overQ)) {
-            return Quality.shortQualityLabel(overQ)
-          }
-          if (st.playback.activeQuality() != "") {
-            return Quality.shortQualityLabel(st.playback.activeQuality())
+          const activeQ = st.playback.activeQuality()
+          if (activeQ != "") {
+            return Quality.shortQualityLabel(activeQ)
           }
           return "音质"
         },

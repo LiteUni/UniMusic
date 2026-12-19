@@ -36,6 +36,7 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
   Ui.resetSlot(state.playback.fallbackSearchSlot)
   state.playback.setTempQualityOverride(None)
   state.playback.setFallbackPlatform("")
+  state.playback.setActiveQuality("")
   state.playback.setQueue(QueueState {
     tracks: copy(q.tracks),
     currentIndex: index,
@@ -78,7 +79,6 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
     state.plugins.list(),
     track.platform,
   )
-  state.playback.setActiveQuality(quality)
   Core.getMediaSource(
     state.scope,
     copy(track),
@@ -89,8 +89,10 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
       }
       if (res is Ok(Some(source))) {
         const ua = match (source.userAgent) { Some(text) => text, None => "" }
-        if (source.quality is Some(actualQ)) {
-          stMedia.playback.setActiveQuality(actualQ)
+        const actualQ = Quality.resolveActualQuality(source.quality, quality)
+        stMedia.playback.setActiveQuality(actualQ)
+        if (actualQ != Quality.normalizeQuality(quality)) {
+          State.showNotice(stMedia, `目标音质不可用，已自动降级至 ${Quality.qualityLabel(actualQ)}`)
         }
         Native.playerPlayUrl(source.url, source.headersJson, ua)
       } else {
@@ -383,15 +385,20 @@ export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses
       }
       match (res) {
         Ok(Some(source)) => {
-          st.playback.setTempQualityOverride(qualityOpt)
+          const actualQ = Quality.resolveActualQuality(source.quality, targetQuality)
+          const nextOverride: Option<string> = qualityOpt is Some ? Some(actualQ) : None
+          st.playback.setTempQualityOverride(nextOverride)
           st.playback.setFallbackPlatform("")
-          const actualQ = match (source.quality) { Some(q) => q, None => targetQuality }
           st.playback.setActiveQuality(actualQ)
           Cells.set(st.playback.pendingSeekSec, resumeSec > 0.5 ? Some(resumeSec) : None)
           Cells.set(st.playback.pendingStartPaused, wasPaused)
           const ua = match (source.userAgent) { Some(text) => text, None => "" }
           Native.playerPlayUrl(source.url, source.headersJson, ua)
-          State.showNotice(st, `当前音质：${Quality.qualityLabel(actualQ)}`)
+          if (actualQ != Quality.normalizeQuality(targetQuality)) {
+            State.showNotice(st, `所选音质不可用，已自动降级至 ${Quality.qualityLabel(actualQ)}`)
+          } else {
+            State.showNotice(st, `当前音质：${Quality.qualityLabel(actualQ)}`)
+          }
         }
         Ok(None) => State.showNotice(st, "该歌曲暂不支持所选音质")
         Err(msg) => State.showNotice(st, `音质切换失败：${Errors.formatUserError(msg)}`)

@@ -156,7 +156,10 @@ module.exports = {
         if (item.rejectAbove320 && quality !== "320k" && quality !== "128k") {
             throw new Error(`quality unsupported: ${quality}`);
         }
-        return { url: `http://example.com/${item.id}/${quality}.mp3`, quality };
+        if (item.reportedQuality !== undefined) {
+            return { url: `http://example.com/${item.id}/${quality}.mp3`, quality: item.reportedQuality };
+        }
+        return { url: `http://example.com/${item.id}/${quality}.mp3` };
     },
 };
 "#;
@@ -177,6 +180,7 @@ module.exports = {
         .expect("fallback via track qualities")
         .expect("source some");
     assert_eq!(s1.url, "http://example.com/1/320k.mp3");
+    assert_eq!(s1.quality.as_deref(), Some("320k"));
 
     let capped = serde_json::json!({
         "id": "2",
@@ -187,6 +191,27 @@ module.exports = {
         .expect("fallback on thrown error")
         .expect("source some");
     assert_eq!(s2.url, "http://example.com/2/320k.mp3");
+    assert_eq!(s2.quality.as_deref(), Some("320k"));
+
+    let reported_alias = serde_json::json!({
+        "id": "3",
+        "reportedQuality": "low",
+    });
+    let s3 = plugin
+        .get_media_source(&reported_alias, "320k")
+        .expect("canonicalize reported legacy quality")
+        .expect("source some");
+    assert_eq!(s3.quality.as_deref(), Some("128k"));
+
+    let empty_reported = serde_json::json!({
+        "id": "4",
+        "reportedQuality": "",
+    });
+    let s4 = plugin
+        .get_media_source(&empty_reported, "320k")
+        .expect("fallback empty reported quality to matched candidate")
+        .expect("source some");
+    assert_eq!(s4.quality.as_deref(), Some("320k"));
 }
 
 #[test]

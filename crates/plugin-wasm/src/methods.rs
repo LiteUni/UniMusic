@@ -1,6 +1,6 @@
 use plugin_types::{
-    LyricResponse, MediaSourceResponse, SearchResponse, candidate_qualities, decode_optional_lyric,
-    decode_optional_media_source, normalize_import_music_item_response,
+    LyricResponse, MediaSourceResponse, SearchResponse, candidate_qualities, canonical_quality,
+    decode_optional_lyric, decode_optional_media_source, normalize_import_music_item_response,
     normalize_import_playlist_response, normalize_playlist_info_response,
     normalize_search_response, normalize_top_list_detail_response, normalize_top_lists_response,
 };
@@ -53,9 +53,13 @@ impl WasmPlugin {
                     if let Some(mut source) = decode_optional_media_source(val)?
                         && !source.url.trim().is_empty()
                     {
-                        if !legacy_quality && source.quality.is_none() {
-                            source.quality = Some(cand);
-                        }
+                        let resolved = source
+                            .quality
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|q| !q.is_empty())
+                            .unwrap_or(&cand);
+                        source.quality = Some(canonical_quality(resolved).to_owned());
                         return Ok(Some(source));
                     }
                 }

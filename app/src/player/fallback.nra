@@ -130,9 +130,10 @@ function tryFallbackCandidates(
       }
       if (res is Ok(Some(source))) {
         const ua = match (source.userAgent) { Some(text) => text, None => "" }
+        st.playback.setTempQualityOverride(None)
         st.playback.setFallbackPlatform(cand.platform)
-        const resolvedQ = match (source.quality) { Some(q) => q, None => quality }
-        st.playback.setActiveQuality(resolvedQ)
+        const actualQ = Quality.resolveActualQuality(source.quality, quality)
+        st.playback.setActiveQuality(actualQ)
         State.showNotice(st, `原音源不可用，已换源：${cand.platform}`)
         Native.playerPlayUrl(source.url, source.headersJson, ua)
         if (Arrays.length(st.playback.lyricLines()) == 0) {
