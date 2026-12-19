@@ -143,7 +143,11 @@ void SPLTextSetString(int64_t handle, const char *text) {
 void SPLTextSetFont(int64_t handle, int32_t fontStyle, double sizePt) {
   id obj = SPLGetHandle(handle);
   if ([obj isKindOfClass:[NSTextField class]]) {
-    ((NSTextField *)obj).font = SPLResolveFont(fontStyle, sizePt);
+    NSTextField *label = (NSTextField *)obj;
+    NSFont *nextFont = SPLResolveFont(fontStyle, sizePt);
+    if (![label.font isEqual:nextFont]) {
+      label.font = nextFont;
+    }
   }
 }
 

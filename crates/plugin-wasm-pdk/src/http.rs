@@ -133,12 +133,14 @@ impl HttpResp {
     /// # Errors
     ///
     /// Returns an error if `inner.body_base64` contains invalid base64
-    pub fn from_batch_response(inner: HttpBatchResponse) -> Result<Self, Error> {
-        let decoded_body = if inner.body_base64.is_empty() {
+    pub fn from_batch_response(mut inner: HttpBatchResponse) -> Result<Self, Error> {
+        let encoded = std::mem::take(&mut inner.body_base64);
+        let decoded_body = if encoded.is_empty() {
             Vec::new()
         } else {
-            base64::engine::general_purpose::STANDARD.decode(inner.body_base64.trim())?
+            base64::engine::general_purpose::STANDARD.decode(encoded.trim())?
         };
+        drop(encoded);
         Ok(Self {
             inner,
             decoded_body,
@@ -195,6 +197,13 @@ impl HttpResp {
 
     /// # Errors
     ///
+    /// Returns an error if the response body is not valid UTF-8
+    pub fn into_text(self) -> Result<String, Error> {
+        Ok(String::from_utf8(self.decoded_body)?)
+    }
+
+    /// # Errors
+    ///
     /// Returns an error if the response body cannot be deserialized as JSON
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         Ok(serde_json::from_slice(&self.decoded_body)?)
@@ -202,18 +211,18 @@ impl HttpResp {
 
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        let lower = name.to_ascii_lowercase();
-        self.inner
-            .headers
-            .get(&lower)
-            .map(String::as_str)
-            .or_else(|| {
-                self.inner
-                    .headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                    .map(|(_, v)| v.as_str())
-            })
+        let fast = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.inner.headers.get(&name.to_ascii_lowercase())
+        } else {
+            self.inner.headers.get(name)
+        };
+        fast.map(String::as_str).or_else(|| {
+            self.inner
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        })
     }
 
     #[must_use]
@@ -254,13 +263,18 @@ where
     I: IntoIterator<Item = R>,
     R: Into<HttpBatchRequest>,
 {
-    let batch: Vec<HttpBatchRequest> = reqs.into_iter().map(Into::into).collect();
-    if batch.is_empty() {
-        return Ok(Vec::new());
-    }
-    let encoded = serde_json::to_vec(&batch)?;
-    let raw_resps = host_abi::call_http_batch(&encoded)?;
+    let raw_resps = {
+        let encoded = {
+            let batch: Vec<HttpBatchRequest> = reqs.into_iter().map(Into::into).collect();
+            if batch.is_empty() {
+                return Ok(Vec::new());
+            }
+            serde_json::to_vec(&batch)?
+        };
+        host_abi::call_http_batch(&encoded)?
+    };
     let parsed: Vec<HttpBatchResponse> = serde_json::from_slice(&raw_resps)?;
+    drop(raw_resps);
     parsed
         .into_iter()
         .map(HttpResp::from_batch_response)

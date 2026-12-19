@@ -77,7 +77,15 @@ export function translate(
   key: string,
   params: Params = [],
 ): string uses alloc {
+  if (bundle.dicts[locale] is Some(directDict)) {
+    if (directDict[key] is Some(tmpl)) {
+      return Template.resolve(tmpl, params)
+    }
+  }
   for (const cand of Locale.fallbackChain(locale, bundle.fallbackLocale)) {
+    if (cand == locale) {
+      continue
+    }
     if (bundle.dicts[cand] is Some(dict)) {
       if (dict[key] is Some(tmpl)) {
         return Template.resolve(tmpl, params)
@@ -100,6 +108,25 @@ function withCountParam(count: int, params: Params): Params {
   return effective
 }
 
+function lookupPluralTemplate(
+  dict: Dict,
+  locale: string,
+  key: string,
+  count: int,
+): Option<string> uses alloc {
+  const cat = Plural.selectCardinal(locale, count)
+  const suffix = Plural.categorySuffix(cat)
+  if (dict[`${key}_${suffix}`] is Some(tmpl)) {
+    return Some(tmpl)
+  }
+  if (suffix != "other") {
+    if (dict[`${key}_other`] is Some(tmpl)) {
+      return Some(tmpl)
+    }
+  }
+  return dict[key]
+}
+
 export function translatePlural(
   bundle: Bundle,
   locale: string,
@@ -108,14 +135,18 @@ export function translatePlural(
   params: Params = [],
 ): string uses alloc {
   const effectiveParams = withCountParam(count, params)
+  if (bundle.dicts[locale] is Some(directDict)) {
+    if (lookupPluralTemplate(directDict, locale, key, count) is Some(tmpl)) {
+      return Template.resolve(tmpl, effectiveParams)
+    }
+  }
   for (const cand of Locale.fallbackChain(locale, bundle.fallbackLocale)) {
+    if (cand == locale) {
+      continue
+    }
     if (bundle.dicts[cand] is Some(dict)) {
-      const cat = Plural.selectCardinal(cand, count)
-      const candidates = [`${key}_${Plural.categorySuffix(cat)}`, `${key}_other`, key]
-      for (const candidateKey of candidates) {
-        if (dict[candidateKey] is Some(tmpl)) {
-          return Template.resolve(tmpl, effectiveParams)
-        }
+      if (lookupPluralTemplate(dict, cand, key, count) is Some(tmpl)) {
+        return Template.resolve(tmpl, effectiveParams)
       }
     }
   }

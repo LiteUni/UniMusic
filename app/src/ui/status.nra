@@ -5,6 +5,7 @@ import * as Format from "app/format"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as Queue from "app/player/queue"
+import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Transport from "app/player/transport"
 import * as Playlists from "app/playlists"
@@ -14,9 +15,16 @@ import { APP_VERSION } from "app/version"
 import * as App from "sapling/app"
 import * as Menus from "sapling/menus"
 import { MenuItem } from "sapling/menus"
+import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
 
 const MAX_MENU_TRACKS = 40
+
+struct PlaylistMenuProjection derives Equatable {
+  name: string
+  visible: Array<Track>
+  total: int
+}
 
 function menuSlice(tracks: Array<Track>): #[Array<Track>, int] uses alloc {
   const total = Arrays.length(tracks)
@@ -38,9 +46,9 @@ function buildTrackSubmenuItems(
     return [Menus.staticLabel(scope, emptyLabel)]
   }
   let items: Array<MenuItem> = []
-  for (const item of visibleTracks) {
+  for (const #[idx, item] of Arrays.entries(visibleTracks)) {
     const chosenLabel = copy(item)
-    const chosenPlay = copy(item)
+    const trackIdx = idx
     const stLabel = copy(state)
     const stPlay = copy(state)
     Arrays.push(
@@ -48,7 +56,7 @@ function buildTrackSubmenuItems(
       Menus.item(
         scope,
         () => Format.formatTrackLabel(chosenLabel, locale: stLabel.locale()),
-        () => Transport.playTrack(stPlay, copy(chosenPlay), getQueue()),
+        () => Transport.playTrackAt(stPlay, getQueue(), trackIdx),
       ),
     )
   }
@@ -81,7 +89,7 @@ export function buildStatusUI(
     () => I18n.t(stPlay.tr, stPlay.playback.isPlaying() ? "menu.pause" : "menu.play"),
     () => Transport.togglePause(stPlay),
   )
-  Menus.bindItemEnabled(ui, playItem, () => Arrays.length(stPlay.playback.queue().tracks) > 0)
+  Menus.bindItemEnabled(ui, playItem, () => stPlay.playback.queueCount() > 0)
 
   const stPrev = copy(state)
   const prevItem = Menus.item(
@@ -89,7 +97,7 @@ export function buildStatusUI(
     I18n.lazy(copy(stPrev.tr), "menu.previous"),
     () => Transport.prev(stPrev),
   )
-  Menus.bindItemEnabled(ui, prevItem, () => Arrays.length(stPrev.playback.queue().tracks) > 0)
+  Menus.bindItemEnabled(ui, prevItem, () => stPrev.playback.queueCount() > 0)
 
   const stNext = copy(state)
   const nextItem = Menus.item(
@@ -97,7 +105,7 @@ export function buildStatusUI(
     I18n.lazy(copy(stNext.tr), "menu.next"),
     () => Transport.next(stNext, true),
   )
-  Menus.bindItemEnabled(ui, nextItem, () => Arrays.length(stNext.playback.queue().tracks) > 0)
+  Menus.bindItemEnabled(ui, nextItem, () => stNext.playback.queueCount() > 0)
 
   const browseItem = Menus.item(
     ui,
@@ -115,7 +123,7 @@ export function buildStatusUI(
       () => Queue.playModeLabel(mode, locale: stMode.locale()),
       () => Transport.setMode(stMode, mode),
     )
-    Menus.bindItemState(ui, m, () => stMode.playback.queue().mode == mode ? 1 : 0)
+    Menus.bindItemState(ui, m, () => stMode.playback.queueMode() == mode ? 1 : 0)
     Arrays.push(mutable modeItems, m)
   }
   const modeSub = Menus.submenu(
@@ -230,49 +238,60 @@ export function buildStatusUI(
   )
 
   const stPlaylists = copy(state)
+  const playlistIds = Ui.memo(ui, (): Array<string> => Arrays.map(
+    stPlaylists.library.playlists().playlists,
+    (pl) => pl.id,
+  ))
   const playlistsSub = Menus.submenu(
     ui,
     () => I18n.t(
       stPlaylists.tr,
       "menu.playlists_count",
-      [I18n.intParam("count", Arrays.length(stPlaylists.library.playlists().playlists))],
+      [I18n.intParam("count", Arrays.length(playlistIds()))],
     ),
-    Menus.dynamicMenu(
-      ui,
-      stPlaylists.library.playlists,
-      (plScope, playlistsData) => {
-        const lists = playlistsData.playlists
-        if (Arrays.length(lists) == 0) {
-          return [
-            Menus.staticLabel(plScope, I18n.lazy(copy(stPlaylists.tr), "menu.playlists_empty")),
-          ]
-        }
-        let entries: Array<MenuItem> = []
-        for (const pl of lists) {
-          const pid = pl.id
-          const stPl = copy(stPlaylists)
-          const #[visible, total] = menuSlice(pl.tracks)
-          const subMenu = Menus.menu(
-            plScope,
-            buildTrackSubmenuItems(
-              plScope,
-              stPlaylists,
-              visible,
-              total,
-              I18n.lazy(copy(stPlaylists.tr), "menu.playlist_empty"),
+    Menus.dynamicMenu(ui, playlistIds, (plScope, ids) => {
+      if (Arrays.length(ids) == 0) {
+        return [Menus.staticLabel(plScope, I18n.lazy(copy(stPlaylists.tr), "menu.playlists_empty"))]
+      }
+      let entries: Array<MenuItem> = []
+      for (const pid of ids) {
+        const stPl = copy(stPlaylists)
+        const proj = Ui.memo(plScope, (): Option<PlaylistMenuProjection> => {
+          if (Playlists.findPlaylist(stPl.library.playlists(), pid) is Some(pl)) {
+            const #[visible, total] = menuSlice(pl.tracks)
+            return Some(PlaylistMenuProjection { name: pl.name, visible, total })
+          }
+          const noneProj: Option<PlaylistMenuProjection> = None
+          return noneProj
+        })
+        const subMenu = Menus.dynamicMenu(plScope, proj, (subScope, maybeProj) => {
+          if (maybeProj is Some(p)) {
+            return buildTrackSubmenuItems(
+              subScope,
+              stPl,
+              p.visible,
+              p.total,
+              I18n.lazy(copy(stPl.tr), "menu.playlist_empty"),
               () => match (Playlists.findPlaylist(stPl.library.playlists(), pid)) {
                 Some(found) => copy(found.tracks)
                 None => []
               },
               onOpenSearch,
-            ),
-          )
-          const title = `${pl.name} (${Int.toString(Arrays.length(pl.tracks))})`
-          Arrays.push(mutable entries, Menus.submenu(plScope, () => title, subMenu))
-        }
-        return entries
-      },
-    ),
+            )
+          }
+          return []
+        })
+        Arrays.push(
+          mutable entries,
+          Menus.submenu(
+            plScope,
+            () => match (proj()) { Some(p) => `${p.name} (${Int.toString(p.total)})`, None => "" },
+            subMenu,
+          ),
+        )
+      }
+      return entries
+    }),
   )
 
   const stLogin = copy(state)
@@ -294,10 +313,14 @@ export function buildStatusUI(
     ui,
     I18n.lazy(copy(state.tr), "app.version", [I18n.param("version", APP_VERSION)]),
   )
+  const stQuit = copy(state)
   const quitItem = Menus.item(
     ui,
     I18n.lazy(copy(state.tr), "menu.quit"),
-    () => App.quit(),
+    () => {
+      State.flushSettings(stQuit)
+      App.quit()
+    },
     key: "q",
     modifiers: Menus.MOD_CMD,
   )

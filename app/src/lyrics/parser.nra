@@ -4,6 +4,13 @@ import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
 
+const MAX_LRC_BYTES = 524288
+const MAX_LRC_LINES = 10000
+const MAX_TIMESTAMPS_PER_LINE = 64
+const MAX_MINUTES = 1000000
+const MAX_SECONDS = 3600000
+const MAX_MS_VALUE = 86400000
+
 export struct LyricWord derives Equatable, Show, Shape {
   startMs: int
   endMs: int
@@ -25,11 +32,39 @@ struct TimedEntry {
   words: Array<LyricWord>
 }
 
-function parseFractionMs(raw: string): int uses alloc {
+function parseUnsignedDigits(raw: string): Option<int> uses alloc {
   const clean = Str.trim(raw)
   const len = Str.length(clean)
   if (len == 0) {
-    return 0
+    return None
+  }
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(clean, i)
+    if (b < 48 || b > 57) {
+      return None
+    }
+    i = i + 1
+  }
+  if (Int.parse(clean, 10) is Ok(val)) {
+    return Some(val)
+  }
+  return None
+}
+
+function parseFractionMs(raw: string): Option<int> uses alloc {
+  const clean = Str.trim(raw)
+  const len = Str.length(clean)
+  if (len == 0) {
+    return None
+  }
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(clean, i)
+    if (b < 48 || b > 57) {
+      return None
+    }
+    i = i + 1
   }
   let sliced = clean
   if (len > 3) {
@@ -40,14 +75,14 @@ function parseFractionMs(raw: string): int uses alloc {
   if (Int.parse(sliced, 10) is Ok(val)) {
     const sLen = Str.length(sliced)
     if (sLen == 1) {
-      return val * 100
+      return Some(val * 100)
     }
     if (sLen == 2) {
-      return val * 10
+      return Some(val * 10)
     }
-    return val
+    return Some(val)
   }
-  return 0
+  return None
 }
 
 function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
@@ -55,9 +90,9 @@ function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
     if (Str.indexOf(tag, ",") is Some(commaIdx)) {
       const startStr = match (Str.slice(tag, 0, commaIdx)) { Some(s) => s, None => "" }
       const durStr = Str.sliceFrom(tag, commaIdx + 1)
-      if (Int.parse(Str.trim(startStr), 10) is Ok(startMs)) {
-        if (Int.parse(Str.trim(durStr), 10) is Ok(durMs)) {
-          if (startMs >= 0 && durMs >= 0) {
+      if (parseUnsignedDigits(startStr) is Some(startMs)) {
+        if (parseUnsignedDigits(durStr) is Some(durMs)) {
+          if (startMs <= MAX_MS_VALUE && durMs <= MAX_MS_VALUE) {
             return Some(#[startMs, startMs + durMs])
           }
         }
@@ -74,12 +109,12 @@ function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
   if (count != 2 && count != 3) {
     return None
   }
-  const minRes = Int.parse(Str.trim(parts[0]), 10)
-  if (minRes is Err) {
+  const minsOpt = parseUnsignedDigits(parts[0])
+  if (minsOpt is None) {
     return None
   }
-  const mins = minRes.value
-  if (mins < 0) {
+  const mins = minsOpt.value
+  if (mins > MAX_MINUTES) {
     return None
   }
 
@@ -89,26 +124,34 @@ function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
     if (Str.indexOf(parts[1], ".") is Some(dotIdx)) {
       const secPart = match (Str.slice(parts[1], 0, dotIdx)) { Some(s) => s, None => "" }
       const fracPart = Str.sliceFrom(parts[1], dotIdx + 1)
-      if (Int.parse(Str.trim(secPart), 10) is Ok(sVal)) {
+      if (parseUnsignedDigits(secPart) is Some(sVal)) {
         secs = sVal
       } else {
         return None
       }
-      ms = parseFractionMs(fracPart)
-    } else if (Int.parse(Str.trim(parts[1]), 10) is Ok(sVal)) {
+      if (parseFractionMs(fracPart) is Some(fVal)) {
+        ms = fVal
+      } else {
+        return None
+      }
+    } else if (parseUnsignedDigits(parts[1]) is Some(sVal)) {
       secs = sVal
     } else {
       return None
     }
   } else {
-    if (Int.parse(Str.trim(parts[1]), 10) is Ok(sVal)) {
+    if (parseUnsignedDigits(parts[1]) is Some(sVal)) {
       secs = sVal
     } else {
       return None
     }
-    ms = parseFractionMs(parts[2])
+    if (parseFractionMs(parts[2]) is Some(fVal)) {
+      ms = fVal
+    } else {
+      return None
+    }
   }
-  if (secs < 0) {
+  if (secs > MAX_SECONDS) {
     return None
   }
   return Some(#[mins * 60000 + secs * 1000 + ms, 0])
@@ -120,48 +163,33 @@ function parseOffsetMs(tag: string): Option<int> uses alloc {
     return None
   }
   const rawVal = Str.trim(Str.sliceFrom(lower, 7))
+  let parsed: Option<int> = None
   if (Str.startsWith(rawVal, "+")) {
-    if (Int.parse(Str.sliceFrom(rawVal, 1), 10) is Ok(pos)) {
-      return Some(pos)
+    if (parseUnsignedDigits(Str.sliceFrom(rawVal, 1)) is Some(pos)) {
+      parsed = Some(pos)
     }
-    return None
+  } else if (Int.parse(rawVal, 10) is Ok(signed)) {
+    parsed = Some(signed)
   }
-  if (Int.parse(rawVal, 10) is Ok(signed)) {
-    return Some(signed)
+  if (parsed is Some(val)) {
+    if (val > MAX_MS_VALUE) {
+      return Some(MAX_MS_VALUE)
+    }
+    if (val < -MAX_MS_VALUE) {
+      return Some(-MAX_MS_VALUE)
+    }
+    return Some(val)
   }
   return None
-}
-
-function isInlineTimingSpan(text: string, start: int, end: int, isAngle: bool): bool {
-  let hasSep = false
-  let i = start
-  while (i < end) {
-    const b = Str.byteAt(text, i)
-    if (isAngle) {
-      if (b == 58) {
-        hasSep = true
-      } else if (b != 46 && (b < 48 || b > 57)) {
-        return false
-      }
-    } else {
-      if (b == 44) {
-        hasSep = true
-      } else if (b < 48 || b > 57) {
-        return false
-      }
-    }
-    i = i + 1
-  }
-  return hasSep && end > start
 }
 
 function parseParenTiming(span: string): Option<#[int, int]> uses alloc {
   if (Str.indexOf(span, ",") is Some(commaIdx)) {
     const startStr = match (Str.slice(span, 0, commaIdx)) { Some(s) => s, None => "" }
     const durStr = Str.sliceFrom(span, commaIdx + 1)
-    if (Int.parse(Str.trim(startStr), 10) is Ok(startMs)) {
-      if (Int.parse(Str.trim(durStr), 10) is Ok(durMs)) {
-        if (startMs >= 0 && durMs >= 0) {
+    if (parseUnsignedDigits(startStr) is Some(startMs)) {
+      if (parseUnsignedDigits(durStr) is Some(durMs)) {
+        if (startMs <= MAX_MS_VALUE && durMs <= MAX_MS_VALUE) {
           return Some(#[startMs, startMs + durMs])
         }
       }
@@ -175,9 +203,10 @@ function shiftMs(ms: int, offsetMs: int): int {
   return shifted < 0 ? 0 : shifted
 }
 
-function stripAndExtractWords(text: string, lineEndMs: int, offsetMs: int): #[
+function stripAndExtractWords(text: string, offsetMs: int): #[
   string,
   Array<LyricWord>,
+  bool,
 ] uses alloc {
   const len = Str.length(text)
   const sb = Str.builder()
@@ -191,22 +220,41 @@ function stripAndExtractWords(text: string, lineEndMs: int, offsetMs: int): #[
   while (i < len) {
     const b = Str.byteAt(text, i)
     if (b == 40 || b == 60) {
-      const closeByte = b == 40 ? 41 : 62
+      const isAngle = b == 60
+      const closeByte = isAngle ? 62 : 41
       let closeIdx = -1
+      let validSpan = true
+      let hasSep = false
       let j = i + 1
       while (j < len) {
-        if (Str.byteAt(text, j) == closeByte) {
+        const jb = Str.byteAt(text, j)
+        if (jb == closeByte) {
           closeIdx = j
           break
         }
+        if (isAngle) {
+          if (jb == 58) {
+            hasSep = true
+          } else if (jb != 46 && (jb < 48 || jb > 57)) {
+            validSpan = false
+            break
+          }
+        } else {
+          if (jb == 44) {
+            hasSep = true
+          } else if (jb < 48 || jb > 57) {
+            validSpan = false
+            break
+          }
+        }
         j = j + 1
       }
-      if (closeIdx > i + 1 && isInlineTimingSpan(text, i + 1, closeIdx, b == 60)) {
+      if (closeIdx > i + 1 && validSpan && hasSep) {
         hasInlineTags = true
         const seg = match (Str.slice(text, chunkStart, i)) { Some(s) => s, None => "" }
         const tagInner = match (Str.slice(text, i + 1, closeIdx)) { Some(s) => s, None => "" }
         Str.append(mutable sb, seg)
-        if (b == 40) {
+        if (!isAngle) {
           if (parseParenTiming(tagInner) is Some(#[wStart, wEnd])) {
             if (seg != "") {
               Arrays.push(mutable words, LyricWord {
@@ -240,49 +288,108 @@ function stripAndExtractWords(text: string, lineEndMs: int, offsetMs: int): #[
         i = closeIdx + 1
         continue
       }
+      // Every byte in (i, j) was digits/separators, so skip straight to j
+      if (j >= len) {
+        break
+      }
+      const failByte = Str.byteAt(text, j)
+      i = (failByte == 40 || failByte == 60) ? j : j + 1
+      continue
     }
     i = i + 1
   }
 
   if (!hasInlineTags) {
-    return #[text, []]
+    return #[Str.trim(text), [], false]
   }
   const tail = Str.sliceFrom(text, chunkStart)
   Str.append(mutable sb, tail)
+  let hasTrailingAngleWord = false
   if (pendingAngleStart >= 0) {
     const tailSeg = Str.sliceFrom(text, pendingAngleChunkStart)
     if (tailSeg != "") {
-      const shiftedEnd = lineEndMs > pendingAngleStart ? lineEndMs : pendingAngleStart + 500
+      hasTrailingAngleWord = true
       Arrays.push(mutable words, LyricWord {
         startMs: pendingAngleStart,
-        endMs: shiftedEnd,
+        endMs: pendingAngleStart + 500,
         text: tailSeg,
       })
     }
   }
-  return #[Str.build(sb), words]
+  return #[Str.trim(Str.build(sb)), words, hasTrailingAngleWord]
+}
+
+function boundedLength(raw: string): int {
+  const len = Str.length(raw)
+  if (len <= MAX_LRC_BYTES) {
+    return len
+  }
+  let end = MAX_LRC_BYTES
+  while (end > 0 && (Str.byteAt(raw, end) & 192) == 128) {
+    end = end - 1
+  }
+  return end
 }
 
 function parseTimedEntries(raw: string): Array<TimedEntry> uses alloc {
-  const normalized = Str.replace(raw, "\r\n", "\n")
-  const rawLines = match (Str.split(normalized, "\n")) { Some(list) => list, None => [] }
-
+  const totalLen = boundedLength(raw)
   let offsetMs = 0
   let entries: Array<TimedEntry> = []
+  let lineCount = 0
+  let pos = 0
 
-  for (const rawLine of rawLines) {
-    let rest = Str.trim(rawLine)
-    let lineTimes: Array<#[int, int]> = []
-
-    while (Str.startsWith(rest, "[")) {
-      const closeOpt = Str.indexOf(rest, "]")
-      if (closeOpt is None) {
+  while (pos < totalLen && lineCount < MAX_LRC_LINES) {
+    let lineEnd = pos
+    while (lineEnd < totalLen) {
+      const b = Str.byteAt(raw, lineEnd)
+      if (b == 10 || b == 13) {
         break
       }
-      const closeIdx = closeOpt.value
-      const tag = match (Str.slice(rest, 1, closeIdx)) { Some(inner) => inner, None => "" }
-      rest = Str.trimStart(Str.sliceFrom(rest, closeIdx + 1))
+      lineEnd = lineEnd + 1
+    }
+    let nextPos = lineEnd + 1
+    if (
+      lineEnd < totalLen &&
+        Str.byteAt(raw, lineEnd) == 13 &&
+        lineEnd + 1 < totalLen &&
+        Str.byteAt(raw, lineEnd + 1) == 10
+    ) {
+      nextPos = lineEnd + 2
+    }
+    lineCount = lineCount + 1
 
+    let cur = pos
+    while (cur < lineEnd && Str.byteAt(raw, cur) <= 32) {
+      cur = cur + 1
+    }
+    let trimEnd = lineEnd
+    while (trimEnd > cur && Str.byteAt(raw, trimEnd - 1) <= 32) {
+      trimEnd = trimEnd - 1
+    }
+
+    let lineTimes: Array<#[int, int]> = []
+    while (
+      cur < trimEnd &&
+        Str.byteAt(raw, cur) == 91 &&
+        Arrays.length(lineTimes) < MAX_TIMESTAMPS_PER_LINE
+    ) {
+      let closePos = -1
+      let scan = cur + 1
+      while (scan < trimEnd) {
+        if (Str.byteAt(raw, scan) == 93) {
+          closePos = scan
+          break
+        }
+        scan = scan + 1
+      }
+      if (closePos < 0) {
+        break
+      }
+      const tag = match (Str.slice(raw, cur + 1, closePos)) { Some(inner) => inner, None => "" }
+      cur = closePos + 1
+      while (cur < trimEnd && Str.byteAt(raw, cur) <= 32) {
+        cur = cur + 1
+      }
       if (parseOffsetMs(tag) is Some(nextOffset)) {
         offsetMs = nextOffset
       } else if (parseTimestampMs(tag) is Some(tsPair)) {
@@ -290,64 +397,76 @@ function parseTimedEntries(raw: string): Array<TimedEntry> uses alloc {
       }
     }
 
-    if (Arrays.length(lineTimes) > 0) {
-      for (const #[rawStart, rawEnd] of lineTimes) {
-        const lineStart = shiftMs(rawStart, offsetMs)
-        const lineEnd = rawEnd > 0 ? shiftMs(rawEnd, offsetMs) : 0
-        const #[cleanRaw, words] = stripAndExtractWords(rest, lineEnd, offsetMs)
-        const body = Str.trim(cleanRaw)
-        if (body != "") {
+    if (Arrays.length(lineTimes) > 0 && cur < trimEnd) {
+      const rest = match (Str.slice(raw, cur, trimEnd)) { Some(s) => s, None => "" }
+      const #[body, baseWords, hasTrailingAngleWord] = stripAndExtractWords(rest, offsetMs)
+      if (body != "") {
+        for (const #[rawStart, rawEnd] of lineTimes) {
+          const lineStart = shiftMs(rawStart, offsetMs)
+          const lineEndMs = rawEnd > 0 ? shiftMs(rawEnd, offsetMs) : 0
+          let words = copy(baseWords)
+          if (hasTrailingAngleWord && lineEndMs > 0) {
+            const lastIdx = Arrays.length(words) - 1
+            if (lastIdx >= 0 && lineEndMs > words[lastIdx].startMs) {
+              words[lastIdx].endMs = lineEndMs
+            }
+          }
           Arrays.push(mutable entries, TimedEntry {
             timeMs: lineStart,
-            endMs: lineEnd,
+            endMs: lineEndMs,
             text: body,
             words,
           })
         }
       }
     }
+    pos = nextPos
   }
 
-  let i = 1
-  const len = Arrays.length(entries)
-  while (i < len) {
-    const key = copy(entries[i])
-    let j = i - 1
-    while (j >= 0 && entries[j].timeMs > key.timeMs) {
-      entries[j + 1] = copy(entries[j])
-      j = j - 1
-    }
-    entries[j + 1] = key
-    i = i + 1
-  }
+  Arrays.sortBy(mutable entries, (a, b) => Int.compare(a.timeMs, b.timeMs))
   return entries
 }
 
-function findNearestTranslation(trans: Array<TimedEntry>, targetMs: int): string uses alloc {
-  let bestDist = 201
-  let bestText = ""
+function absDiff(a: int, b: int): int {
+  const d = a - b
+  return d < 0 ? -d : d
+}
+
+function deduplicateSortedTranslations(trans: Array<TimedEntry>): Array<TimedEntry> uses alloc {
+  let out: Array<TimedEntry> = Arrays.withCapacity(Arrays.length(trans))
+  let lastTime = -1
   for (const item of trans) {
-    const diff = item.timeMs - targetMs
-    const dist = diff < 0 ? -diff : diff
-    if (dist < bestDist) {
-      bestDist = dist
-      bestText = item.text
+    if (Arrays.length(out) == 0 || item.timeMs != lastTime) {
+      lastTime = item.timeMs
+      Arrays.push(mutable out, copy(item))
     }
   }
-  return bestText
+  return out
 }
 
 export function parseLrc(rawLrc: string, rawTranslation: string = ""): Array<LyricLine> uses alloc {
   const mainEntries = parseTimedEntries(rawLrc)
   let transEntries: Array<TimedEntry> = []
   if (rawTranslation != "") {
-    transEntries = parseTimedEntries(rawTranslation)
+    transEntries = deduplicateSortedTranslations(parseTimedEntries(rawTranslation))
   }
-  let lines: Array<LyricLine> = []
+  const transLen = Arrays.length(transEntries)
+  let transIdx = 0
+  let lines: Array<LyricLine> = Arrays.withCapacity(Arrays.length(mainEntries))
+
   for (const entry of mainEntries) {
     let trans = ""
-    if (Arrays.length(transEntries) > 0) {
-      trans = findNearestTranslation(transEntries, entry.timeMs)
+    if (transLen > 0) {
+      while (
+        transIdx + 1 < transLen &&
+          absDiff(transEntries[transIdx + 1].timeMs, entry.timeMs) <
+            absDiff(transEntries[transIdx].timeMs, entry.timeMs)
+      ) {
+        transIdx = transIdx + 1
+      }
+      if (absDiff(transEntries[transIdx].timeMs, entry.timeMs) <= 200) {
+        trans = transEntries[transIdx].text
+      }
     }
     Arrays.push(mutable lines, LyricLine {
       timeMs: entry.timeMs,
@@ -384,4 +503,14 @@ test "parseLrc strips QRC and inline angle-bracket word timings while preserving
   Test.eq(lines[1].endMs, 15540)
   Test.eq(lines[1].text, "晴天 (合: 啦啦)")
   Test.eq(Arrays.length(lines[1].words), 2)
+}
+
+test "parseLrc handles malformed timestamps, negative fractions, and unclosed brackets linearly" {
+  const bad = "[99999999999999999:00.00]Overflow\n[00:01.-5]NegFrac\n[00:02.00](123(456<78:90unclosed\r\n[00:03.00]Ok"
+  const lines = parseLrc(bad)
+  Test.eq(Arrays.length(lines), 2)
+  Test.eq(lines[0].timeMs, 2000)
+  Test.eq(lines[0].text, "(123(456<78:90unclosed")
+  Test.eq(lines[1].timeMs, 3000)
+  Test.eq(lines[1].text, "Ok")
 }

@@ -73,10 +73,10 @@ static const void *const kPillStripFlagKey = (const void *)&kPillStripFlagKey;
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.tracking != nil) {
-    [self removeTrackingArea:self.tracking];
+    return;
   }
   self.tracking =
-      [[NSTrackingArea alloc] initWithRect:self.bounds
+      [[NSTrackingArea alloc] initWithRect:NSZeroRect
                                    options:NSTrackingMouseEnteredAndExited |
                                            NSTrackingActiveAlways | NSTrackingInVisibleRect
                                      owner:self

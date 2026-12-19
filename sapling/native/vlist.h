@@ -22,8 +22,11 @@
 @property(nonatomic, assign) NSInteger reportedHoverIndex;
 @property(nonatomic, assign) NSPoint lastWindowPoint;
 @property(nonatomic, assign) BOOL activelyScrolling;
-@property(nonatomic, assign) uint64_t scrollSettleToken;
-@property(nonatomic, assign) uint64_t hoverDwellToken;
+@property(nonatomic, assign) uint64_t scrollSettleDueNs;
+@property(nonatomic, assign) uint64_t hoverDwellDueNs;
+@property(nonatomic, assign) NSInteger pendingHoverIdx;
+@property(nonatomic, strong) dispatch_source_t hoverDwellTimer;
+@property(nonatomic, strong) dispatch_source_t scrollSettleTimer;
 @property(nonatomic, strong) NSTrackingArea *tracking;
 
 - (void)emitHoverIndex:(NSInteger)globalIdx;

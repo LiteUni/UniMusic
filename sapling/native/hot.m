@@ -121,16 +121,36 @@ void SPLHotFinishRestore(void) {
   SPLStatusItemFlushRecycled();
 }
 
+static void CleanupDisplacedDylib(char *displacedPath) {
+  if (displacedPath != NULL) {
+    unlink(displacedPath);
+    free(displacedPath);
+  }
+}
+
+static char *DetachDisplacedDylibLocked(char **slot, const char *incomingPath) {
+  if (*slot == NULL || strcmp(*slot, incomingPath) == 0) {
+    return NULL;
+  }
+  char *detached = *slot;
+  *slot = NULL;
+  return detached;
+}
+
 void SPLHotScheduleDylib(const char *dylibPath) {
   if (dylibPath == NULL || dylibPath[0] == '\0') {
     return;
   }
   pthread_mutex_lock(&gHotLock);
+  char *displacedDylib = DetachDisplacedDylibLocked(&gPendingDylibPath, dylibPath);
+  char *displacedRestartDylib = DetachDisplacedDylibLocked(&gPendingRestartDylibPath, dylibPath);
   ReplaceCString(&gPendingDylibPath, dylibPath);
   ReplaceCString(&gPendingRestartStatePath, NULL);
   ReplaceCString(&gPendingRestartDylibPath, NULL);
   gIsReloading = true;
   pthread_mutex_unlock(&gHotLock);
+  CleanupDisplacedDylib(displacedDylib);
+  CleanupDisplacedDylib(displacedRestartDylib);
   SPLWakeEventLoop();
 }
 
@@ -152,11 +172,16 @@ void SPLHotScheduleHostRestart(const char *stateFilePath, const char *nextDylibP
     return;
   }
   pthread_mutex_lock(&gHotLock);
+  char *displacedDylib = DetachDisplacedDylibLocked(&gPendingDylibPath, nextDylibPath);
+  char *displacedRestartDylib =
+      DetachDisplacedDylibLocked(&gPendingRestartDylibPath, nextDylibPath);
   ReplaceCString(&gPendingRestartStatePath, stateFilePath);
   ReplaceCString(&gPendingRestartDylibPath, nextDylibPath);
   ReplaceCString(&gPendingDylibPath, NULL);
   gIsReloading = true;
   pthread_mutex_unlock(&gHotLock);
+  CleanupDisplacedDylib(displacedDylib);
+  CleanupDisplacedDylib(displacedRestartDylib);
   SPLWakeEventLoop();
 }
 

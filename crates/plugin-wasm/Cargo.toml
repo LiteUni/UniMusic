@@ -9,6 +9,7 @@ description = "Extism WebAssembly plugin host runtime for UniMusic"
 publish = false
 
 [dependencies]
+base64.workspace = true
 extism.workspace = true
 plugin-http.workspace = true
 plugin-types.workspace = true

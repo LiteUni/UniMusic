@@ -30,6 +30,8 @@
     hp.opacity = 0.0F;
     [stack.layer insertSublayer:hp atIndex:0];
     self.hoverLayer = hp;
+    self.hoverTargetOpacity = 0.0F;
+    self.hasHoverTargetOpacity = YES;
     created = YES;
   }
   if (self.selectedLayer == nil) {
@@ -43,6 +45,8 @@
     sp.opacity = 0.0F;
     [stack.layer insertSublayer:sp above:self.hoverLayer];
     self.selectedLayer = sp;
+    self.selectedTargetOpacity = 0.0F;
+    self.hasSelectedTargetOpacity = YES;
     created = YES;
   }
   if (created) {
@@ -56,6 +60,8 @@
     return;
   }
   BOOL dark = SPLAppearanceIsDark(stack.effectiveAppearance);
+  self.hasThemeColors = YES;
+  self.lastThemeDark = dark;
   if (self.selectedLayer != nil) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -94,7 +100,43 @@
   return [self pillViewAtIndex:self.selectedIndex];
 }
 
+static void ApplyLayerTargetOpacity(CALayer *layer, float opacity, BOOL animated, BOOL isExit,
+                                    NSString *animKey, float *cachedTarget, BOOL *hasCachedTarget) {
+  if (layer == nil) {
+    return;
+  }
+  if (!animated) {
+    [layer removeAnimationForKey:animKey];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = opacity;
+    [CATransaction commit];
+    *cachedTarget = opacity;
+    *hasCachedTarget = YES;
+    return;
+  }
+  if (*hasCachedTarget && fabsf(*cachedTarget - opacity) < 0.005F) {
+    return;
+  }
+  *cachedTarget = opacity;
+  *hasCachedTarget = YES;
+  SPLAnimateLayerOpacity(layer, opacity, isExit ? kSaplingMotionFastExit : kSaplingMotionFast,
+                         isExit, animKey);
+}
+
+- (void)setHoverOpacity:(float)opacity animated:(BOOL)animated isExit:(BOOL)isExit {
+  ApplyLayerTargetOpacity(self.hoverLayer, opacity, animated, isExit, @"pillHoverOp",
+                          &_hoverTargetOpacity, &_hasHoverTargetOpacity);
+}
+
+- (void)setSelectedOpacity:(float)opacity animated:(BOOL)animated isExit:(BOOL)isExit {
+  ApplyLayerTargetOpacity(self.selectedLayer, opacity, animated, isExit, @"pillSelOp",
+                          &_selectedTargetOpacity, &_hasSelectedTargetOpacity);
+}
+
 - (void)snapHoverToRect:(CGRect)rect {
+  self.hoverTargetFrame = rect;
+  self.hasHoverTargetFrame = YES;
   if (self.hoverLayer == nil) {
     return;
   }
@@ -120,22 +162,16 @@
 - (void)resetImmediate {
   self.pointerInside = NO;
   self.hoveredIndex = -1;
+  self.hoverTargetFrame = CGRectZero;
+  self.hasHoverTargetFrame = NO;
   [self setHoveredPill:nil animated:NO];
   if (self.hoverLayer != nil) {
-    [self.hoverLayer removeAnimationForKey:@"pillHoverOp"];
     [self.hoverLayer removeAnimationForKey:@"pillHoverPos.position"];
     [self.hoverLayer removeAnimationForKey:@"pillHoverPos.bounds"];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.hoverLayer.opacity = 0.0F;
-    [CATransaction commit];
+    [self setHoverOpacity:0.0F animated:NO isExit:YES];
   }
   if (self.selectedLayer != nil && [self selectedPillView] != nil) {
-    [self.selectedLayer removeAnimationForKey:@"pillSelOp"];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.selectedLayer.opacity = 1.0F;
-    [CATransaction commit];
+    [self setSelectedOpacity:1.0F animated:NO isExit:NO];
   }
 }
 
@@ -167,7 +203,7 @@
     SPLAnimateLayerFrame(self.selectedLayer, selView.frame, kSaplingMotionModerate, 0.0, NO,
                          @"saplingSelPill");
     float targetOp = (self.pointerInside && self.hoveredIndex != selectedIndex) ? 0.85F : 1.0F;
-    SPLAnimateLayerOpacity(self.selectedLayer, targetOp, kSaplingMotionFast, NO, @"pillSelOp");
+    [self setSelectedOpacity:targetOp animated:YES isExit:NO];
   } else {
     stack.needsLayout = YES;
   }
@@ -178,11 +214,19 @@
     return;
   }
   [self ensureLayers];
-  [self refreshThemeColors];
+  NSStackView *stack = self.stackView;
+  if (stack != nil) {
+    BOOL dark = SPLAppearanceIsDark(stack.effectiveAppearance);
+    if (!self.hasThemeColors || self.lastThemeDark != dark) {
+      [self refreshThemeColors];
+    }
+  }
   if (self.pointerInside && self.hoveredIndex >= 0) {
     NSView *hovView = [self pillViewAtIndex:self.hoveredIndex];
     if (hovView != nil) {
-      [self snapHoverToRect:hovView.frame];
+      if (!self.hasHoverTargetFrame || !CGRectEqualToRect(hovView.frame, self.hoverTargetFrame)) {
+        [self snapHoverToRect:hovView.frame];
+      }
       [self setHoveredPill:hovView animated:NO];
     } else {
       [self resetImmediate];
@@ -198,17 +242,14 @@
       [CATransaction begin];
       [CATransaction setDisableActions:YES];
       self.selectedLayer.frame = selView.frame;
-      self.selectedLayer.opacity =
-          (self.pointerInside && self.hoveredIndex != self.selectedIndex) ? 0.85F : 1.0F;
       [CATransaction commit];
+      float selOp = (self.pointerInside && self.hoveredIndex != self.selectedIndex) ? 0.85F : 1.0F;
+      [self setSelectedOpacity:selOp animated:NO isExit:NO];
     }
   } else {
     self.initialized = NO;
     self.selectedTargetFrame = CGRectZero;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.selectedLayer.opacity = 0.0F;
-    [CATransaction commit];
+    [self setSelectedOpacity:0.0F animated:NO isExit:YES];
   }
 }
 
@@ -223,18 +264,21 @@
   if (target == nil || idx < 0 || NSIsEmptyRect(target.frame)) {
     self.pointerInside = NO;
     self.hoveredIndex = -1;
+    self.hoverTargetFrame = CGRectZero;
+    self.hasHoverTargetFrame = NO;
     [self setHoveredPill:nil animated:visible];
-    SPLAnimateLayerOpacity(self.hoverLayer, 0.0F, kSaplingMotionFastExit, YES, @"pillHoverOp");
-    SPLAnimateLayerOpacity(self.selectedLayer, selView != nil ? 1.0F : 0.0F, kSaplingMotionFastExit,
-                           NO, @"pillSelOp");
+    [self setHoverOpacity:0.0F animated:YES isExit:YES];
+    [self setSelectedOpacity:(selView != nil ? 1.0F : 0.0F) animated:YES isExit:YES];
     return;
   }
   [self setHoveredPill:target animated:visible];
-  if (!self.pointerInside || self.hoverLayer.opacity < 0.01F) {
+  if (!self.pointerInside || !self.hasHoverTargetOpacity || self.hoverTargetOpacity < 0.01F) {
     [self snapHoverToRect:target.frame];
-    SPLAnimateLayerOpacity(self.hoverLayer, 0.40F, visible ? kSaplingMotionFast : 0.0, NO,
-                           @"pillHoverOp");
-  } else if (idx != self.hoveredIndex) {
+    [self setHoverOpacity:0.40F animated:visible isExit:NO];
+  } else if (idx != self.hoveredIndex || !self.hasHoverTargetFrame ||
+             !CGRectEqualToRect(target.frame, self.hoverTargetFrame)) {
+    self.hoverTargetFrame = target.frame;
+    self.hasHoverTargetFrame = YES;
     SPLAnimateLayerFrame(self.hoverLayer, target.frame, visible ? kSaplingMotionFast : 0.0, 0.0, NO,
                          @"pillHoverPos");
   }
@@ -242,8 +286,7 @@
   self.hoveredIndex = idx;
   if (selView != nil) {
     float selOp = (idx != self.selectedIndex) ? 0.85F : 1.0F;
-    SPLAnimateLayerOpacity(self.selectedLayer, selOp, visible ? kSaplingMotionFast : 0.0, NO,
-                           @"pillSelOp");
+    [self setSelectedOpacity:selOp animated:visible isExit:NO];
   }
 }
 
@@ -253,14 +296,14 @@
   }
   self.pointerInside = NO;
   self.hoveredIndex = -1;
+  self.hoverTargetFrame = CGRectZero;
+  self.hasHoverTargetFrame = NO;
   NSView *selView = [self selectedPillView];
   BOOL visible = SPLViewEffectivelyVisible(self.stackView);
   [self setHoveredPill:nil animated:visible];
-  SPLAnimateLayerOpacity(self.hoverLayer, 0.0F, visible ? kSaplingMotionFastExit : 0.0, YES,
-                         @"pillHoverOp");
+  [self setHoverOpacity:0.0F animated:visible isExit:YES];
   if (selView != nil) {
-    SPLAnimateLayerOpacity(self.selectedLayer, 1.0F, visible ? kSaplingMotionFastExit : 0.0, NO,
-                           @"pillSelOp");
+    [self setSelectedOpacity:1.0F animated:visible isExit:YES];
   }
 }
 @end

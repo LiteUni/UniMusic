@@ -113,9 +113,9 @@ export function modeFromMenuIndex(index: int): Option<PlayMode> uses alloc {
   return empty
 }
 
-function findTrackIndex(tracks: Array<Track>, targetKey: string): Option<int> uses alloc {
+function findTrackIndex(tracks: Array<Track>, target: Track): Option<int> {
   for (const #[idx, item] of Arrays.entries(tracks)) {
-    if (Library.trackKey(item) == targetKey) {
+    if (Library.sameTrack(item, target)) {
       return Some(idx)
     }
   }
@@ -133,8 +133,7 @@ export function insertNext(
     return 0
   }
   let adjustedCurrent = currentIndex
-  const key = Library.trackKey(nextTrack)
-  if (findTrackIndex(tracks, key) is Some(existingIdx)) {
+  if (findTrackIndex(tracks, nextTrack) is Some(existingIdx)) {
     if (existingIdx == currentIndex) {
       return currentIndex
     }
@@ -164,8 +163,7 @@ export function appendTrack(state: QueueState, track: Track): QueueState uses al
       failedCount: 0,
     }
   }
-  const key = Library.trackKey(track)
-  if (findTrackIndex(nextTracks, key) is Some(existingIdx)) {
+  if (findTrackIndex(nextTracks, track) is Some(existingIdx)) {
     if (existingIdx == nextCur) {
       return copy(state)
     }

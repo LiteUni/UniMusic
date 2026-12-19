@@ -3,6 +3,18 @@ import type { PluginRequire } from './modules.ts'
 import { createConsoleShim } from '../polyfills/install.ts'
 import { isRecord, isUnknownArray } from '../types.ts'
 import { createPluginRequire } from './modules.ts'
+import {
+  arrayIsArray,
+  createFunctionFromSource,
+  createIsolatedMap,
+  jsonStringify,
+  objectCreate,
+  objectDefineProperty,
+  objectEntries,
+  objectFreeze,
+  objectGetOwnPropertyDescriptor,
+  objectHasOwn,
+} from './primordials.ts'
 import { extractSupportedQualities, invokeGetMediaSource } from './quality.ts'
 
 interface PluginCapabilities {
@@ -68,15 +80,21 @@ const deprecatedFallbacks: Record<string, string> = {
   getRecommendPlaylistsByTag: 'getRecommendSheetsByTag',
 }
 
-const hostCapabilities: PluginCapabilities = Object.freeze({
-  lyric: Object.freeze({ structured: false }),
+const hostCapabilities: PluginCapabilities = objectFreeze({
+  lyric: objectFreeze({ structured: false }),
 })
 
 const defaultProQualities = ['128k', '320k', 'flac', 'flac24bit']
+const hostUrlConstructor = globalThis.URL
 
 function normalizeMediaItem(item: Record<string, unknown>, platform: string): Record<string, unknown> {
-  const output: Record<string, unknown> = { ...item, platform }
-  delete output.$
+  const output = objectCreate(null) as Record<string, unknown>
+  for (const [key, value] of objectEntries(item)) {
+    if (key !== '$' && key !== '__proto__') {
+      output[key] = value
+    }
+  }
+  output.platform = platform
   if (typeof output.id === 'number' && Number.isFinite(output.id)) {
     output.id = String(output.id)
   }
@@ -96,7 +114,13 @@ function normalizeMediaItems(items: unknown, platform: string): Record<string, u
   if (!isUnknownArray(items)) {
     return []
   }
-  return items.filter(hasValidId).map(item => normalizeMediaItem(item, platform))
+  const normalized: Record<string, unknown>[] = []
+  for (const item of items) {
+    if (hasValidId(item)) {
+      normalized.push(normalizeMediaItem(item, platform))
+    }
+  }
+  return normalized
 }
 
 interface PluginUserState {
@@ -109,15 +133,14 @@ interface LoadedPlugin {
   state: PluginUserState
 }
 
-const loadedPlugins = new Map<number, LoadedPlugin>()
+const loadedPlugins = createIsolatedMap<number, LoadedPlugin>()
 
-function parseUserVariables(userVariablesJson: string): Record<string, string> {
-  const parsed: unknown = JSON.parse(userVariablesJson)
-  if (!isRecord(parsed)) {
-    return {}
+function normalizeUserVariables(rawVars: unknown): Record<string, string> {
+  const variables = objectCreate(null) as Record<string, string>
+  if (!isRecord(rawVars)) {
+    return variables
   }
-  const variables: Record<string, string> = {}
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of objectEntries(rawVars)) {
     if (typeof value === 'string') {
       variables[key] = value
     }
@@ -143,7 +166,7 @@ function createPluginEnv(state: PluginUserState): PluginEnv {
     os: 'macos',
     lang: 'zh-CN',
   }
-  return Object.defineProperty(env, 'capabilities', {
+  return objectDefineProperty(env, 'capabilities', {
     get: () => hostCapabilities,
     set() {},
     enumerable: true,
@@ -171,20 +194,20 @@ function normalizeOptionalItem(item: unknown, platform: string): Record<string, 
 const resultNormalizers: Record<string, (rawResult: unknown, platform: string) => unknown> = {
   search(rawResult, platform) {
     const response = isRecord(rawResult) ? rawResult : {}
-    return {
-      isEnd: response.isEnd !== false,
-      data: normalizeMediaItems(response.data, platform),
-    }
+    const output = objectCreate(null) as Record<string, unknown>
+    output.isEnd = response.isEnd !== false
+    output.data = normalizeMediaItems(response.data, platform)
+    return output
   },
   getPlaylistInfo(rawResult, platform) {
     if (!isRecord(rawResult)) {
       return null
     }
-    return {
-      isEnd: rawResult.isEnd !== false,
-      playlistItem: normalizeOptionalItem(rawResult.playlistItem ?? rawResult.sheetItem, platform),
-      musicList: normalizeMediaItems(rawResult.musicList, platform),
-    }
+    const output = objectCreate(null) as Record<string, unknown>
+    output.isEnd = rawResult.isEnd !== false
+    output.playlistItem = normalizeOptionalItem(rawResult.playlistItem ?? rawResult.sheetItem, platform)
+    output.musicList = normalizeMediaItems(rawResult.musicList, platform)
+    return output
   },
   getTopLists(rawResult, platform) {
     if (!isUnknownArray(rawResult)) {
@@ -193,10 +216,14 @@ const resultNormalizers: Record<string, (rawResult: unknown, platform: string) =
     const output: Record<string, unknown>[] = []
     for (const group of rawResult) {
       if (isRecord(group)) {
-        output.push({
-          ...group,
-          data: normalizeMediaItems(group.data, platform),
-        })
+        const entry = objectCreate(null) as Record<string, unknown>
+        for (const [key, value] of objectEntries(group)) {
+          if (key !== '__proto__') {
+            entry[key] = value
+          }
+        }
+        entry.data = normalizeMediaItems(group.data, platform)
+        output.push(entry)
       }
     }
     return output
@@ -204,11 +231,11 @@ const resultNormalizers: Record<string, (rawResult: unknown, platform: string) =
   getTopListDetail(rawResult, platform) {
     const response = isRecord(rawResult) ? rawResult : {}
     const list = isUnknownArray(response.musicList) ? response.musicList : response.data
-    return {
-      isEnd: response.isEnd !== false,
-      topListItem: normalizeOptionalItem(response.topListItem, platform),
-      musicList: normalizeMediaItems(list, platform),
-    }
+    const output = objectCreate(null) as Record<string, unknown>
+    output.isEnd = response.isEnd !== false
+    output.topListItem = normalizeOptionalItem(response.topListItem, platform)
+    output.musicList = normalizeMediaItems(list, platform)
+    return output
   },
   importMusicItem: (rawResult, platform) => (hasValidId(rawResult) ? normalizeMediaItem(rawResult, platform) : null),
   importPlaylist(rawResult, platform) {
@@ -223,7 +250,7 @@ const resultNormalizers: Record<string, (rawResult: unknown, platform: string) =
 }
 
 function normalizeCallResult(method: string, rawResult: unknown, platform: string): unknown {
-  if (Object.hasOwn(resultNormalizers, method)) {
+  if (objectHasOwn(resultNormalizers, method)) {
     const normalizer = resultNormalizers[method]
     if (normalizer !== undefined) {
       return normalizer(rawResult, platform)
@@ -233,6 +260,9 @@ function normalizeCallResult(method: string, rawResult: unknown, platform: strin
 }
 
 function evaluatePluginModule(source: string, state: PluginUserState): unknown {
+  // Parse source standalone first so unbalanced delimiters cannot escape the CommonJS IIFE wrapper
+  createFunctionFromSource(source)
+
   const env = createPluginEnv(state)
   const moduleObject: { exports: unknown } = { exports: {} }
   const processObject = {
@@ -240,19 +270,21 @@ function evaluatePluginModule(source: string, state: PluginUserState): unknown {
     version: env.appVersion,
     env,
   }
-  // oxlint-disable-next-line no-new-func, typescript/no-implied-eval
-  const buildFactory = new Function(
+  const buildFactory = createFunctionFromSource(
     `return function(require,__musicfree_require,module,exports,console,env,URL,process){\nreturn (function(){\n${source}\n})();\n}`,
   ) as () => PluginFactory
   const factory = buildFactory()
   const pluginRequire = createPluginRequire()
-  const previousLxDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'lx')
-  Object.defineProperty(globalThis, 'lx', {
-    configurable: true,
-    get(): never {
-      throw new Error('检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件')
-    },
-  })
+  const previousLxDescriptor = objectGetOwnPropertyDescriptor(globalThis, 'lx')
+  const canInstallLxTrap = previousLxDescriptor === undefined || previousLxDescriptor.configurable === true
+  if (canInstallLxTrap) {
+    objectDefineProperty(globalThis, 'lx', {
+      configurable: true,
+      get(): never {
+        throw new Error('检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件')
+      },
+    })
+  }
   try {
     factory(
       pluginRequire,
@@ -261,14 +293,19 @@ function evaluatePluginModule(source: string, state: PluginUserState): unknown {
       moduleObject.exports,
       createConsoleShim(),
       env,
-      globalThis.URL,
+      hostUrlConstructor,
       processObject,
     )
   } finally {
-    if (previousLxDescriptor !== undefined) {
-      Object.defineProperty(globalThis, 'lx', previousLxDescriptor)
-    } else {
-      delete (globalThis as { lx?: unknown }).lx
+    if (canInstallLxTrap) {
+      const currentLx = objectGetOwnPropertyDescriptor(globalThis, 'lx')
+      if (currentLx === undefined || currentLx.configurable === true) {
+        if (previousLxDescriptor !== undefined) {
+          objectDefineProperty(globalThis, 'lx', previousLxDescriptor)
+        } else {
+          Reflect.deleteProperty(globalThis, 'lx')
+        }
+      }
     }
   }
   const exported = moduleObject.exports
@@ -283,9 +320,9 @@ function isPluginDefinition(value: unknown): value is PluginDefinition {
   return isRecord(value) && typeof value.platform === 'string' && value.platform !== ''
 }
 
-export function compilePlugin(id: number, source: string, userVariablesJson: string): string {
+export function compilePlugin(id: number, source: string, userVariables: Record<string, string>): string {
   const state: PluginUserState = {
-    userVariables: parseUserVariables(userVariablesJson),
+    userVariables: normalizeUserVariables(userVariables),
   }
   const pluginDefinition = evaluatePluginModule(source, state)
   if (!isPluginDefinition(pluginDefinition)) {
@@ -306,37 +343,41 @@ export function compilePlugin(id: number, source: string, userVariablesJson: str
     },
     state,
   })
-  const { supportedSearchType, userVariables } = pluginDefinition
-  const meta: PluginMetaOutput = {
-    platform: pluginDefinition.platform,
-    supportedSearchType: isUnknownArray(supportedSearchType) ? supportedSearchType : null,
-    supportedQualities,
-    userVariables: isUnknownArray(userVariables) ? userVariables : [],
-    supportedMethods,
-    version: readOptionalString(pluginDefinition.version),
-    author: readOptionalString(pluginDefinition.author),
-    srcUrl: readOptionalString(pluginDefinition.srcUrl),
-    appVersion: readOptionalString(pluginDefinition.appVersion),
-    defaultSearchType: readOptionalString(pluginDefinition.defaultSearchType),
-  }
-  return JSON.stringify(meta)
+  const { supportedSearchType, userVariables: declaredVars } = pluginDefinition
+  const meta = objectCreate(null) as PluginMetaOutput
+  meta.platform = pluginDefinition.platform
+  meta.supportedSearchType = isUnknownArray(supportedSearchType) ? supportedSearchType : null
+  meta.supportedQualities = supportedQualities
+  meta.userVariables = isUnknownArray(declaredVars) ? declaredVars : []
+  meta.supportedMethods = supportedMethods
+  meta.version = readOptionalString(pluginDefinition.version)
+  meta.author = readOptionalString(pluginDefinition.author)
+  meta.srcUrl = readOptionalString(pluginDefinition.srcUrl)
+  meta.appVersion = readOptionalString(pluginDefinition.appVersion)
+  meta.defaultSearchType = readOptionalString(pluginDefinition.defaultSearchType)
+  return jsonStringify(meta)
 }
 
-export function setPluginVariables(id: number, userVariablesJson: string): void {
-  getLoadedPlugin(id).state.userVariables = parseUserVariables(userVariablesJson)
+export function setPluginVariables(id: number, userVariables: Record<string, string>): void {
+  getLoadedPlugin(id).state.userVariables = normalizeUserVariables(userVariables)
 }
 
 export function unloadPlugin(id: number): void {
   loadedPlugins.delete(id)
 }
 
-export async function callPlugin(id: number, method: string, argsJson: string): Promise<string> {
+export async function callPlugin(id: number, method: string, rawArgs: unknown[]): Promise<string> {
   const { definition: pluginDefinition, qualityConfig } = getLoadedPlugin(id)
-  const parsed: unknown = JSON.parse(argsJson !== '' ? argsJson : '[]')
-  const args = isUnknownArray(parsed) ? parsed : []
+  const args = arrayIsArray(rawArgs) ? [...rawArgs] : []
   const handler = resolveMethod(pluginDefinition, method)
   if (handler === undefined) {
-    return JSON.stringify(method === 'search' ? { isEnd: true, data: [] } : null)
+    if (method === 'search') {
+      const empty = objectCreate(null) as Record<string, unknown>
+      empty.isEnd = true
+      empty.data = []
+      return jsonStringify(empty)
+    }
+    return 'null'
   }
   if (
     method === 'search' &&
@@ -353,8 +394,8 @@ export async function callPlugin(id: number, method: string, argsJson: string): 
       qualityConfig,
       args,
     })
-    return JSON.stringify(media ?? null)
+    return jsonStringify(media ?? null)
   }
   const rawResult = await handler.apply(pluginDefinition, args)
-  return JSON.stringify(normalizeCallResult(method, rawResult, pluginDefinition.platform))
+  return jsonStringify(normalizeCallResult(method, rawResult, pluginDefinition.platform))
 }

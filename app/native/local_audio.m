@@ -2,16 +2,58 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #import <os/lock.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #import "flac_parser.h"
 #import "sapling_bridge.h"
 
+static const size_t kMaxLocalLrcBytes = 2UL * 1024UL * 1024UL;
+
 static _Atomic uint64_t gScanSeq = 0;
 static NSString *gIndexPath = nil;
 static NSMutableDictionary *gIndexDict = nil;
+static uint64_t gIndexRevision = 0;
+static BOOL gIndexDirty = NO;
+static BOOL gPersistScheduled = NO;
+static const int64_t kIndexPersistDelayNs = 250LL * NSEC_PER_MSEC;
+
+static void PostJSONArrayEvent(uint64_t handler, NSArray *results) {
+  if (results.count == 0) {
+    SPLPostEvent(handler, "[]");
+    return;
+  }
+  NSData *json = [NSJSONSerialization dataWithJSONObject:results options:0 error:nil];
+  if (json == nil || json.length == 0) {
+    SPLPostEvent(handler, "[]");
+    return;
+  }
+  NSMutableData *buf = [NSMutableData dataWithCapacity:json.length + 1];
+  if (buf == nil) {
+    SPLPostEvent(handler, "[]");
+    return;
+  }
+  [buf appendData:json];
+  uint8_t nul = 0;
+  [buf appendBytes:&nul length:1];
+  SPLPostEvent(handler, (const char *)buf.bytes);
+}
+
+static NSOperationQueue *HydrationQueue(void) {
+  static NSOperationQueue *queue = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = [[NSOperationQueue alloc] init];
+    queue.maxConcurrentOperationCount = 4;
+    queue.qualityOfService = NSQualityOfServiceUserInitiated;
+  });
+  return queue;
+}
 
 static NSSet<NSString *> *AudioExtensions(void) {
   static NSSet<NSString *> *gExts = nil;
@@ -60,8 +102,9 @@ static NSDictionary *InspectAudioFile(NSString *filePath, NSString *artCacheDir)
 
   BOOL parsedFast = NO;
   if ([filePath.pathExtension.lowercaseString isEqualToString:@"flac"]) {
-    parsedFast = UNIParseFlacFile(filePath, &title, &artist, &album, NULL,
-                                  artCacheDir.length > 0 ? &artData : NULL, &durInt);
+    parsedFast = (UNIParseFlacFile(filePath, &title, &artist, &album, NULL,
+                                   artCacheDir.length > 0 ? &artData : NULL,
+                                   &durInt) == UNIFlacParseStatusComplete);
   }
 
   if (!parsedFast) {
@@ -126,6 +169,15 @@ static dispatch_queue_t CacheIndexQueue(void) {
   return gQueue;
 }
 
+static dispatch_queue_t CachePersistQueue(void) {
+  static dispatch_queue_t gQueue = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    gQueue = dispatch_queue_create("com.unimusic.localindex.persist", DISPATCH_QUEUE_SERIAL);
+  });
+  return gQueue;
+}
+
 static NSMutableDictionary *EnsureIndexLoadedLocked(NSString *indexPath) {
   if (indexPath.length == 0) {
     return nil;
@@ -133,6 +185,8 @@ static NSMutableDictionary *EnsureIndexLoadedLocked(NSString *indexPath) {
   if (gIndexDict == nil || ![gIndexPath isEqualToString:indexPath]) {
     gIndexPath = [indexPath copy];
     gIndexDict = [[NSMutableDictionary alloc] init];
+    gIndexDirty = NO;
+    gIndexRevision++;
     NSData *idxData = [NSData dataWithContentsOfFile:indexPath];
     if (idxData != nil) {
       id parsed = [NSJSONSerialization JSONObjectWithData:idxData options:0 error:nil];
@@ -144,19 +198,97 @@ static NSMutableDictionary *EnsureIndexLoadedLocked(NSString *indexPath) {
   return gIndexDict;
 }
 
-static NSDictionary *SnapshotIndexForCache(NSString *indexPath) {
-  if (indexPath.length == 0) {
+static NSDictionary *LookupIndexHitsForEntries(NSString *indexPath,
+                                               NSArray<NSDictionary *> *entries,
+                                               NSFileManager *fm) {
+  if (indexPath.length == 0 || entries.count == 0) {
     return @{};
   }
-  __block NSDictionary *snap = @{};
+  NSMutableDictionary *candidates = [NSMutableDictionary dictionaryWithCapacity:entries.count];
   dispatch_sync(CacheIndexQueue(), ^{
     NSMutableDictionary *dict = EnsureIndexLoadedLocked(indexPath);
-    snap = dict != nil ? [dict copy] : @{};
+    if (dict == nil) {
+      return;
+    }
+    for (NSDictionary *meta in entries) {
+      NSString *stdPath = meta[@"path"];
+      id rawEntry = dict[stdPath];
+      if (![rawEntry isKindOfClass:[NSDictionary class]]) {
+        continue;
+      }
+      NSDictionary *cached = (NSDictionary *)rawEntry;
+      id rawMtime = cached[@"mtime"];
+      id rawSize = cached[@"size"];
+      id rawTrack = cached[@"track"];
+      if ([rawMtime isKindOfClass:[NSNumber class]] && [rawSize isKindOfClass:[NSNumber class]] &&
+          [rawTrack isKindOfClass:[NSDictionary class]] &&
+          ((NSNumber *)rawMtime).longLongValue == [meta[@"mtime"] longLongValue] &&
+          ((NSNumber *)rawSize).longLongValue == [meta[@"size"] longLongValue]) {
+        candidates[stdPath] = rawTrack;
+      }
+    }
   });
-  return snap;
+  if (candidates.count == 0) {
+    return @{};
+  }
+  NSMutableDictionary *valid = [NSMutableDictionary dictionaryWithCapacity:candidates.count];
+  [candidates
+      enumerateKeysAndObjectsUsingBlock:^(NSString *stdPath, NSDictionary *track, BOOL *stop) {
+        (void)stop;
+        id rawArt = track[@"artwork"];
+        if ([rawArt isKindOfClass:[NSString class]]) {
+          NSString *art = (NSString *)rawArt;
+          if (art.length > 0 && ![fm fileExistsAtPath:art]) {
+            return;
+          }
+          valid[stdPath] = track;
+        } else if (rawArt == nil) {
+          valid[stdPath] = track;
+        }
+      }];
+  return valid;
 }
 
-static void MergeAndPersistIndex(NSString *indexPath, NSDictionary *updates) {
+static void ScheduleCoalescedPersistLocked(void);
+
+static void FlushIndexPersist(void) {
+  __block NSString *pathCopy = nil;
+  __block NSDictionary *snapshot = nil;
+  __block uint64_t snapRev = 0;
+  dispatch_sync(CacheIndexQueue(), ^{
+    gPersistScheduled = NO;
+    if (!gIndexDirty || gIndexDict == nil || gIndexPath.length == 0) {
+      return;
+    }
+    pathCopy = [gIndexPath copy];
+    snapshot = [gIndexDict copy];
+    snapRev = gIndexRevision;
+  });
+  if (snapshot == nil || pathCopy.length == 0) {
+    return;
+  }
+  NSData *idxData = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+  BOOL wrote = (idxData != nil) && [idxData writeToFile:pathCopy atomically:YES];
+  dispatch_sync(CacheIndexQueue(), ^{
+    if (wrote && gIndexRevision == snapRev && [gIndexPath isEqualToString:pathCopy]) {
+      gIndexDirty = NO;
+    } else if (gIndexDirty && !gPersistScheduled) {
+      ScheduleCoalescedPersistLocked();
+    }
+  });
+}
+
+static void ScheduleCoalescedPersistLocked(void) {
+  if (gPersistScheduled) {
+    return;
+  }
+  gPersistScheduled = YES;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kIndexPersistDelayNs), CachePersistQueue(), ^{
+    FlushIndexPersist();
+  });
+}
+
+static void MergeAndSchedulePersistIndex(NSString *indexPath, NSDictionary *updates) {
   if (indexPath.length == 0 || updates.count == 0) {
     return;
   }
@@ -166,33 +298,10 @@ static void MergeAndPersistIndex(NSString *indexPath, NSDictionary *updates) {
       return;
     }
     [dict addEntriesFromDictionary:updates];
-    NSData *idxData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
-    if (idxData != nil) {
-      [idxData writeToFile:indexPath atomically:YES];
-    }
+    gIndexRevision++;
+    gIndexDirty = YES;
+    ScheduleCoalescedPersistLocked();
   });
-}
-
-static NSDictionary *CachedTrackIfValid(NSDictionary *prevIndex, NSString *stdPath, int64_t mtimeMs,
-                                        int64_t sizeBytes, NSFileManager *fm) {
-  id rawEntry = prevIndex[stdPath];
-  if (![rawEntry isKindOfClass:[NSDictionary class]]) {
-    return nil;
-  }
-  NSDictionary *cached = (NSDictionary *)rawEntry;
-  NSNumber *cm = cached[@"mtime"];
-  NSNumber *cs = cached[@"size"];
-  id rawTrack = cached[@"track"];
-  if (cm == nil || cs == nil || ![rawTrack isKindOfClass:[NSDictionary class]] ||
-      cm.longLongValue != mtimeMs || cs.longLongValue != sizeBytes) {
-    return nil;
-  }
-  NSDictionary *track = (NSDictionary *)rawTrack;
-  NSString *art = track[@"artwork"];
-  if (art.length > 0 && ![fm fileExistsAtPath:art]) {
-    return nil;
-  }
-  return track;
 }
 
 static void AppendAudioEntry(NSMutableArray<NSDictionary *> *entries,
@@ -275,25 +384,29 @@ void UNIScanLocalAudioAsync(const char *pathsNL, const char *cacheDir, uint64_t 
       NSFileManager *fm = [[NSFileManager alloc] init];
       NSString *indexPath =
           cacheRoot.length > 0 ? [cacheRoot stringByAppendingPathComponent:@"index-v1.json"] : @"";
-      NSDictionary *prevIndex = SnapshotIndexForCache(indexPath);
-
       NSArray<NSDictionary *> *entries = CollectAudioEntries(raw, YES, mySeq, fm);
       if (entries == nil || atomic_load(&gScanSeq) != mySeq) {
         return;
       }
 
-      NSMutableArray *results = [NSMutableArray arrayWithCapacity:entries.count];
-      for (NSDictionary *meta in entries) {
-        NSString *stdPath = meta[@"path"];
-        NSDictionary *cached = CachedTrackIfValid(
-            prevIndex, stdPath, [meta[@"mtime"] longLongValue], [meta[@"size"] longLongValue], fm);
-        [results addObject:(cached != nil ? cached : SkeletonTrackForPath(stdPath))];
+      NSDictionary *hits = LookupIndexHitsForEntries(indexPath, entries, fm);
+      if (atomic_load(&gScanSeq) != mySeq) {
+        return;
       }
 
-      NSData *json = [NSJSONSerialization dataWithJSONObject:results options:0 error:nil];
-      NSString *out =
-          json != nil ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"[]";
-      SPLPostEvent(handler, out != nil ? out.UTF8String : "[]");
+      NSMutableArray *results = [NSMutableArray arrayWithCapacity:entries.count];
+      for (NSUInteger i = 0; i < entries.count; i++) {
+        if ((i & 63U) == 63U && atomic_load(&gScanSeq) != mySeq) {
+          return;
+        }
+        NSString *stdPath = entries[i][@"path"];
+        NSDictionary *cached = hits[stdPath];
+        [results addObject:(cached != nil ? cached : SkeletonTrackForPath(stdPath))];
+      }
+      if (atomic_load(&gScanSeq) != mySeq) {
+        return;
+      }
+      PostJSONArrayEvent(handler, results);
     }
   });
 }
@@ -329,60 +442,104 @@ void UNIHydrateLocalTracksAsync(const char *pathsNL, const char *cacheDir, uint6
         return;
       }
 
-      NSDictionary *prevIndex = SnapshotIndexForCache(indexPath);
+      NSDictionary *hits = LookupIndexHitsForEntries(indexPath, entries, fm);
       NSUInteger total = entries.count;
       NSMutableArray *results = [NSMutableArray arrayWithCapacity:total];
-      for (NSUInteger i = 0; i < total; i++) {
-        [results addObject:[NSNull null]];
-      }
       NSMutableArray<NSNumber *> *missIndices = [[NSMutableArray alloc] init];
 
       for (NSUInteger i = 0; i < total; i++) {
         NSDictionary *meta = entries[i];
-        NSDictionary *cached =
-            CachedTrackIfValid(prevIndex, meta[@"path"], [meta[@"mtime"] longLongValue],
-                               [meta[@"size"] longLongValue], fm);
+        NSDictionary *cached = hits[meta[@"path"]];
         if (cached != nil) {
-          results[i] = cached;
+          [results addObject:cached];
         } else {
+          [results addObject:[NSNull null]];
           [missIndices addObject:@(i)];
         }
       }
 
-      if (missIndices.count > 0) {
-        NSMutableDictionary *updates =
-            [NSMutableDictionary dictionaryWithCapacity:missIndices.count];
-        __block os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-        dispatch_apply(
-            missIndices.count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
-              @autoreleasepool {
-                NSUInteger origIdx = missIndices[k].unsignedIntegerValue;
-                NSDictionary *meta = entries[origIdx];
-                NSString *filePath = meta[@"path"];
-                NSDictionary *track = InspectAudioFile(filePath, artDir);
-                NSDictionary *entry =
-                    @{@"mtime" : meta[@"mtime"], @"size" : meta[@"size"], @"track" : track};
-                os_unfair_lock_lock(&lock);
-                results[origIdx] = track;
-                updates[filePath] = entry;
-                os_unfair_lock_unlock(&lock);
-              }
-            });
-        MergeAndPersistIndex(indexPath, updates);
+      if (missIndices.count == 0) {
+        PostJSONArrayEvent(handler, results);
+        return;
       }
 
-      NSMutableArray *cleanResults = [NSMutableArray arrayWithCapacity:total];
-      for (id item in results) {
-        if ([item isKindOfClass:[NSDictionary class]]) {
-          [cleanResults addObject:item];
-        }
+      NSMutableDictionary *updates = [NSMutableDictionary dictionaryWithCapacity:missIndices.count];
+      __block os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+      __block _Atomic NSUInteger remaining = missIndices.count;
+      NSOperationQueuePriority prio =
+          (total <= 2) ? NSOperationQueuePriorityHigh : NSOperationQueuePriorityNormal;
+      NSOperationQueue *queue = HydrationQueue();
+
+      for (NSNumber *idxNum in missIndices) {
+        NSUInteger origIdx = idxNum.unsignedIntegerValue;
+        NSDictionary *meta = entries[origIdx];
+        NSString *filePath = meta[@"path"];
+        NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
+          @autoreleasepool {
+            NSDictionary *track = InspectAudioFile(filePath, artDir);
+            NSDictionary *entry =
+                @{@"mtime" : meta[@"mtime"], @"size" : meta[@"size"], @"track" : track};
+            os_unfair_lock_lock(&lock);
+            results[origIdx] = track;
+            updates[filePath] = entry;
+            os_unfair_lock_unlock(&lock);
+            if (atomic_fetch_sub(&remaining, 1) == 1) {
+              MergeAndSchedulePersistIndex(indexPath, updates);
+              PostJSONArrayEvent(handler, results);
+            }
+          }
+        }];
+        op.queuePriority = prio;
+        [queue addOperation:op];
       }
-      NSData *json = [NSJSONSerialization dataWithJSONObject:cleanResults options:0 error:nil];
-      NSString *out =
-          json != nil ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"[]";
-      SPLPostEvent(handler, out != nil ? out.UTF8String : "[]");
     }
   });
+}
+
+static NSString *ReadBoundedLyricFile(NSString *lrcPath) {
+  int fd = open(lrcPath.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    return nil;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      (uint64_t)st.st_size > kMaxLocalLrcBytes) {
+    close(fd);
+    return nil;
+  }
+  size_t total = (size_t)st.st_size;
+  NSMutableData *data = [NSMutableData dataWithLength:total];
+  if (data == nil) {
+    close(fd);
+    return nil;
+  }
+  uint8_t *buf = (uint8_t *)data.mutableBytes;
+  size_t done = 0;
+  while (done < total) {
+    ssize_t n = read(fd, buf + done, total - done);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      close(fd);
+      return nil;
+    }
+    if (n == 0) {
+      break;
+    }
+    done += (size_t)n;
+  }
+  close(fd);
+  if (done == 0) {
+    return nil;
+  }
+  data.length = done;
+  NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  if (text == nil) {
+    NSStringEncoding gb = CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
+    text = [[NSString alloc] initWithData:data encoding:gb];
+  }
+  return text;
 }
 
 void UNIReadLocalLyricAsync(const char *audioPath, uint64_t handler) {
@@ -393,18 +550,10 @@ void UNIReadLocalLyricAsync(const char *audioPath, uint64_t handler) {
   }
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     @autoreleasepool {
-      NSFileManager *fm = [[NSFileManager alloc] init];
       NSString *lrcPath =
           [[path stringByDeletingPathExtension] stringByAppendingPathExtension:@"lrc"];
-      if (lrcPath != nil && [fm fileExistsAtPath:lrcPath]) {
-        NSString *text = [NSString stringWithContentsOfFile:lrcPath
-                                                   encoding:NSUTF8StringEncoding
-                                                      error:nil];
-        if (text == nil) {
-          NSStringEncoding gb =
-              CFStringConvertEncodingToNSStringEncoding(kCFStringEncodingGB_18030_2000);
-          text = [NSString stringWithContentsOfFile:lrcPath encoding:gb error:nil];
-        }
+      if (lrcPath != nil) {
+        NSString *text = ReadBoundedLyricFile(lrcPath);
         if (text.length > 0) {
           SPLPostEvent(handler, text.UTF8String);
           return;
@@ -412,9 +561,10 @@ void UNIReadLocalLyricAsync(const char *audioPath, uint64_t handler) {
       }
       if ([path.pathExtension.lowercaseString isEqualToString:@"flac"]) {
         NSString *flacLyric = @"";
-        if (UNIParseFlacFile(path, NULL, NULL, NULL, &flacLyric, NULL, NULL) &&
-            flacLyric.length > 0) {
-          SPLPostEvent(handler, flacLyric.UTF8String);
+        UNIFlacParseStatus status =
+            UNIParseFlacFile(path, NULL, NULL, NULL, &flacLyric, NULL, NULL);
+        if (status == UNIFlacParseStatusComplete || flacLyric.length > 0) {
+          SPLPostEvent(handler, flacLyric.length > 0 ? flacLyric.UTF8String : "");
           return;
         }
       }

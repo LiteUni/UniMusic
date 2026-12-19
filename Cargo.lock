@@ -1292,6 +1292,7 @@ dependencies = [
 name = "plugin-js"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "encoding_rs",
  "plugin-http",
  "plugin-types",
@@ -1314,6 +1315,7 @@ dependencies = [
 name = "plugin-wasm"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "extism",
  "plugin-http",
  "plugin-types",

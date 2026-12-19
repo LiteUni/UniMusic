@@ -325,6 +325,13 @@ void SPLCrossfadeGlyphLayer(NSView *owner, CALayer *hostLayer, CALayer *glyphLay
   BOOL hostFlipped = [hostLayer contentsAreFlipped];
   BOOL canAnimate = swapAnimated && SPLViewEffectivelyVisible(owner) &&
                     glyphLayer.contents != nil && contents != nil;
+  float targetOp = contents != nil ? 1.0F : 0.0F;
+  if (!canAnimate && glyphLayer.contents == contents &&
+      CGRectEqualToRect(glyphLayer.frame, targetFrame) &&
+      glyphLayer.geometryFlipped == hostFlipped && glyphLayer.opacity == targetOp &&
+      CATransform3DEqualToTransform(glyphLayer.transform, CATransform3DIdentity)) {
+    return;
+  }
   if (canAnimate) {
     CALayer *outLayer = [CALayer layer];
     outLayer.contents = glyphLayer.contents;

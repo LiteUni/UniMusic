@@ -3,6 +3,7 @@ import * as Test from "std/test"
 import * as En from "app/i18n/en"
 import * as ZhHans from "app/i18n/zh_hans"
 import * as I18n from "i18n"
+import { Bundle } from "i18n"
 
 export const LANGUAGE_SYSTEM: string = "system"
 export const LOCALE_ZH_HANS: string = "zh-Hans"
@@ -10,12 +11,33 @@ export const LOCALE_EN: string = "en"
 
 export const param = I18n.param
 
+const APP_BUNDLE: Bundle = Bundle {
+  fallbackLocale: LOCALE_EN,
+  locales: [LOCALE_ZH_HANS, LOCALE_EN],
+  dicts: Map { "zh-Hans": ZhHans.ZH_HANS_DICT, "en": En.EN_DICT },
+}
+
+const ZH_HANS_BUNDLE: Bundle = Bundle {
+  fallbackLocale: LOCALE_ZH_HANS,
+  locales: [LOCALE_ZH_HANS],
+  dicts: Map { "zh-Hans": ZhHans.ZH_HANS_DICT },
+}
+
+const EN_BUNDLE: Bundle = Bundle {
+  fallbackLocale: LOCALE_EN,
+  locales: [LOCALE_EN],
+  dicts: Map { "en": En.EN_DICT },
+}
+
 export function resolveLocale(settingLanguage: string, systemLocale: string): string uses alloc {
   const target = (
     settingLanguage == "" || settingLanguage == LANGUAGE_SYSTEM
       ? systemLocale
       : settingLanguage
   )
+  if (target == LOCALE_ZH_HANS || target == LOCALE_EN) {
+    return target
+  }
   const matched = I18n.negotiate([target], [LOCALE_ZH_HANS, "zh-Hant", "zh", LOCALE_EN], LOCALE_EN)
   if (matched == "zh-Hant" || matched == "zh") {
     return LOCALE_ZH_HANS
@@ -24,22 +46,15 @@ export function resolveLocale(settingLanguage: string, systemLocale: string): st
 }
 
 export function appBundle(): I18n.Bundle uses alloc {
-  let bundle = I18n.createBundle(LOCALE_EN)
-  I18n.addDict(mutable bundle, LOCALE_ZH_HANS, ZhHans.dict())
-  I18n.addDict(mutable bundle, LOCALE_EN, En.dict())
-  return bundle
-}
-
-function singleLocaleBundle(resolvedLocale: string): I18n.Bundle uses alloc {
-  let bundle = I18n.createBundle(resolvedLocale)
-  const dict = resolvedLocale == LOCALE_ZH_HANS ? ZhHans.dict() : En.dict()
-  I18n.addDict(mutable bundle, resolvedLocale, dict)
-  return bundle
+  return copy(APP_BUNDLE)
 }
 
 export function t(locale: string, key: string, params: I18n.Params = []): string uses alloc {
   const resolved = resolveLocale(locale, "")
-  return I18n.translate(singleLocaleBundle(resolved), resolved, key, params)
+  if (resolved == LOCALE_ZH_HANS) {
+    return I18n.translate(ZH_HANS_BUNDLE, resolved, key, params)
+  }
+  return I18n.translate(EN_BUNDLE, resolved, key, params)
 }
 
 export function tn(
@@ -49,7 +64,10 @@ export function tn(
   params: I18n.Params = [],
 ): string uses alloc {
   const resolved = resolveLocale(locale, "")
-  return I18n.translatePlural(singleLocaleBundle(resolved), resolved, key, count, params)
+  if (resolved == LOCALE_ZH_HANS) {
+    return I18n.translatePlural(ZH_HANS_BUNDLE, resolved, key, count, params)
+  }
+  return I18n.translatePlural(EN_BUNDLE, resolved, key, count, params)
 }
 
 export function createTranslator(

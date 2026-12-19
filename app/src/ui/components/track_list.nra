@@ -1,4 +1,3 @@
-import * as Arrays from "std/array"
 import * as Float from "std/float"
 import * as I18n from "i18n"
 import * as Library from "app/library"
@@ -31,7 +30,7 @@ export function buildTrackList(
   escaping maxHeight: () => f64 uses alloc,
   escaping selectedKey: () => string uses alloc,
   escaping onSelect: (track: Track, index: int) => void uses (io, alloc),
-  escaping onDoubleClick: (track: Track) => void uses (io, alloc),
+  escaping onDoubleClick: (track: Track, index: int) => void uses (io, alloc),
   scrollResetKey: Option<() => string uses alloc> = None,
   canRemove: bool = false,
   onRemove: Option<(track: Track, index: int) => void uses (io, alloc)> = None,
@@ -39,6 +38,7 @@ export function buildTrackList(
   loadMoreVisible: Option<() => bool uses alloc> = None,
   loadMoreTitle: Option<() => string uses alloc> = None,
   onLoadMore: Option<() => void uses (io, alloc)> = None,
+  preloadEnabled: Option<() => bool uses alloc> = None,
 ): TrackListView uses io, alloc {
   const st = copy(state)
   const isKeySelected = Ui.selector(ui, selectedKey)
@@ -59,7 +59,7 @@ export function buildTrackList(
         isSelected: () => isKeySelected(rowKey()),
         isHovered: hoveredAcc,
         onSelect: () => onSelect(trackAcc(), indexAcc()),
-        onDoubleClick: () => onDoubleClick(trackAcc()),
+        onDoubleClick: () => onDoubleClick(trackAcc(), indexAcc()),
         canRemove: canRemove,
         onRemove: () => {
           if (onRemove is Some(rmCb)) {
@@ -96,8 +96,9 @@ export function buildTrackList(
     docView = Layout.vstack(ui, spacing: 4.0, children: [vlist.view, loadMoreBtn])
   }
 
+  const countAcc = vlist.itemCount
   const height = Ui.memo(ui, (): f64 => {
-    const count = Arrays.length(tracks())
+    const count = countAcc()
     if (count == 0) {
       return 0.0
     }
@@ -128,12 +129,15 @@ export function buildTrackList(
 
   const stPreload = copy(state)
   const rangeAcc = vlist.range
+  const itemsVerAcc = vlist.itemsVersion
+  const checkEnabled = match (preloadEnabled) { Some(fn) => fn, None => () => true }
   Ui.effect(
     ui,
-    () => #[rangeAcc(), tracks()],
-    (pair) => {
-      const #[r, curTracks] = pair
-      LibraryActions.preloadLocalRange(stPreload, curTracks, r.start, r.end + 8)
+    () => checkEnabled() ? Some(#[rangeAcc(), itemsVerAcc()]) : None,
+    (maybe) => {
+      if (maybe is Some(#[r, _ver])) {
+        LibraryActions.preloadLocalRange(stPreload, tracks(), r.start, r.end + 8)
+      }
     },
   )
 

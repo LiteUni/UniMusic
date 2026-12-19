@@ -20,6 +20,10 @@ fn url_helpers_encode_and_extract_hosts_cleanly() {
         url::extract_host("http://[::1]:8080/api").as_deref(),
         Some("::1")
     );
+    assert_eq!(url::extract_host("javascript:alert(1)"), None);
+    assert_eq!(url::extract_host("file:///etc/passwd"), None);
+    assert_eq!(url::extract_host("http://[::1"), None);
+    assert_eq!(url::extract_host("https://evil.com\\@archive.org/"), None);
     assert_eq!(url::extract_host(""), None);
 }
 
@@ -43,6 +47,7 @@ fn http_resp_decodes_base64_and_preserves_multi_headers() {
     assert_eq!(resp.header("Location"), Some("/next"));
     assert_eq!(resp.header_values("Set-Cookie"), vec!["a=1", "b=2"]);
     assert_eq!(resp.text().expect("utf8"), "hello");
+    assert_eq!(resp.into_text().expect("into_text"), "hello");
 }
 
 #[test]

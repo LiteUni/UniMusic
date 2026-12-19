@@ -66,14 +66,21 @@ export function postEventFnPtr(): Ptr<u8> {
   return Native.postEventFnPtr()
 }
 
+export function release(handle: int) {
+  Native.release(handle)
+}
+
 export function timer(
   ui: Scope,
   ms: int,
   repeat: bool,
   escaping onTick: () => void uses (io, alloc),
 ): int uses alloc {
+  if (!repeat) {
+    return timeout(ui, ms, onTick)
+  }
   const handlerId = Ui.registerHandler(ui, (_payload) => onTick())
-  const handle = Native.timerStart(ms, repeat, handlerId)
+  const handle = Native.timerStart(ms, true, handlerId)
   Ui.onCleanup(ui, () => Native.timerStop(handle))
   return handle
 }
@@ -83,17 +90,20 @@ export function timeout(
   ms: int,
   escaping onFire: () => void uses (io, alloc),
 ): int uses alloc {
+  const timerScope = Ui.createChild(ui)
+  const disposeTarget = copy(timerScope)
   const timerHandle: Cell<Option<int>> = Cells.create(None)
-  const handlerId = Ui.registerOnceHandler(ui, (_payload) => {
+  const handlerId = Ui.registerOnceHandler(copy(timerScope), (_payload) => {
     if (Cells.get(timerHandle) is Some(h)) {
       Native.timerStop(h)
       Cells.set(timerHandle, None)
     }
+    Ui.dispose(disposeTarget)
     onFire()
   })
   const handle = Native.timerStart(ms, false, handlerId)
   Cells.set(timerHandle, Some(handle))
-  Ui.onCleanup(ui, () => {
+  Ui.onCleanup(timerScope, () => {
     if (Cells.get(timerHandle) is Some(h)) {
       Native.timerStop(h)
       Cells.set(timerHandle, None)

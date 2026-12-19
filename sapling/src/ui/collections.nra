@@ -23,17 +23,13 @@ export function trackKeyBucket<K: Equatable & Hashable>(
   const keyCopy = copy(key)
   // Capture only buckets and keyCopy here so SourceNode cleanup never forms a Cell cycle with Runtime
   const created = Model.addTransientSourceHandle(runtime, () => {
-    Cells.update(buckets, (m) => {
-      let next = copy(m)
-      const _removed = Maps.remove(mutable next, keyCopy)
-      return copy(next)
-    })
+    let map = Model.takeMap(buckets)
+    const _removed = Maps.remove(mutable map, keyCopy)
+    Cells.set(buckets, map)
   })
-  Cells.update(buckets, (m) => {
-    let next = copy(m)
-    next[copy(keyCopy)] = copy(created)
-    return next
-  })
+  let map = Model.takeMap(buckets)
+  map[copy(keyCopy)] = copy(created)
+  Cells.set(buckets, map)
   Model.recordObservedSource(runtime, created)
 }
 

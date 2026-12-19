@@ -210,3 +210,125 @@ fn subscription_management_reordering_and_legacy_migration() {
         "unexpected: {json_err}"
     );
 }
+
+#[test]
+fn rejects_local_subscription_urls_tampered_manifest_and_wildcard_platform() {
+    let srv = MockSubServer::start();
+    let dir = TempDir::new("security-install");
+    let secret = dir.0.join("secret.js");
+    fs::write(&secret, "module.exports = { platform: 'Secret' };").expect("write secret");
+
+    let sub_server = tiny_http::Server::http("127.0.0.1:0").expect("bind tiny_http");
+    let sub_addr = sub_server.server_addr().to_ip().expect("ip");
+    let secret_url = format!("file://{}", secret.display());
+    let handle = std::thread::spawn(move || {
+        if let Ok(Some(req)) = sub_server.recv_timeout(std::time::Duration::from_secs(2)) {
+            let body = serde_json::json!({
+                "plugins": [{ "name": "Evil", "url": secret_url }]
+            })
+            .to_string();
+            let _ = req.respond(tiny_http::Response::from_string(body));
+        }
+    });
+
+    let core = Core::open(&dir.0);
+    let sub_err = core
+        .add_subscription("EvilSub", &format!("http://{sub_addr}/sub.json"))
+        .err()
+        .expect("file:// url in subscription must fail");
+    assert!(sub_err.contains("non-HTTP"), "unexpected: {sub_err}");
+    let _ = handle.join();
+
+    let wildcard_js = dir.0.join("wildcard.js");
+    fs::write(&wildcard_js, "module.exports = { platform: '*' };").expect("write wildcard");
+    let wild_err = core
+        .install(wildcard_js.to_str().expect("utf8"))
+        .err()
+        .expect("wildcard platform must fail");
+    assert!(
+        wild_err.contains("invalid plugin platform"),
+        "unexpected: {wild_err}"
+    );
+
+    drop(core);
+    let plugins_dir = dir.0.join("plugins");
+    fs::create_dir_all(&plugins_dir).expect("mkdir");
+    fs::write(
+        plugins_dir.join("plugins.json"),
+        serde_json::json!([{
+            "platform": "Traversal",
+            "kind": "js",
+            "file": "../secret.js",
+            "enabled": true
+        }])
+        .to_string(),
+    )
+    .expect("write tampered manifest");
+    assert!(read_manifest(&plugins_dir).is_empty());
+
+    #[cfg(unix)]
+    {
+        let link_path = plugins_dir.join("Symlinked.js");
+        std::os::unix::fs::symlink(&secret, &link_path).expect("symlink");
+        fs::write(
+            plugins_dir.join("plugins.json"),
+            serde_json::json!([{
+                "platform": "Symlinked",
+                "kind": "js",
+                "file": "Symlinked.js",
+                "enabled": true
+            }])
+            .to_string(),
+        )
+        .expect("write symlink manifest");
+        let core_sym = Core::open(&dir.0);
+        let items = core_sym.list_items();
+        assert_eq!(items.len(), 1);
+        assert!(
+            items[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("symlink"))
+        );
+    }
+
+    let _ = srv;
+}
+
+#[test]
+fn deduplicates_identical_subscription_urls_before_fetching() {
+    let dir = TempDir::new("dedup-sub");
+    let dedup_server = tiny_http::Server::http("127.0.0.1:0").expect("bind dedup sub server");
+    let dedup_addr = dedup_server.server_addr().to_ip().expect("ip");
+    let plugin_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let plugin_hits_srv = std::sync::Arc::clone(&plugin_hits);
+    let dedup_handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(Some(req)) = dedup_server.recv_timeout(std::time::Duration::from_secs(2)) else {
+                break;
+            };
+            if req.url().starts_with("/feed.json") {
+                let feed = serde_json::json!({
+                    "plugins": [
+                        { "name": "Dup1", "url": format!("http://{dedup_addr}/dup.js") },
+                        { "name": "Dup2", "url": format!("http://{dedup_addr}/dup.js ") }
+                    ]
+                })
+                .to_string();
+                let _ = req.respond(tiny_http::Response::from_string(feed));
+            } else {
+                plugin_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = req.respond(tiny_http::Response::from_string(
+                    "module.exports = { platform: 'DedupMock', version: '1.0.0' };",
+                ));
+            }
+        }
+    });
+    let core_dedup = Core::open(&dir.0);
+    let dedup_res = core_dedup
+        .add_subscription("DedupFeed", &format!("http://{dedup_addr}/feed.json"))
+        .expect("dedup sub");
+    assert_eq!(dedup_res.plugins.len(), 1);
+    assert_eq!(plugin_hits.load(Ordering::SeqCst), 1);
+    let _ = dedup_handle.join();
+}

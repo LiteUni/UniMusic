@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock, mpmc, mpsc};
 use plugin_types::{HttpBatchRequest, HttpBatchResponse};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{batch_error, execute_batch_request};
+use crate::client::{batch_error, execute_batch_request, execute_fetch_request};
 
 static GLOBAL_POOL: OnceLock<FetchPool> = OnceLock::new();
 
@@ -89,9 +89,6 @@ impl FetchPool {
             .map_err(|_| "fetch pool shut down".to_owned())
     }
 
-    /// # Panics
-    ///
-    /// Panics only if an internal length check invariant fails
     #[must_use]
     pub fn execute_batch(
         &self,
@@ -99,17 +96,18 @@ impl FetchPool {
         allowed_hosts: Option<Vec<String>>,
     ) -> Vec<HttpBatchResponse> {
         let total = requests.len();
-        if total == 0 {
+        let mut iter = requests.into_iter();
+        let Some(first_req) = iter.next() else {
             return Vec::new();
-        }
+        };
         if total == 1 {
-            let req = requests.into_iter().next().expect("len checked");
-            return vec![execute_batch_request(req, allowed_hosts.as_deref())];
+            return vec![execute_batch_request(first_req, allowed_hosts.as_deref())];
         }
 
         let hosts_shared = allowed_hosts.map(Arc::new);
         let (done_tx, done_rx) = mpsc::channel::<(usize, HttpBatchResponse)>();
-        for (idx, req) in requests.into_iter().enumerate() {
+        for (offset, req) in iter.enumerate() {
+            let idx = offset + 1;
             let hosts = hosts_shared.clone();
             let tx = done_tx.clone();
             let send_res = self.tx.send(Box::new(move || {
@@ -125,7 +123,12 @@ impl FetchPool {
         }
         drop(done_tx);
 
+        // Execute one request on the caller thread so batching avoids extra queue hop and stalling
+        let first_resp =
+            execute_batch_request(first_req, hosts_shared.as_deref().map(Vec::as_slice));
+
         let mut slots: Vec<Option<HttpBatchResponse>> = vec![None; total];
+        slots[0] = Some(first_resp);
         for (idx, resp) in done_rx {
             if idx < total {
                 slots[idx] = Some(resp);
@@ -171,7 +174,7 @@ fn execute_fetch(req: FetchRequest) -> FetchResponse {
         timeout_ms: Some(req.timeout_ms.unwrap_or(2000)),
         follow_redirects: true,
     };
-    let resp = execute_batch_request(batch, None);
+    let resp = execute_fetch_request(batch);
     FetchResponse {
         status: resp.status,
         status_text: resp.status_text,

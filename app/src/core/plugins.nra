@@ -4,6 +4,7 @@ import * as U64 from "std/u64"
 import * as Ffi from "app/core/ffi"
 import * as Native from "app/native"
 import { PluginInfo, SubscriptionInfo, SubscriptionSyncResult, VarEntry } from "app/types"
+import * as Urls from "app/urls"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
 
@@ -25,18 +26,50 @@ export function listPlugins(
 }
 
 @trusted
-export function installPlugin(
+function sendPluginInstall(
   ui: Scope,
-  urlOrPath: string,
+  target: string,
   escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
 ) uses alloc {
   const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
     Ffi.decodePluginListReply(payload),
   ))
-  const cInput = Native.cstrOrEmpty(urlOrPath)
+  const cInput = Native.cstrOrEmpty(target)
   unsafe {
     Ffi.uc_plugin_install(U64.wrap(handlerId), CStrings.pointer(cInput))
   }
+}
+
+export function installPlugin(
+  ui: Scope,
+  urlOrPath: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses io, alloc {
+  if (Urls.hasDisallowedScheme(urlOrPath)) {
+    onDone(Err("invalid url"))
+    return
+  }
+  if (Urls.normalizeHttpUrl(urlOrPath) is Some(cleanUrl)) {
+    sendPluginInstall(ui, cleanUrl, onDone)
+    return
+  }
+  if (Urls.sanitizeLocalPath(urlOrPath) is Some(cleanPath)) {
+    sendPluginInstall(ui, cleanPath, onDone)
+    return
+  }
+  onDone(Err("invalid url"))
+}
+
+export function installPluginFromUrl(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses io, alloc {
+  if (Urls.normalizeHttpUrl(url) is Some(cleanUrl)) {
+    sendPluginInstall(ui, cleanUrl, onDone)
+    return
+  }
+  onDone(Err("invalid url"))
 }
 
 @trusted
@@ -177,12 +210,17 @@ export function addSubscription(
   name: string,
   url: string,
   escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
-) uses alloc {
+) uses io, alloc {
+  const cleanUrl = match (Urls.normalizeHttpUrl(url)) { Some(u) => u, None => "" }
+  if (cleanUrl == "") {
+    onDone(Err("请输入有效的 http:// 或 https:// 订阅地址"))
+    return
+  }
   const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
     Ffi.decodeSubscriptionSyncReply(payload),
   ))
   const cName = Native.cstrOrEmpty(name)
-  const cUrl = Native.cstrOrEmpty(url)
+  const cUrl = Native.cstrOrEmpty(cleanUrl)
   unsafe {
     Ffi.uc_subscription_add(U64.wrap(handlerId), CStrings.pointer(cName), CStrings.pointer(cUrl))
   }
@@ -206,11 +244,20 @@ export function syncSubscriptions(
   ui: Scope,
   url: string,
   escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
-) uses alloc {
+) uses io, alloc {
+  let targetUrl = url
+  if (url != "*") {
+    if (Urls.normalizeHttpUrl(url) is Some(cleanUrl)) {
+      targetUrl = cleanUrl
+    } else {
+      onDone(Err("请输入有效的 http:// 或 https:// 订阅地址"))
+      return
+    }
+  }
   const handlerId = Ui.registerOnceHandler(ui, (payload) => onDone(
     Ffi.decodeSubscriptionSyncReply(payload),
   ))
-  const cUrl = Native.cstrOrEmpty(url)
+  const cUrl = Native.cstrOrEmpty(targetUrl)
   unsafe {
     Ffi.uc_subscription_sync(U64.wrap(handlerId), CStrings.pointer(cUrl))
   }

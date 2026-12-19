@@ -6,6 +6,98 @@ import * as Format from "app/format"
 import * as AppI18n from "app/i18n"
 import { LOCAL_PLATFORM } from "app/types"
 
+const CORE_CHINESE_ERROR_RULES: Array<#[string, string]> = [
+  #["缓存上限不能为负数", "errors.cache_negative_limit"],
+  #["请输入歌单链接或歌单 ID", "errors.playlist_empty_input"],
+  #["当前没有支持导入外部歌单的已启用音源", "errors.playlist_no_importer"],
+  #["未能从该链接或 ID 解析出歌单曲目", "errors.playlist_no_tracks"],
+  #["无法获取该歌曲的下载链接", "errors.download_no_url"],
+  #["本地文件无需下载", "errors.download_local_file"],
+  #["目标地址返回的不是音频流", "errors.download_not_audio_stream"],
+  #["检测到订阅 JSON 清单，请点击「订阅管理」添加订阅", "errors.install_subscription_json"],
+  #["该插件没有可用的远程更新地址", "errors.plugin_no_update_url"],
+  #["目标地址返回了 HTML 网页而非插件或订阅源码", "errors.net_html_not_plugin"],
+  #["目标地址返回了网页而非音频文件", "errors.net_html_not_audio"],
+  #["音频文件超出大小限制", "errors.net_audio_too_large"],
+  #["音频文件为空", "errors.net_audio_empty"],
+  #["无效的订阅 JSON（缺少 plugins 数组）", "errors.sub_invalid_json"],
+  #["订阅清单中没有可用的插件地址", "errors.sub_no_plugin_urls"],
+  #["请输入以 http:// 或 https:// 开头的订阅 JSON 链接", "errors.sub_invalid_url_prefix"],
+  #["请输入有效的 http:// 或 https:// 订阅地址", "errors.sub_invalid_http_url"],
+  #["当前没有可同步的订阅源", "errors.sub_none_to_sync"],
+  #["检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件", "errors.plugin_lx_unsupported"],
+  #["本地文件不存在或已被移动", "player.local_missing"],
+]
+
+const FOLDED_ERROR_RULES: Array<#[Array<string>, string]> = [
+  #[["is disabled", "unknown plugin"], "errors.plugin_unavailable"],
+  #[["is not allowed", "err_host_not_allowed"], "errors.host_not_allowed"],
+  #[["proxy failed", "connect proxy", "proxy server"], "errors.proxy_failed"],
+  #[
+    ["connection refused", "os error 61", "os error 111", "econnrefused"],
+    "errors.connection_refused",
+  ],
+  #[
+    ["timed out", "timeout", "econnaborted", "etimedout", "execution interrupted"],
+    "errors.timeout",
+  ],
+  #[["certificate", "tls", "ssl", "handshake", "rustls", "webpki"], "errors.tls_failed"],
+  #[
+    [
+      "dns",
+      "failed to lookup",
+      "nodename nor servname",
+      "name or service not known",
+      "enotfound",
+      "network is unreachable",
+      "no route to host",
+      "os error 50",
+      "os error 51",
+      "connection reset",
+      "econnreset",
+      "broken pipe",
+      "unexpected eof",
+    ],
+    "errors.network_error",
+  ],
+]
+
+const POST_HTTP_ERROR_RULES: Array<#[Array<string>, string]> = [
+  #[["invalid url", "invalid media url"], "errors.invalid_url"],
+  #[
+    [
+      "invalid plugin json",
+      "invalid json",
+      "invalid raw item json",
+      "decode ",
+      "expected value",
+      "eof while parsing",
+      "missing field",
+      "invalid type",
+    ],
+    "errors.invalid_response",
+  ],
+  #[
+    [
+      "typeerror",
+      "referenceerror",
+      "syntaxerror",
+      "rangeerror",
+      "cannot read properties",
+      "undefined is not",
+      "not a function",
+      "wasm trap",
+      "unreachable executed",
+      "out of bounds memory",
+    ],
+    "errors.plugin_runtime",
+  ],
+  #[["permission denied", "os error 13"], "errors.permission_denied"],
+  #[["no space left", "os error 28"], "errors.disk_full"],
+  #[["no such file", "os error 2"], "errors.file_not_found"],
+  #[["playback failed", "playback error"], "errors.playback_failed"],
+]
+
 const CJK_MIN_CODE = 19968
 const CJK_MAX_CODE = 40959
 const MAX_RAW_SUMMARY_CHARS = 200
@@ -75,20 +167,22 @@ function stripBarePrefixes(text: string): string uses alloc {
 
 function stripTransportWrapper(text: string): string uses alloc {
   let clean = stripLeadingPrefix(text, "download track:")
+  let folded = Unicode.foldCase(clean)
   for (const verb of ["download http", "read response http", "read http"]) {
-    if (Str.startsWith(Unicode.foldCase(clean), verb)) {
+    if (Str.startsWith(folded, verb)) {
       if (Str.indexOf(clean, "://") is Some(schemeIdx)) {
         const afterScheme = Str.sliceFrom(clean, schemeIdx + 3)
         if (Str.indexOf(afterScheme, ": ") is Some(sepIdx)) {
           const tail = Str.trim(Str.sliceFrom(afterScheme, sepIdx + 2))
           if (tail != "") {
             clean = tail
+            folded = Unicode.foldCase(clean)
           }
         }
       }
     }
   }
-  if (Str.startsWith(Unicode.foldCase(clean), "wasm ")) {
+  if (Str.startsWith(folded, "wasm ")) {
     if (Str.indexOf(clean, "failed:") is Some(failIdx)) {
       const tail = Str.trim(Str.sliceFrom(clean, failIdx + 7))
       if (tail != "") {
@@ -141,9 +235,16 @@ function isJsStackFrameLine(line: string): bool uses alloc {
 }
 
 export function summarizeRawError(raw: string): string uses alloc {
-  const lines = match (Str.split(raw, "\n")) { Some(parts) => parts, None => [raw] }
+  const len = Str.length(raw)
+  let pos = 0
   let seenNonEmpty = false
-  for (const line of lines) {
+  while (pos < len) {
+    let end = pos
+    while (end < len && Str.byteAt(raw, end) != 10) {
+      end = end + 1
+    }
+    const line = match (Str.slice(raw, pos, end)) { Some(s) => s, None => "" }
+    pos = end + 1
     const trimmed = Str.trim(line)
     if (trimmed == "") {
       continue
@@ -164,32 +265,7 @@ export function summarizeRawError(raw: string): string uses alloc {
 }
 
 function matchCoreChineseError(clean: string): Option<string> {
-  const rules: Array<#[string, string]> = [
-    #["缓存上限不能为负数", "errors.cache_negative_limit"],
-    #["请输入歌单链接或歌单 ID", "errors.playlist_empty_input"],
-    #["当前没有支持导入外部歌单的已启用音源", "errors.playlist_no_importer"],
-    #["未能从该链接或 ID 解析出歌单曲目", "errors.playlist_no_tracks"],
-    #["无法获取该歌曲的下载链接", "errors.download_no_url"],
-    #["本地文件无需下载", "errors.download_local_file"],
-    #["目标地址返回的不是音频流", "errors.download_not_audio_stream"],
-    #["检测到订阅 JSON 清单，请点击「订阅管理」添加订阅", "errors.install_subscription_json"],
-    #["该插件没有可用的远程更新地址", "errors.plugin_no_update_url"],
-    #["目标地址返回了 HTML 网页而非插件或订阅源码", "errors.net_html_not_plugin"],
-    #["目标地址返回了网页而非音频文件", "errors.net_html_not_audio"],
-    #["音频文件超出大小限制", "errors.net_audio_too_large"],
-    #["音频文件为空", "errors.net_audio_empty"],
-    #["无效的订阅 JSON（缺少 plugins 数组）", "errors.sub_invalid_json"],
-    #["订阅清单中没有可用的插件地址", "errors.sub_no_plugin_urls"],
-    #["请输入以 http:// 或 https:// 开头的订阅 JSON 链接", "errors.sub_invalid_url_prefix"],
-    #["请输入有效的 http:// 或 https:// 订阅地址", "errors.sub_invalid_http_url"],
-    #["当前没有可同步的订阅源", "errors.sub_none_to_sync"],
-    #[
-      "检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件",
-      "errors.plugin_lx_unsupported",
-    ],
-    #["本地文件不存在或已被移动", "player.local_missing"],
-  ]
-  for (const #[needle, key] of rules) {
+  for (const #[needle, key] of CORE_CHINESE_ERROR_RULES) {
     if (Str.contains(clean, needle)) {
       return Some(key)
     }
@@ -227,76 +303,11 @@ function matchAnyRule(haystack: string, rules: Array<#[Array<string>, string]>):
 }
 
 function matchFoldedRule(folded: string): Option<string> {
-  return matchAnyRule(folded, [
-    #[["is disabled", "unknown plugin"], "errors.plugin_unavailable"],
-    #[["is not allowed", "err_host_not_allowed"], "errors.host_not_allowed"],
-    #[["proxy failed", "connect proxy", "proxy server"], "errors.proxy_failed"],
-    #[
-      ["connection refused", "os error 61", "os error 111", "econnrefused"],
-      "errors.connection_refused",
-    ],
-    #[
-      ["timed out", "timeout", "econnaborted", "etimedout", "execution interrupted"],
-      "errors.timeout",
-    ],
-    #[["certificate", "tls", "ssl", "handshake", "rustls", "webpki"], "errors.tls_failed"],
-    #[
-      [
-        "dns",
-        "failed to lookup",
-        "nodename nor servname",
-        "name or service not known",
-        "enotfound",
-        "network is unreachable",
-        "no route to host",
-        "os error 50",
-        "os error 51",
-        "connection reset",
-        "econnreset",
-        "broken pipe",
-        "unexpected eof",
-      ],
-      "errors.network_error",
-    ],
-  ])
+  return matchAnyRule(folded, FOLDED_ERROR_RULES)
 }
 
 function matchPostHttpRule(folded: string): Option<string> {
-  return matchAnyRule(folded, [
-    #[["invalid url", "invalid media url"], "errors.invalid_url"],
-    #[
-      [
-        "invalid plugin json",
-        "invalid json",
-        "invalid raw item json",
-        "decode ",
-        "expected value",
-        "eof while parsing",
-        "missing field",
-        "invalid type",
-      ],
-      "errors.invalid_response",
-    ],
-    #[
-      [
-        "typeerror",
-        "referenceerror",
-        "syntaxerror",
-        "rangeerror",
-        "cannot read properties",
-        "undefined is not",
-        "not a function",
-        "wasm trap",
-        "unreachable executed",
-        "out of bounds memory",
-      ],
-      "errors.plugin_runtime",
-    ],
-    #[["permission denied", "os error 13"], "errors.permission_denied"],
-    #[["no space left", "os error 28"], "errors.disk_full"],
-    #[["no such file", "os error 2"], "errors.file_not_found"],
-    #[["playback failed", "playback error"], "errors.playback_failed"],
-  ])
+  return matchAnyRule(folded, POST_HTTP_ERROR_RULES)
 }
 
 function classifyError(rawClean: string, locale: string): string uses alloc {

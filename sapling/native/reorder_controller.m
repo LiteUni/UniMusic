@@ -72,15 +72,18 @@ static void AnimateDragLanding(CALayer *floating, NSRect targetFrame, void (^com
     [self.floatingLayer removeFromSuperlayer];
     self.floatingLayer = nil;
   }
-  for (NSView *row in rows) {
-    row.alphaValue = 1.0;
-    if (row.layer != nil) {
-      [row.layer removeAnimationForKey:@"saplingReorderShift"];
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      row.layer.transform = CATransform3DIdentity;
-      [CATransaction commit];
+  if (self.hasAppliedRowVisuals) {
+    for (NSView *row in rows) {
+      row.alphaValue = 1.0;
+      if (row.layer != nil) {
+        [row.layer removeAnimationForKey:@"saplingReorderShift"];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        row.layer.transform = CATransform3DIdentity;
+        [CATransaction commit];
+      }
     }
+    self.hasAppliedRowVisuals = NO;
   }
   self.dragFromIndex = -1;
   self.dragToIndex = -1;
@@ -109,6 +112,7 @@ static void AnimateDragLanding(CALayer *floating, NSRect targetFrame, void (^com
   }
   if (!self.dragging && fabs(pt.y - self.dragStartY) > 4.0) {
     self.dragging = YES;
+    self.hasAppliedRowVisuals = YES;
     host.wantsLayer = YES;
     if (fluidHoverLayer != nil) {
       [CATransaction begin];

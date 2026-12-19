@@ -10,23 +10,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use extism::CompiledPlugin;
 pub use plugin_http::{FetchPool, global_fetch_pool};
 use plugin_types::lookup_method_pair;
 pub use plugin_types::{
     LyricResponse, MediaSourceResponse, PluginMeta, SearchResponse, UserVariableDef,
 };
+use serde::Serialize;
 
-use abi::{
-    adapt_search_type_to_sheet, normalize_args_payload, resolve_export_name,
-    should_adapt_playlist_to_sheet,
-};
+use abi::{adapt_search_type_to_sheet, normalize_args_payload, resolve_export_name};
 use host_fns::WasmSharedState;
-use runtime::{WasmRuntime, compile_runtime};
+use runtime::{WasmRuntime, build_runtime_generation, compile_plugin_module};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_WASM_BINARY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_WASM_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct WasmPlugin {
-    wasm_bytes: Vec<u8>,
+    compiled: Arc<CompiledPlugin>,
     host_override: Option<Vec<String>>,
     timeout: Duration,
     shared: Arc<WasmSharedState>,
@@ -73,19 +74,25 @@ impl WasmPlugin {
         fetch_pool: FetchPool,
         timeout: Duration,
     ) -> Result<Self, String> {
-        let wasm_bytes = wasm.to_vec();
+        if wasm.len() > MAX_WASM_BINARY_BYTES {
+            return Err(format!(
+                "WASM binary exceeds maximum {MAX_WASM_BINARY_BYTES} bytes"
+            ));
+        }
+        let effective_timeout = timeout.max(Duration::from_millis(1));
         let shared = Arc::new(WasmSharedState::new(fetch_pool));
-        let runtime = compile_runtime(
-            &wasm_bytes,
+        let compiled = compile_plugin_module(wasm, effective_timeout, &shared)?;
+        let runtime = build_runtime_generation(
+            &compiled,
             vars,
             granted_hosts.as_deref(),
-            timeout,
+            effective_timeout,
             &shared,
         )?;
         Ok(Self {
-            wasm_bytes,
+            compiled,
             host_override: granted_hosts,
-            timeout,
+            timeout: effective_timeout,
             shared,
             runtime: RwLock::new(runtime),
         })
@@ -103,6 +110,13 @@ impl WasmPlugin {
             .clone()
     }
 
+    pub(crate) fn platform(&self) -> Result<String, String> {
+        self.runtime
+            .read()
+            .map_err(|_| "wasm runtime lock poisoned".to_owned())
+            .map(|guard| guard.meta.platform.clone())
+    }
+
     /// # Panics
     ///
     /// Panics if the internal runtime lock is poisoned
@@ -117,10 +131,10 @@ impl WasmPlugin {
 
     /// # Errors
     ///
-    /// Returns an error if recompilation with new variables fails or the runtime lock is poisoned
+    /// Returns an error if updating configuration or `info()` fails or the runtime lock is poisoned
     pub fn set_user_variables(&self, vars: HashMap<String, String>) -> Result<(), String> {
-        let next_runtime = compile_runtime(
-            &self.wasm_bytes,
+        let next_runtime = build_runtime_generation(
+            &self.compiled,
             vars,
             self.host_override.as_deref(),
             self.timeout,
@@ -135,6 +149,71 @@ impl WasmPlugin {
         Ok(())
     }
 
+    pub(crate) fn call_serialized<S: Serialize + ?Sized>(
+        &self,
+        name: &str,
+        payload: &S,
+    ) -> Result<serde_json::Value, String> {
+        let input_bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+        self.execute_encoded(name, input_bytes)
+    }
+
+    fn execute_encoded(
+        &self,
+        name: &str,
+        input_bytes: Vec<u8>,
+    ) -> Result<serde_json::Value, String> {
+        let pool = self
+            .runtime
+            .read()
+            .map_err(|_| "wasm runtime lock poisoned".to_owned())?
+            .pool
+            .clone();
+
+        let (export_name, output_bytes) = {
+            let mut handle = pool
+                .get(self.timeout)
+                .map_err(|e| format!("acquire wasm instance: {e}"))?
+                .ok_or_else(|| format!("timed out waiting for wasm instance in {name}()"))?;
+
+            let Some(export_name) = resolve_export_name(&handle, name) else {
+                drop(input_bytes);
+                drop(handle);
+                if lookup_method_pair(name).is_some() {
+                    if name == "search" {
+                        return Ok(serde_json::json!({ "isEnd": true, "data": [] }));
+                    }
+                    return Ok(serde_json::Value::Null);
+                }
+                return Err(format!("wasm export {name}() does not exist"));
+            };
+
+            let output_bytes: Vec<u8> =
+                match handle.call(export_name.as_ref(), input_bytes.as_slice()) {
+                    Ok(bytes) => {
+                        drop(input_bytes);
+                        bytes
+                    }
+                    Err(err) => {
+                        handle.mark_tainted();
+                        return Err(format!("wasm {export_name}() failed: {err:#}"));
+                    }
+                };
+            (export_name, output_bytes)
+        };
+
+        if output_bytes.len() > MAX_WASM_OUTPUT_BYTES {
+            return Err(format!(
+                "wasm {export_name}() output exceeds maximum {MAX_WASM_OUTPUT_BYTES} bytes"
+            ));
+        }
+        if output_bytes.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&output_bytes)
+            .map_err(|e| format!("invalid JSON from wasm {export_name}(): {e}"))
+    }
+
     /// # Errors
     ///
     /// Returns an error if acquiring an instance, invoking the export, or decoding JSON fails
@@ -143,47 +222,19 @@ impl WasmPlugin {
         name: &str,
         json: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let (pool, timeout, search_types) = {
-            let guard = self
+        let mut payload = normalize_args_payload(name, json);
+        if name == "search" {
+            let adapt_sheet = self
                 .runtime
                 .read()
-                .map_err(|_| "wasm runtime lock poisoned".to_owned())?;
-            (
-                guard.pool.clone(),
-                self.timeout,
-                guard.meta.supported_search_type.clone(),
-            )
-        };
-
-        let mut handle = pool
-            .get(timeout)
-            .map_err(|e| format!("acquire wasm instance: {e:#}"))?
-            .ok_or_else(|| format!("timed out waiting for wasm instance in {name}()"))?;
-
-        let Some(export_name) = resolve_export_name(&handle, name) else {
-            if lookup_method_pair(name).is_some() {
-                if name == "search" {
-                    return Ok(serde_json::json!({ "isEnd": true, "data": [] }));
-                }
-                return Ok(serde_json::Value::Null);
+                .map_err(|_| "wasm runtime lock poisoned".to_owned())?
+                .adapt_playlist_to_sheet;
+            if adapt_sheet {
+                adapt_search_type_to_sheet(&mut payload);
             }
-            return Err(format!("wasm export {name}() does not exist"));
-        };
-
-        let mut payload = normalize_args_payload(name, json);
-        if name == "search" && should_adapt_playlist_to_sheet(search_types.as_deref()) {
-            adapt_search_type_to_sheet(&mut payload);
         }
-
         let input_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-        let output_bytes: Vec<u8> = handle
-            .call(&export_name, input_bytes.as_slice())
-            .map_err(|e| format!("wasm {export_name}() failed: {e:#}"))?;
-
-        if output_bytes.is_empty() {
-            return Ok(serde_json::Value::Null);
-        }
-        serde_json::from_slice(&output_bytes)
-            .map_err(|e| format!("invalid JSON from wasm {export_name}(): {e}"))
+        drop(payload);
+        self.execute_encoded(name, input_bytes)
     }
 }

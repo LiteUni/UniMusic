@@ -68,6 +68,12 @@ export function installPlugin(state: AppState, urlOrPath: string) uses io, alloc
   Core.installPlugin(state.scope, urlOrPath, (res) => finishBusyPluginsOp(st, res))
 }
 
+export function installPluginFromUrl(state: AppState, url: string) uses io, alloc {
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_installing"))
+  const st = copy(state)
+  Core.installPluginFromUrl(state.scope, url, (res) => finishBusyPluginsOp(st, res))
+}
+
 export function updatePlugin(state: AppState, platform: string) uses io, alloc {
   state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_updating"))
   const st = copy(state)

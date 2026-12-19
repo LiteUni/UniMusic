@@ -55,16 +55,56 @@ where
 
 #[must_use]
 pub fn extract_host(raw_url: &str) -> Option<String> {
-    let rest = raw_url
-        .split_once("://")
-        .map_or(raw_url, |(_, after)| after);
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+    {
+        return None;
+    }
+
+    let rest = if let Some((scheme, after)) = trimmed.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        after
+    } else {
+        trimmed
+    };
+
     let authority = rest.split(['/', '?', '#']).next()?;
-    let hostport = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, right)| right);
-    let host = hostport.strip_prefix('[').map_or_else(
-        || hostport.split(':').next(),
-        |inner| inner.split(']').next(),
-    )?;
-    (!host.is_empty()).then(|| host.to_owned())
+    let hostport = if trimmed.contains("://") {
+        authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, right)| right)
+    } else {
+        if authority.contains('@') {
+            return None;
+        }
+        authority
+    };
+
+    let host = if let Some(inner) = hostport.strip_prefix('[') {
+        let (addr, suffix) = inner.split_once(']')?;
+        if !suffix.is_empty() {
+            let port = suffix.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        addr
+    } else if let Some((name, port)) = hostport.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        name
+    } else {
+        hostport
+    };
+
+    if host.is_empty() || host.contains(['[', ']', ':']) && !hostport.starts_with('[') {
+        return None;
+    }
+    Some(host.to_owned())
 }

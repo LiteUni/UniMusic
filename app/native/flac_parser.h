@@ -3,9 +3,15 @@
 
 #import <Foundation/Foundation.h>
 
-BOOL UNIParseFlacFile(NSString *filePath, NSString **outTitle, NSString **outArtist,
-                      NSString **outAlbum, NSString **outLyric, NSData **outArtData,
-                      NSInteger *outDuration);
+typedef NS_ENUM(NSInteger, UNIFlacParseStatus) {
+  UNIFlacParseStatusNotFlac = 0,
+  UNIFlacParseStatusComplete = 1,
+  UNIFlacParseStatusIncomplete = 2,
+};
+
+UNIFlacParseStatus UNIParseFlacFile(NSString *filePath, NSString **outTitle, NSString **outArtist,
+                                    NSString **outAlbum, NSString **outLyric, NSData **outArtData,
+                                    NSInteger *outDuration);
 BOOL UNISaveArtworkThumbnail(NSData *artData, NSString *artPath);
 void UNIExtractStemFallback(NSString *filePath, NSString **ioTitle, NSString **ioArtist);
 

@@ -7,14 +7,15 @@ import * as heNamespace from 'he'
 import * as pakoNamespace from 'pako'
 import qs from 'qs'
 import { createPluginAxios } from '../http/axios-adapter.ts'
+import { objectCreate, objectFreeze, objectHasOwn } from './primordials.ts'
 
 export type PluginRequire = (moduleName: string) => unknown
 
-const webdavStub = {
+const webdavStub = objectFreeze({
   createClient(): never {
     throw new Error('webdav is not supported in UniMusic')
   },
-}
+})
 
 function withDefaultExport(namespaceObject: Record<string, unknown>): Record<string, unknown> {
   const cloned: Record<string, unknown> = { ...namespaceObject }
@@ -22,33 +23,44 @@ function withDefaultExport(namespaceObject: Record<string, unknown>): Record<str
   return cloned
 }
 
-const sharedModules: Record<string, unknown> = {
-  buffer: withDefaultExport(bufferNamespace),
-  cheerio: withDefaultExport(cheerioNamespace),
-  'crypto-js': cryptoJs,
-  dayjs,
-  'big-integer': bigInt,
-  pako: withDefaultExport(pakoNamespace),
-  qs,
-  he: withDefaultExport(heNamespace),
-  webdav: webdavStub,
+function attachDefaultOnce<T extends object>(target: T): T {
+  if (!('default' in target) && Object.isExtensible(target)) {
+    ;(target as Record<string, unknown>).default = target
+  }
+  return target
 }
 
+const dayjsExport = attachDefaultOnce(dayjs)
+const bigIntExport = attachDefaultOnce(bigInt)
+
+const moduleFactories = objectCreate(null) as Record<string, () => unknown>
+moduleFactories.buffer = () => withDefaultExport(bufferNamespace)
+moduleFactories.cheerio = () => withDefaultExport(cheerioNamespace)
+moduleFactories['crypto-js'] = () => withDefaultExport(cryptoJs)
+moduleFactories.dayjs = () => dayjsExport
+moduleFactories['big-integer'] = () => bigIntExport
+moduleFactories.pako = () => withDefaultExport(pakoNamespace)
+moduleFactories.qs = () => withDefaultExport(qs)
+moduleFactories.he = () => withDefaultExport(heNamespace)
+moduleFactories.webdav = () => webdavStub
+moduleFactories.axios = () => attachDefaultOnce(createPluginAxios())
+
 export function createPluginRequire(): PluginRequire {
-  const modules: Record<string, unknown> = { ...sharedModules, axios: createPluginAxios() }
+  const cache = objectCreate(null) as Record<string, unknown>
+
   return function pluginRequire(moduleName: string): unknown {
-    if (!Object.hasOwn(modules, moduleName)) {
-      throw new Error(`Cannot find module '${moduleName}'`)
+    if (typeof moduleName !== 'string' || !objectHasOwn(moduleFactories, moduleName)) {
+      throw new Error(`Cannot find module '${String(moduleName)}'`)
     }
-    const moduleValue = modules[moduleName]
-    if (
-      moduleValue !== null &&
-      (typeof moduleValue === 'object' || typeof moduleValue === 'function') &&
-      !('default' in moduleValue) &&
-      Object.isExtensible(moduleValue)
-    ) {
-      ;(moduleValue as Record<string, unknown>).default = moduleValue
+    if (objectHasOwn(cache, moduleName)) {
+      return cache[moduleName]
     }
-    return moduleValue
+    const factory = moduleFactories[moduleName]
+    if (factory === undefined) {
+      throw new Error(`Cannot find module '${String(moduleName)}'`)
+    }
+    const loaded = factory()
+    cache[moduleName] = loaded
+    return loaded
   }
 }

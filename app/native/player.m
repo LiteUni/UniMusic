@@ -2,14 +2,24 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <ImageIO/ImageIO.h>
 #import <MediaPlayer/MediaPlayer.h>
+#include <fcntl.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #import "sapling_bridge.h"
 
 static const void *const kItemStatusContext = (const void *)&kItemStatusContext;
+static const double kMaxValidSeconds = 86400.0 * 365.0;
+static const NSUInteger kMaxArtworkBytes = 16UL * 1024UL * 1024UL;
+static const uint64_t kMaxArtworkPixels = 64000000ULL;
+static const double kMaxArtworkDim = 16384.0;
+static const CGFloat kNowPlayingArtworkMaxPx = 600.0;
 
 static NSString *SafeUTF8String(const char *str) {
   if (str == NULL) {
@@ -24,10 +34,222 @@ static double ValidSeconds(CMTime time) {
     return 0.0;
   }
   double secs = CMTimeGetSeconds(time);
-  return (isfinite(secs) && secs > 0.0) ? secs : 0.0;
+  if (!isfinite(secs) || secs <= 0.0) {
+    return 0.0;
+  }
+  return secs > kMaxValidSeconds ? kMaxValidSeconds : secs;
 }
 
-@interface UniPlayerController : NSObject
+static BOOL IsHTTPURL(NSURL *url) {
+  if (url == nil || url.host.length == 0) {
+    return NO;
+  }
+  NSString *scheme = url.scheme.lowercaseString;
+  return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+}
+
+static NSImage *DecodeBoundedArtworkSource(CGImageSourceRef src) {
+  if (src == NULL || CGImageSourceGetCount(src) == 0) {
+    return nil;
+  }
+  CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+  if (props == NULL) {
+    return nil;
+  }
+  NSDictionary *dict = CFBridgingRelease(props);
+  NSNumber *wNum = dict[(id)kCGImagePropertyPixelWidth];
+  NSNumber *hNum = dict[(id)kCGImagePropertyPixelHeight];
+  if (![wNum isKindOfClass:[NSNumber class]] || ![hNum isKindOfClass:[NSNumber class]]) {
+    return nil;
+  }
+  double w = wNum.doubleValue;
+  double h = hNum.doubleValue;
+  if (!isfinite(w) || !isfinite(h) || w <= 0.0 || h <= 0.0 || w > kMaxArtworkDim ||
+      h > kMaxArtworkDim || ((uint64_t)w * (uint64_t)h) > kMaxArtworkPixels) {
+    return nil;
+  }
+  NSDictionary *opts = @{
+    (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+    (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+    (id)kCGImageSourceThumbnailMaxPixelSize : @(kNowPlayingArtworkMaxPx),
+    (id)kCGImageSourceShouldCacheImmediately : @YES,
+  };
+  CGImageRef cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+  if (cgImg == NULL) {
+    return nil;
+  }
+  NSSize size = NSMakeSize((CGFloat)CGImageGetWidth(cgImg), (CGFloat)CGImageGetHeight(cgImg));
+  if (size.width <= 0.0 || size.height <= 0.0) {
+    CGImageRelease(cgImg);
+    return nil;
+  }
+  NSImage *img = [[NSImage alloc] initWithCGImage:cgImg size:size];
+  CGImageRelease(cgImg);
+  return img;
+}
+
+static NSImage *DecodeArtworkData(NSData *data) {
+  if (data.length == 0) {
+    return nil;
+  }
+  NSDictionary *opts = @{(id)kCGImageSourceShouldCache : @NO};
+  CGImageSourceRef src =
+      CGImageSourceCreateWithData((__bridge CFDataRef)data, (__bridge CFDictionaryRef)opts);
+  if (src == NULL) {
+    return nil;
+  }
+  NSImage *img = DecodeBoundedArtworkSource(src);
+  CFRelease(src);
+  return img;
+}
+
+static NSImage *DecodeArtworkFile(NSString *path) {
+  if (path.length == 0) {
+    return nil;
+  }
+  int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    return nil;
+  }
+  struct stat st;
+  BOOL isReg = (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+                (uint64_t)st.st_size <= kMaxArtworkBytes);
+  close(fd);
+  if (!isReg) {
+    return nil;
+  }
+  NSURL *url = [NSURL fileURLWithPath:path];
+  NSDictionary *opts = @{(id)kCGImageSourceShouldCache : @NO};
+  CGImageSourceRef src =
+      CGImageSourceCreateWithURL((__bridge CFURLRef)url, (__bridge CFDictionaryRef)opts);
+  if (src == NULL) {
+    return nil;
+  }
+  NSImage *img = DecodeBoundedArtworkSource(src);
+  CFRelease(src);
+  return img;
+}
+
+@interface UniArtworkDownloadEntry : NSObject
+@property(nonatomic, strong) NSMutableData *buffer;
+@property(nonatomic, copy) void (^completion)(NSData *data);
+@end
+
+@implementation UniArtworkDownloadEntry
+@end
+
+@interface UniArtworkSession : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic, strong) NSURLSession *session;
+@property(nonatomic, strong) NSOperationQueue *delegateQueue;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UniArtworkDownloadEntry *> *entries;
++ (instancetype)shared;
+- (NSURLSessionDataTask *)fetchURL:(NSURL *)url completion:(void (^)(NSData *data))completion;
+@end
+
+@implementation UniArtworkSession
++ (instancetype)shared {
+  static UniArtworkSession *instance = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    instance = [[UniArtworkSession alloc] init];
+  });
+  return instance;
+}
+
+- (instancetype)init {
+  self = [super init];
+  if (self != nil) {
+    _delegateQueue = [[NSOperationQueue alloc] init];
+    _delegateQueue.maxConcurrentOperationCount = 1;
+    _entries = [[NSMutableDictionary alloc] init];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    cfg.timeoutIntervalForRequest = 15.0;
+    cfg.timeoutIntervalForResource = 30.0;
+    cfg.HTTPMaximumConnectionsPerHost = 4;
+    _session = [NSURLSession sessionWithConfiguration:cfg
+                                             delegate:self
+                                        delegateQueue:_delegateQueue];
+  }
+  return self;
+}
+
+- (NSURLSessionDataTask *)fetchURL:(NSURL *)url completion:(void (^)(NSData *data))completion {
+  if (!IsHTTPURL(url)) {
+    return nil;
+  }
+  NSURLSessionDataTask *task = [self.session dataTaskWithURL:url];
+  NSNumber *key = @(task.taskIdentifier);
+  UniArtworkDownloadEntry *entry = [[UniArtworkDownloadEntry alloc] init];
+  entry.completion = completion;
+  [self.delegateQueue addOperationWithBlock:^{
+    self.entries[key] = entry;
+    [task resume];
+  }];
+  return task;
+}
+
+- (void)URLSession:(NSURLSession *)session
+              dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveResponse:(NSURLResponse *)response
+     completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+  (void)session;
+  UniArtworkDownloadEntry *entry = self.entries[@(dataTask.taskIdentifier)];
+  if (entry == nil || ![response isKindOfClass:[NSHTTPURLResponse class]]) {
+    completionHandler(NSURLSessionResponseCancel);
+    return;
+  }
+  NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+  if (http.statusCode < 200 || http.statusCode >= 300 ||
+      response.expectedContentLength > (int64_t)kMaxArtworkBytes) {
+    completionHandler(NSURLSessionResponseCancel);
+    return;
+  }
+  NSUInteger cap =
+      response.expectedContentLength > 0 ? (NSUInteger)response.expectedContentLength : 0;
+  entry.buffer = [NSMutableData dataWithCapacity:cap];
+  completionHandler(NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+  (void)session;
+  UniArtworkDownloadEntry *entry = self.entries[@(dataTask.taskIdentifier)];
+  if (entry == nil || entry.buffer == nil) {
+    return;
+  }
+  if (data.length > kMaxArtworkBytes - entry.buffer.length) {
+    entry.buffer = nil;
+    [dataTask cancel];
+    return;
+  }
+  [entry.buffer appendData:data];
+}
+
+- (void)URLSession:(NSURLSession *)session
+                    task:(NSURLSessionTask *)task
+    didCompleteWithError:(NSError *)error {
+  (void)session;
+  NSNumber *key = @(task.taskIdentifier);
+  UniArtworkDownloadEntry *entry = self.entries[key];
+  [self.entries removeObjectForKey:key];
+  if (entry == nil || error != nil || entry.buffer.length == 0 || entry.completion == nil) {
+    return;
+  }
+  NSData *data = entry.buffer;
+  entry.buffer = nil;
+  void (^completion)(NSData *) = entry.completion;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    completion(data);
+  });
+}
+@end
+
+@interface UniPlayerController : NSObject {
+ @public
+  _Atomic uint64_t _artworkGen;
+  _Atomic uint64_t _playbackGen;
+}
 @property(nonatomic, strong) AVPlayer *player;
 @property(nonatomic, strong) AVPlayerItem *currentItem;
 @property(nonatomic, strong) id timeObserver;
@@ -35,9 +257,14 @@ static double ValidSeconds(CMTime time) {
 @property(nonatomic, assign) BOOL remoteInstalled;
 @property(nonatomic, copy) NSString *artworkURL;
 @property(nonatomic, strong) MPMediaItemArtwork *artworkObj;
+@property(nonatomic, strong) NSURLSessionDataTask *activeArtTask;
 @property(nonatomic, assign) float volume;
 @property(nonatomic, assign) int64_t lastTickPosMs;
 @property(nonatomic, assign) int64_t lastTickDurMs;
+@property(nonatomic, assign) BOOL seekInFlight;
+@property(nonatomic, assign) BOOL hasPendingSeek;
+@property(nonatomic, assign) double pendingSeekSeconds;
+@property(nonatomic, assign) uint64_t seekGen;
 @end
 
 @implementation UniPlayerController
@@ -62,6 +289,8 @@ static double ValidSeconds(CMTime time) {
 }
 
 - (void)dealloc {
+  [_activeArtTask cancel];
+  _activeArtTask = nil;
   [self detachCurrentItem];
   if (_player != nil && _timeObserver != nil) {
     [_player removeTimeObserver:_timeObserver];
@@ -82,33 +311,44 @@ static double ValidSeconds(CMTime time) {
   SPLPostEvent(self.handler, str.UTF8String);
 }
 
+- (uint64_t)bumpArtworkGen {
+  return atomic_fetch_add(&_artworkGen, 1ULL) + 1ULL;
+}
+
+- (uint64_t)currentArtworkGen {
+  return atomic_load(&_artworkGen);
+}
+
+- (uint64_t)bumpPlaybackGen {
+  return atomic_fetch_add(&_playbackGen, 1ULL) + 1ULL;
+}
+
+- (uint64_t)currentPlaybackGen {
+  return atomic_load(&_playbackGen);
+}
+
 - (void)detachCurrentItem {
+  [self bumpPlaybackGen];
+  self.seekGen++;
+  self.seekInFlight = NO;
+  self.hasPendingSeek = NO;
+  self.lastTickPosMs = -1;
+  self.lastTickDurMs = -1;
   if (self.currentItem == nil) {
     return;
   }
-  [self.currentItem removeObserver:self forKeyPath:@"status" context:(void *)kItemStatusContext];
-  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-  [center removeObserver:self
-                    name:AVPlayerItemDidPlayToEndTimeNotification
-                  object:self.currentItem];
-  [center removeObserver:self
-                    name:AVPlayerItemFailedToPlayToEndTimeNotification
-                  object:self.currentItem];
+  AVPlayerItem *oldItem = self.currentItem;
   self.currentItem = nil;
-  self.lastTickPosMs = -1;
-  self.lastTickDurMs = -1;
+  [oldItem removeObserver:self forKeyPath:@"status" context:(void *)kItemStatusContext];
+  NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+  [center removeObserver:self name:AVPlayerItemDidPlayToEndTimeNotification object:oldItem];
+  [center removeObserver:self name:AVPlayerItemFailedToPlayToEndTimeNotification object:oldItem];
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath
-                      ofObject:(id)object
-                        change:(NSDictionary *)change
-                       context:(void *)context {
-  (void)keyPath;
-  (void)change;
-  if (context != kItemStatusContext || object != self.currentItem) {
+- (void)handleStatusForItem:(AVPlayerItem *)item gen:(uint64_t)gen {
+  if (item == nil || item != self.currentItem || [self currentPlaybackGen] != gen) {
     return;
   }
-  AVPlayerItem *item = (AVPlayerItem *)object;
   if (item.status == AVPlayerItemStatusReadyToPlay) {
     [self postJSON:@{@"kind" : @"ready", @"duration" : @(ValidSeconds(item.duration))}];
   } else if (item.status == AVPlayerItemStatusFailed) {
@@ -117,19 +357,75 @@ static double ValidSeconds(CMTime time) {
   }
 }
 
-- (void)onItemEnded:(NSNotification *)note {
-  if (note.object == self.currentItem) {
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+  if (context != kItemStatusContext) {
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+    return;
+  }
+  AVPlayerItem *item = [object isKindOfClass:[AVPlayerItem class]] ? (AVPlayerItem *)object : nil;
+  if (item == nil) {
+    return;
+  }
+  uint64_t gen = [self currentPlaybackGen];
+  if (![NSThread isMainThread]) {
+    __weak UniPlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weakSelf handleStatusForItem:item gen:gen];
+    });
+    return;
+  }
+  [self handleStatusForItem:item gen:gen];
+}
+
+- (void)handleItemEnded:(AVPlayerItem *)item gen:(uint64_t)gen {
+  if (item != nil && item == self.currentItem && [self currentPlaybackGen] == gen) {
     [self postJSON:@{@"kind" : @"ended"}];
   }
 }
 
-- (void)onItemFailed:(NSNotification *)note {
-  if (note.object != self.currentItem) {
+- (void)handleItemFailed:(AVPlayerItem *)item gen:(uint64_t)gen message:(NSString *)desc {
+  if (item != nil && item == self.currentItem && [self currentPlaybackGen] == gen) {
+    [self postJSON:@{@"kind" : @"failed", @"message" : (desc != nil ? desc : @"Playback error")}];
+  }
+}
+
+- (void)onItemEnded:(NSNotification *)note {
+  AVPlayerItem *item =
+      [note.object isKindOfClass:[AVPlayerItem class]] ? (AVPlayerItem *)note.object : nil;
+  if (item == nil) {
     return;
   }
+  uint64_t gen = [self currentPlaybackGen];
+  if (![NSThread isMainThread]) {
+    __weak UniPlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weakSelf handleItemEnded:item gen:gen];
+    });
+    return;
+  }
+  [self handleItemEnded:item gen:gen];
+}
+
+- (void)onItemFailed:(NSNotification *)note {
+  AVPlayerItem *item =
+      [note.object isKindOfClass:[AVPlayerItem class]] ? (AVPlayerItem *)note.object : nil;
+  if (item == nil) {
+    return;
+  }
+  uint64_t gen = [self currentPlaybackGen];
   NSError *err = note.userInfo[AVPlayerItemFailedToPlayToEndTimeErrorKey];
   NSString *desc = err.localizedDescription;
-  [self postJSON:@{@"kind" : @"failed", @"message" : (desc != nil ? desc : @"Playback error")}];
+  if (![NSThread isMainThread]) {
+    __weak UniPlayerController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [weakSelf handleItemFailed:item gen:gen message:desc];
+    });
+    return;
+  }
+  [self handleItemFailed:item gen:gen message:desc];
 }
 
 - (void)installRemoteCommands {
@@ -215,18 +511,21 @@ static double ValidSeconds(CMTime time) {
                                   strongSelf.lastTickPosMs = posMs;
                                   strongSelf.lastTickDurMs = durMs;
                                   char buf[128];
-                                  snprintf(
+                                  int written = snprintf(
                                       buf, sizeof(buf),
                                       "{\"kind\":\"tick\",\"position\":%.3f,\"duration\":%.3f}",
                                       pos, dur);
-                                  SPLPostEvent(strongSelf.handler, buf);
+                                  if (written > 0 && (size_t)written < sizeof(buf)) {
+                                    SPLPostEvent(strongSelf.handler, buf);
+                                  }
                                 }];
   }
   [self installRemoteCommands];
 }
 
-- (void)applyArtwork:(NSImage *)image forURL:(NSString *)artURL {
-  if (![self.artworkURL isEqualToString:artURL]) {
+- (void)applyArtwork:(NSImage *)image forURL:(NSString *)artURL gen:(uint64_t)gen {
+  if ([self currentArtworkGen] != gen || ![self.artworkURL isEqualToString:artURL] ||
+      image.size.width <= 0.0 || image.size.height <= 0.0) {
     return;
   }
   MPMediaItemArtwork *loaded =
@@ -243,6 +542,50 @@ static double ValidSeconds(CMTime time) {
   }
 }
 
+- (void)issueSeekToSeconds:(double)seconds {
+  if (self.player == nil || self.currentItem == nil) {
+    self.seekInFlight = NO;
+    self.hasPendingSeek = NO;
+    return;
+  }
+  self.seekInFlight = YES;
+  self.hasPendingSeek = NO;
+  uint64_t sGen = self.seekGen;
+  uint64_t pGen = [self currentPlaybackGen];
+  CMTime target = CMTimeMakeWithSeconds(seconds, 600);
+  __weak UniPlayerController *weakSelf = self;
+  [self.player seekToTime:target
+        completionHandler:^(BOOL finished) {
+          (void)finished;
+          dispatch_async(dispatch_get_main_queue(), ^{
+            UniPlayerController *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.seekGen != sGen ||
+                [strongSelf currentPlaybackGen] != pGen) {
+              return;
+            }
+            if (strongSelf.hasPendingSeek) {
+              double nextSec = strongSelf.pendingSeekSeconds;
+              [strongSelf issueSeekToSeconds:nextSec];
+            } else {
+              strongSelf.seekInFlight = NO;
+            }
+          });
+        }];
+}
+
+- (void)requestSeek:(double)seconds {
+  double clamped = (isfinite(seconds) && seconds > 0.0) ? seconds : 0.0;
+  if (self.player == nil || self.currentItem == nil) {
+    return;
+  }
+  if (self.seekInFlight) {
+    self.pendingSeekSeconds = clamped;
+    self.hasPendingSeek = YES;
+    return;
+  }
+  [self issueSeekToSeconds:clamped];
+}
+
 @end
 
 static NSURL *ParseMediaURL(NSString *urlStr) {
@@ -251,12 +594,13 @@ static NSURL *ParseMediaURL(NSString *urlStr) {
   }
   if ([urlStr hasPrefix:@"file://"]) {
     NSURL *parsed = [NSURL URLWithString:urlStr];
-    if (parsed != nil) {
+    if (parsed != nil && parsed.isFileURL) {
       return parsed;
     }
     return [NSURL fileURLWithPath:[urlStr substringFromIndex:7]];
   }
-  return [NSURL URLWithString:urlStr];
+  NSURL *parsed = [NSURL URLWithString:urlStr];
+  return IsHTTPURL(parsed) ? parsed : nil;
 }
 
 static void ApplyNowPlayingDict(NSString *title, NSString *artist, NSString *album, double duration,
@@ -270,10 +614,11 @@ static void ApplyNowPlayingDict(NSString *title, NSString *artist, NSString *alb
   if (album.length > 0) {
     info[MPMediaItemPropertyAlbumTitle] = album;
   }
-  if (duration > 0.0) {
+  if (isfinite(duration) && duration > 0.0) {
     info[MPMediaItemPropertyPlaybackDuration] = @(duration);
   }
-  info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(elapsed > 0.0 ? elapsed : 0.0);
+  info[MPNowPlayingInfoPropertyElapsedPlaybackTime] =
+      @((isfinite(elapsed) && elapsed > 0.0) ? elapsed : 0.0);
   info[MPNowPlayingInfoPropertyPlaybackRate] = @(playing ? 1.0 : 0.0);
   if (artwork != nil) {
     info[MPMediaItemPropertyArtwork] = artwork;
@@ -296,13 +641,19 @@ void UNIPlayerPlayURL(const char *url, const char *headersJson, const char *user
     return;
   }
 
-  NSMutableDictionary *headers = [[NSMutableDictionary alloc] init];
+  NSMutableDictionary<NSString *, NSString *> *headers = [[NSMutableDictionary alloc] init];
   if (headersJson != NULL && headersJson[0] != '\0') {
     NSData *data = [SafeUTF8String(headersJson) dataUsingEncoding:NSUTF8StringEncoding];
     if (data != nil) {
       id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
       if ([parsed isKindOfClass:[NSDictionary class]]) {
-        [headers addEntriesFromDictionary:(NSDictionary *)parsed];
+        NSDictionary *dict = (NSDictionary *)parsed;
+        for (id key in dict) {
+          id val = dict[key];
+          if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSString class]]) {
+            headers[(NSString *)key] = (NSString *)val;
+          }
+        }
       }
     }
   }
@@ -352,18 +703,29 @@ void UNIPlayerStop(void) {
   [ctrl.player replaceCurrentItemWithPlayerItem:nil];
 }
 
-void UNIPlayerSeek(double seconds) {
-  CMTime target = CMTimeMakeWithSeconds(seconds > 0.0 ? seconds : 0.0, 600);
-  [[UniPlayerController shared].player seekToTime:target];
-}
+void UNIPlayerSeek(double seconds) { [[UniPlayerController shared] requestSeek:seconds]; }
 
 void UNIPlayerSetVolume(double volume) {
-  double clamped = fmin(fmax(volume, 0.0), 1.0);
+  double clamped = isfinite(volume) ? fmin(fmax(volume, 0.0), 1.0) : 1.0;
   UniPlayerController *ctrl = [UniPlayerController shared];
   ctrl.volume = (float)clamped;
   if (ctrl.player != nil) {
     ctrl.player.volume = ctrl.volume;
   }
+}
+
+static void DispatchArtworkIfCurrent(UniPlayerController *ctrl, NSData *data, NSImage *img,
+                                     NSString *artURL, uint64_t artGen) {
+  if ([ctrl currentArtworkGen] != artGen) {
+    return;
+  }
+  NSImage *decoded = img != nil ? img : DecodeArtworkData(data);
+  if (decoded == nil || [ctrl currentArtworkGen] != artGen) {
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [ctrl applyArtwork:decoded forURL:artURL gen:artGen];
+  });
 }
 
 void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *album,
@@ -378,57 +740,64 @@ void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *a
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     center.nowPlayingInfo = nil;
     center.playbackState = MPNowPlayingPlaybackStateStopped;
+    [ctrl.activeArtTask cancel];
+    ctrl.activeArtTask = nil;
     ctrl.artworkURL = nil;
     ctrl.artworkObj = nil;
+    [ctrl bumpArtworkGen];
     return;
   }
 
-  MPMediaItemArtwork *art = [artURL isEqualToString:ctrl.artworkURL] ? ctrl.artworkObj : nil;
+  MPMediaItemArtwork *art =
+      (artURL.length > 0 && [artURL isEqualToString:ctrl.artworkURL]) ? ctrl.artworkObj : nil;
   ApplyNowPlayingDict(titleStr, artistStr, albumStr, duration, elapsed, playing ? YES : NO, art);
 
-  if (artURL.length == 0 || [artURL isEqualToString:ctrl.artworkURL]) {
+  if (artURL.length == 0) {
+    [ctrl.activeArtTask cancel];
+    ctrl.activeArtTask = nil;
+    ctrl.artworkURL = nil;
+    ctrl.artworkObj = nil;
+    [ctrl bumpArtworkGen];
     return;
   }
+  if ([artURL isEqualToString:ctrl.artworkURL]) {
+    return;
+  }
+  [ctrl.activeArtTask cancel];
+  ctrl.activeArtTask = nil;
   ctrl.artworkURL = artURL;
   ctrl.artworkObj = nil;
+  uint64_t artGen = [ctrl bumpArtworkGen];
 
   NSString *localPath = nil;
   if ([artURL hasPrefix:@"/"]) {
     localPath = artURL;
   } else if ([artURL hasPrefix:@"file://"]) {
     NSURL *fileURL = [NSURL URLWithString:artURL];
-    localPath = fileURL != nil ? fileURL.path : [artURL substringFromIndex:7];
+    localPath =
+        (fileURL != nil && fileURL.isFileURL) ? fileURL.path : [artURL substringFromIndex:7];
   }
   if (localPath.length > 0) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-      NSImage *localImg = [[NSImage alloc] initWithContentsOfFile:localPath];
-      if (localImg == nil) {
-        return;
+      @autoreleasepool {
+        if ([ctrl currentArtworkGen] != artGen) {
+          return;
+        }
+        DispatchArtworkIfCurrent(ctrl, nil, DecodeArtworkFile(localPath), artURL, artGen);
       }
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [ctrl applyArtwork:localImg forURL:artURL];
-      });
     });
     return;
   }
 
   NSURL *nsurl = [NSURL URLWithString:artURL];
-  if (nsurl == nil) {
+  if (!IsHTTPURL(nsurl)) {
     return;
   }
-  [[[NSURLSession sharedSession]
-        dataTaskWithURL:nsurl
-      completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        (void)resp;
-        if (err != nil || data == nil) {
-          return;
-        }
-        NSImage *img = [[NSImage alloc] initWithData:data];
-        if (img == nil) {
-          return;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-          [ctrl applyArtwork:img forURL:artURL];
-        });
-      }] resume];
+  ctrl.activeArtTask =
+      [[UniArtworkSession shared] fetchURL:nsurl
+                                completion:^(NSData *data) {
+                                  @autoreleasepool {
+                                    DispatchArtworkIfCurrent(ctrl, data, nil, artURL, artGen);
+                                  }
+                                }];
 }

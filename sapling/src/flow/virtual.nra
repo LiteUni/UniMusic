@@ -21,6 +21,8 @@ export struct VirtualList {
   view: View
   sliceStack: View
   range: Accessor<VirtualRange>
+  itemCount: Accessor<int>
+  itemsVersion: Accessor<int>
   setViewport: (offsetY: f64, viewportHeight: f64) => void uses (io, alloc)
 }
 
@@ -89,14 +91,32 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
   const pool: Cell<Array<VirtualSlot<T, K>>> = Cells.create(emptyPool)
   const hoveredGlobalIdx: Cell<int> = Cells.create(-1)
   const lastSyncedVer: Cell<int> = Cells.create(-1)
+  const lastSyncedTotal: Cell<int> = Cells.create(-1)
+  const lastSyncedStart: Cell<int> = Cells.create(-1)
+  const emptyHandles: Array<int> = []
+  const lastSyncedHandles: Cell<Array<int>> = Cells.create(emptyHandles)
+  const emptyViews: Array<View> = []
+  const pendingTotal: Cell<int> = Cells.create(0)
+  const pendingStart: Cell<int> = Cells.create(0)
+  const pendingViews: Cell<Array<View>> = Cells.create(emptyViews)
+  const pendingHandles: Cell<Array<int>> = Cells.create(emptyHandles)
+  const syncScheduled: Cell<bool> = Cells.create(false)
+  const disposed: Cell<bool> = Cells.create(false)
   const parentScope = copy(ui)
 
   Ui.onCleanup(ui, () => {
+    Cells.set(disposed, true)
+    let slotScopes: Array<Scope> = []
     for (const slot of Cells.get(pool)) {
-      Ui.dispose(slot.scope)
+      Arrays.push(mutable slotScopes, copy(slot.scope))
     }
+    Ui.disposeChildren(parentScope, slotScopes)
     const empty: Array<VirtualSlot<T, K>> = []
+    const clearViews: Array<View> = []
+    const clearHandles: Array<int> = []
     Cells.set(pool, empty)
+    Cells.set(pendingViews, clearViews)
+    Cells.set(pendingHandles, clearHandles)
   })
 
   const canvas = Layout.virtualCanvas(ui, hoverRadius, (nextHoverIdx) => {
@@ -129,6 +149,7 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
 
       let newKeys: Array<K> = []
       if (dataChanged) {
+        newKeys = Arrays.withCapacity(winCount)
         let idx = winStart
         while (idx < r.end) {
           Arrays.push(mutable newKeys, key(list[idx]))
@@ -136,10 +157,12 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
         }
       }
 
-      let slotActive: Array<bool> = []
-      let slotIndices: Array<int> = []
-      let slotKeys: Array<K> = []
-      for (const s of Cells.get(pool)) {
+      const poolSnap = Cells.get(pool)
+      const poolLen = Arrays.length(poolSnap)
+      let slotActive: Array<bool> = Arrays.withCapacity(poolLen)
+      let slotIndices: Array<int> = Arrays.withCapacity(poolLen)
+      let slotKeys: Array<K> = Arrays.withCapacity(poolLen)
+      for (const s of poolSnap) {
         Arrays.push(mutable slotActive, s.active)
         Arrays.push(mutable slotIndices, s.itemIndex)
         Arrays.push(mutable slotKeys, copy(s.key))
@@ -156,8 +179,12 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
       )
 
       const curHover = Cells.get(hoveredGlobalIdx)
-      let nextPool = copy(Cells.get(pool))
-      let orderedViews: Array<View> = []
+      let nextPool = copy(poolSnap)
+      const clearPool: Array<VirtualSlot<T, K>> = []
+      Cells.set(pool, clearPool)
+      let orderedViews: Array<View> = Arrays.withCapacity(winCount)
+      let orderedHandles: Array<int> = Arrays.withCapacity(winCount)
+      let hasSlotChanges = Arrays.length(plan.deactivatedSlots) > 0
 
       Ui.batch(ui, () => {
         for (const deactIdx of plan.deactivatedSlots) {
@@ -177,9 +204,11 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
                 nextPool[slotIdx].itemIndex = itemIdx
               }
               (nextPool[slotIdx].setHovered)(isHov)
+              Arrays.push(mutable orderedHandles, nextPool[slotIdx].view.handle)
               Arrays.push(mutable orderedViews, copy(nextPool[slotIdx].view))
             }
             SlotReuse.Reuse(slotIdx) => {
+              hasSlotChanges = true
               // Hide before updating signals so recycled controls suppress swap/fade transitions
               NativeSurfaces.viewSetHidden(nextPool[slotIdx].view.handle, true)
               const nextItem = copy(list[itemIdx])
@@ -190,9 +219,11 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
               nextPool[slotIdx].key = nextKey
               nextPool[slotIdx].itemIndex = itemIdx
               nextPool[slotIdx].active = true
+              Arrays.push(mutable orderedHandles, nextPool[slotIdx].view.handle)
               Arrays.push(mutable orderedViews, copy(nextPool[slotIdx].view))
             }
             SlotReuse.CreateNew => {
+              hasSlotChanges = true
               const slotScope = Ui.createChild(parentScope)
               const nextItem = copy(list[itemIdx])
               const nextKey = dataChanged ? copy(newKeys[wPos]) : key(nextItem)
@@ -211,21 +242,53 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
                 setIndex,
                 setHovered,
               })
+              Arrays.push(mutable orderedHandles, view.handle)
               Arrays.push(mutable orderedViews, view)
             }
           }
         }
+        Cells.set(pool, nextPool)
       })
-
-      Cells.set(pool, nextPool)
       Cells.set(lastSyncedVer, ver)
-      Layout.syncVirtualCanvas(
-        canvas,
-        Float.fromInt(total) * rowHeight,
-        rowHeight,
-        winStart,
-        orderedViews,
-      )
+      const needsCanvasSync =
+        (hasSlotChanges ||
+          total != Cells.get(lastSyncedTotal) ||
+          winStart != Cells.get(lastSyncedStart) ||
+          orderedHandles != Cells.get(lastSyncedHandles))
+      if (needsCanvasSync || Cells.get(syncScheduled)) {
+        Cells.set(pendingTotal, total)
+        Cells.set(pendingStart, winStart)
+        Cells.set(pendingViews, orderedViews)
+        Cells.set(pendingHandles, orderedHandles)
+        if (!Cells.get(syncScheduled)) {
+          Cells.set(syncScheduled, true)
+          const syncCanvas = copy(canvas)
+          Ui.onPostFlush(parentScope, () => {
+            Cells.set(syncScheduled, false)
+            if (Cells.get(disposed)) {
+              return
+            }
+            const nextTotal = Cells.get(pendingTotal)
+            const nextStart = Cells.get(pendingStart)
+            const nextViews = copy(Cells.get(pendingViews))
+            const nextHandles = copy(Cells.get(pendingHandles))
+            const clearV: Array<View> = []
+            const clearH: Array<int> = []
+            Cells.set(pendingViews, clearV)
+            Cells.set(pendingHandles, clearH)
+            Cells.set(lastSyncedTotal, nextTotal)
+            Cells.set(lastSyncedStart, nextStart)
+            Cells.set(lastSyncedHandles, nextHandles)
+            Layout.syncVirtualCanvas(
+              syncCanvas,
+              Float.fromInt(nextTotal) * rowHeight,
+              rowHeight,
+              nextStart,
+              nextViews,
+            )
+          })
+        }
+      }
     },
   )
 
@@ -238,7 +301,14 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
     })
   }
 
-  return VirtualList { view: copy(canvas), sliceStack: canvas, range, setViewport }
+  return VirtualList {
+    view: copy(canvas),
+    sliceStack: canvas,
+    range,
+    itemCount,
+    itemsVersion,
+    setViewport,
+  }
 }
 
 export function virtualScrollList<T: Equatable, K: Equatable & Hashable>(
@@ -271,11 +341,8 @@ export function virtualScrollList<T: Equatable, K: Equatable & Hashable>(
     initialViewportHeight: maxHeight,
     hoverRadius: hoverRadius,
   )
-  const clampedHeight = Ui.memo(ui, () => clampScrollHeight(
-    Arrays.length(items()),
-    rowHeight,
-    maxHeight,
-  ))
+  const countAcc = list.itemCount
+  const clampedHeight = Ui.memo(ui, () => clampScrollHeight(countAcc(), rowHeight, maxHeight))
   const scrollView = Layout.scroll(ui, copy(list.view), maxHeight)
   Layout.bindScrollHeight(ui, scrollView, clampedHeight)
   Layout.onScrollViewport(ui, scrollView, (offsetY, viewportHeight) => (list.setViewport)(

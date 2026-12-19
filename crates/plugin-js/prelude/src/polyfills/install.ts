@@ -2,24 +2,19 @@ import type { ConsoleShim } from '../types.ts'
 import { Buffer } from 'buffer'
 import UrlSearchParamsPolyfill from 'core-js-pure/actual/url-search-params/index.js'
 import UrlPolyfill from 'core-js-pure/actual/url/index.js'
-import { decodeBase64Bytes, encodeBase64Bytes } from './base64.ts'
+import { hostBridge } from '../runtime/primordials.ts'
+import { decodeBase64Bytes, encodeLatin1Base64 } from './base64.ts'
 import { installEncodingPolyfills } from './encoding.ts'
 
 function atobPolyfill(input: string): string {
   const bytes = decodeBase64Bytes(input)
-  let output = ''
-  for (const byte of bytes) {
-    output += String.fromCodePoint(byte)
+  const chunks: string[] = []
+  const chunkSize = 2048
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize)
+    chunks.push(String.fromCharCode(...slice))
   }
-  return output
-}
-
-function btoaPolyfill(input: string): string {
-  const bytes = new Uint8Array(input.length)
-  for (let index = 0; index < input.length; index += 1) {
-    bytes[index] = (input.codePointAt(index) ?? 0) & 0xff
-  }
-  return encodeBase64Bytes(bytes)
+  return chunks.join('')
 }
 
 function getRandomValuesPolyfill<T extends ArrayBufferView>(typedArray: T): T {
@@ -51,7 +46,7 @@ function scheduleTimer(
   repeat: boolean,
   args: unknown[],
 ): number {
-  return globalThis.__unimusic.setTimeout(
+  return hostBridge.setTimeout(
     () => {
       callback(...args)
     },
@@ -68,13 +63,13 @@ function installTimerPolyfills(): void {
     scheduleTimer(callback, delayMs, false, args),
   )
   globalThis.clearTimeout = (timerId?: number) => {
-    globalThis.__unimusic.clearTimer(toTimerNumber(timerId))
+    hostBridge.clearTimer(toTimerNumber(timerId))
   }
   Reflect.set(globalThis, 'setInterval', (callback: (...args: unknown[]) => void, delayMs = 0, ...args: unknown[]) =>
     scheduleTimer(callback, delayMs, true, args),
   )
   globalThis.clearInterval = (timerId?: number) => {
-    globalThis.__unimusic.clearTimer(toTimerNumber(timerId))
+    hostBridge.clearTimer(toTimerNumber(timerId))
   }
 }
 
@@ -92,7 +87,7 @@ function installGlobals(): void {
     globalThis.atob = atobPolyfill
   }
   if (typeof globalThis.btoa !== 'function') {
-    globalThis.btoa = btoaPolyfill
+    globalThis.btoa = encodeLatin1Base64
   }
   installEncodingPolyfills()
   installCryptoPolyfill()

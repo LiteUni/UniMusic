@@ -1,8 +1,11 @@
+import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Str from "std/string"
 import * as Test from "std/test"
 
 export type Params = Array<#[string, string]>
+
+const LINEAR_PARAM_LIMIT = 8
 
 export function param(key: string, value: string): #[string, string] {
   return #[key, value]
@@ -35,10 +38,10 @@ function appendSlice(mutable out: StringBuilder, text: string, start: int, end: 
   }
 }
 
-export function resolveMap(template: string, params: Map<string, string>): string uses alloc {
-  if (!Str.contains(template, "{{")) {
-    return template
-  }
+function resolveDelimiters(
+  template: string,
+  lookup: (string) => Option<string>,
+): string uses alloc {
   const len = Str.length(template)
   let out = Str.builder()
   let lastCopied = 0
@@ -61,7 +64,7 @@ export function resolveMap(template: string, params: Map<string, string>): strin
       if (findCloseDelimiter(template, idx + 2, len) is Some(closeIdx)) {
         if (Str.slice(template, idx + 2, closeIdx) is Some(rawKey)) {
           const key = Str.trim(rawKey)
-          if (params[key] is Some(val)) {
+          if (lookup(key) is Some(val)) {
             appendSlice(mutable out, template, lastCopied, idx)
             Str.append(mutable out, val)
             idx = closeIdx + 2
@@ -80,15 +83,37 @@ export function resolveMap(template: string, params: Map<string, string>): strin
   return Str.build(out)
 }
 
+function findLastParam(params: Params, key: string): Option<string> {
+  let i = Arrays.length(params) - 1
+  while (i >= 0) {
+    const #[paramKey, paramVal] = params[i]
+    if (paramKey == key) {
+      return Some(paramVal)
+    }
+    i = i - 1
+  }
+  return None
+}
+
+export function resolveMap(template: string, params: Map<string, string>): string uses alloc {
+  if (!Str.contains(template, "{{")) {
+    return template
+  }
+  return resolveDelimiters(template, (key) => params[key])
+}
+
 export function resolve(template: string, params: Params = []): string uses alloc {
   if (!Str.contains(template, "{{")) {
     return template
+  }
+  if (Arrays.length(params) <= LINEAR_PARAM_LIMIT) {
+    return resolveDelimiters(template, (key) => findLastParam(params, key))
   }
   let map = Map<string, string> {}
   for (const #[key, value] of params) {
     map[key] = value
   }
-  return resolveMap(template, map)
+  return resolveDelimiters(template, (key) => map[key])
 }
 
 test "resolve handles trimming duplicates escapes unknown and utf8" {

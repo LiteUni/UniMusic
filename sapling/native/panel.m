@@ -181,6 +181,8 @@ void SPLPanelFlushRecycled(void) {
     panel.logicalVisible = NO;
     [panel removeGlobalClickMonitor];
     [panel orderOut:nil];
+    panel.hostedView = nil;
+    panel.contentView = nil;
   }
   [gParkedPanels removeAllObjects];
 }
@@ -326,13 +328,14 @@ void SPLPanelShow(int64_t panelHandle, bool animated) {
   [panel installGlobalClickMonitor];
   RefreshPanelAnchor(panel);
 
-  if (panel.hostedView != nil) {
-    [panel.hostedView layoutSubtreeIfNeeded];
+  CGFloat h = panel.targetHeight;
+  if (h < 48.0) {
+    if (panel.hostedView != nil) {
+      [panel.hostedView layoutSubtreeIfNeeded];
+    }
+    h = panel.hostedView != nil ? fmax(48.0, panel.hostedView.fittingSize.height) : 48.0;
+    panel.targetHeight = h;
   }
-  CGFloat fallbackH =
-      panel.hostedView != nil ? fmax(48.0, panel.hostedView.fittingSize.height) : 48.0;
-  CGFloat h = panel.targetHeight >= 48.0 ? panel.targetHeight : fallbackH;
-  panel.targetHeight = h;
 
   NSView *host = panel.contentView;
   host.wantsLayer = YES;

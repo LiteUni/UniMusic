@@ -97,6 +97,8 @@ fn top_lists_import_playlist_and_download_track_work() {
         fs::read_to_string(lrc_path).expect("read lrc"),
         "[00:01.00]Downloaded Lyric"
     );
+    core.cache.wait_idle();
+    assert_eq!(core.cache_stats().entry_count, 1);
 }
 
 #[test]
@@ -424,4 +426,71 @@ fn audio_cache_two_tier_lru_eviction_limits_persistence_and_clear() {
     assert_eq!(disabled.max_bytes, 0);
     let _ = cache_track_until_ready(&reopened, raw_b, "320k");
     assert_eq!(reopened.cache_stats().entry_count, 0);
+}
+
+#[test]
+fn cache_rejects_traversal_index_and_symlinks_without_touching_external_files() {
+    let dir = TempDir::new("cache-traversal");
+    let external = dir.0.join("keep.flac");
+    fs::write(&external, "KEEP_ME").expect("write external");
+
+    let cache_dir = dir.0.join("audio-cache");
+    let files_dir = cache_dir.join("files");
+    fs::create_dir_all(&files_dir).expect("mkdir files");
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&external, files_dir.join("linked.flac")).expect("symlink");
+
+    fs::write(
+        cache_dir.join("index.json"),
+        serde_json::json!({
+            "maxBytes": 1_048_576,
+            "entries": [
+                {
+                    "platform": "Mock",
+                    "trackId": "t1",
+                    "requestedQuality": "flac",
+                    "fileName": "../keep.flac",
+                    "ext": "flac",
+                    "sizeBytes": 7,
+                    "playCount": 1,
+                    "lastPlayedAt": 1,
+                    "expiresAt": 9_999_999_999_u64
+                },
+                {
+                    "platform": "Mock",
+                    "trackId": "t2",
+                    "requestedQuality": "flac",
+                    "fileName": "linked.flac",
+                    "ext": "flac",
+                    "sizeBytes": 7,
+                    "playCount": 1,
+                    "lastPlayedAt": 1,
+                    "expiresAt": 9_999_999_999_u64
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write tampered index");
+
+    let core = Core::open(&dir.0);
+    assert_eq!(core.cache_stats().entry_count, 0);
+    assert_eq!(
+        fs::read_to_string(&external).expect("external untouched"),
+        "KEEP_ME"
+    );
+
+    let track = crate::types::flatten_track_owned(
+        serde_json::json!({
+            "id": "1",
+            "title": "T",
+            "artist": ["A", "B"],
+            "duration": "999999999999999999999:0"
+        }),
+        "Mock",
+    );
+    assert_eq!(track.artist, "A, B");
+    assert_eq!(track.duration, 0);
+    assert_eq!(crate::storage::sanitize_track_stem(".."), "track");
 }

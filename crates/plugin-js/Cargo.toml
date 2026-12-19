@@ -9,6 +9,7 @@ description = "QuickJS-backed MusicFree JavaScript plugin runtime for UniMusic"
 publish = false
 
 [dependencies]
+base64.workspace = true
 encoding_rs.workspace = true
 plugin-http.workspace = true
 plugin-types.workspace = true

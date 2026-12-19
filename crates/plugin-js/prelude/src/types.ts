@@ -1,8 +1,24 @@
+export interface HostFetchResponse {
+  status: number
+  statusText?: string
+  headers?: Record<string, string>
+  bodyData?: ArrayBuffer | string
+  error?: string
+  code?: string
+}
+
 export interface UnimusicHostBridge {
-  fetch: (requestJson: string) => Promise<string>
+  fetch: (
+    method: string,
+    url: string,
+    headers: Record<string, string>,
+    body: string | null,
+    timeoutMs: number,
+    wantArrayBuffer: boolean,
+  ) => Promise<HostFetchResponse>
   setTimeout: (callback: () => void, delayMs: number, repeat: boolean) => number
   clearTimer: (timerId: number) => void
-  textDecode: (hexBytes: string, label: string) => string
+  textDecode: (input: Uint8Array | ArrayBuffer, label: string) => string
 }
 
 export interface QualityRuntimeConfig {

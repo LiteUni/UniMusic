@@ -15,11 +15,13 @@ import {
   CacheStats,
   LibraryData,
   PlaylistsData,
+  PlayMode,
   PluginInfo,
   SubscriptionInfo,
   Track,
 } from "app/types"
 import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
 import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import { Accessor, ReactiveSet, Scope, ScopeSlot, Setter } from "sapling/ui"
@@ -28,6 +30,8 @@ import * as I18n from "i18n"
 export struct PlaybackState {
   queue: Accessor<QueueState>
   setQueue: Setter<QueueState>
+  queueCount: Accessor<int>
+  queueMode: Accessor<PlayMode>
   currentQueueIndex: Accessor<int>
   currentTrack: Accessor<Option<Track>>
   isPlaying: Accessor<bool>
@@ -39,6 +43,7 @@ export struct PlaybackState {
   lyricLines: Accessor<Array<LyricLine>>
   setLyricLines: Setter<Array<LyricLine>>
   statusBarLyric: Accessor<StatusLyricFrame>
+  statusBarLyricActive: Accessor<bool>
   tempQualityOverride: Accessor<Option<string>>
   setTempQualityOverride: Setter<Option<string>>
   activeQuality: Accessor<string>
@@ -50,11 +55,14 @@ export struct PlaybackState {
   pendingStartPaused: Cell<bool>
   fallbackAttempted: Cell<bool>
   fallbackSearchSlot: ScopeSlot
+  lyricSlot: ScopeSlot
 }
 
 export struct LibraryState {
   settings: Accessor<AppSettings>
   setSettings: Setter<AppSettings>
+  settingsDebouncer: Debouncer
+  dirtySettings: Cell<bool>
   favorites: Accessor<Array<Track>>
   setFavorites: Setter<Array<Track>>
   favoriteKeys: ReactiveSet<string>
@@ -71,6 +79,9 @@ export struct LibraryState {
   setCacheStats: Setter<CacheStats>
   localScanSlot: ScopeSlot
   hydratingLocalPaths: Cell<Map<string, bool>>
+  hydratedLocalTracks: Cell<Map<string, Track>>
+  queuedHydratePaths: Cell<Array<string>>
+  hydrateFlushScheduled: Cell<bool>
 }
 
 export struct PluginState {
@@ -128,9 +139,26 @@ export function syncNowPlaying(state: AppState) uses alloc {
   }
 }
 
+export function flushSettings(state: AppState) uses io, alloc {
+  App.cancelDebounce(state.library.settingsDebouncer)
+  if (Cells.get(state.library.dirtySettings)) {
+    Cells.set(state.library.dirtySettings, false)
+    Library.saveSettings(state.dataDir, Ui.untrack(state.scope, state.library.settings))
+  }
+}
+
 export function updateSettings(state: AppState, nextSettings: AppSettings) uses io, alloc {
+  App.cancelDebounce(state.library.settingsDebouncer)
+  Cells.set(state.library.dirtySettings, false)
   state.library.setSettings(copy(nextSettings))
   Library.saveSettings(state.dataDir, nextSettings)
+}
+
+export function updateSettingsDebounced(state: AppState, nextSettings: AppSettings) uses io, alloc {
+  state.library.setSettings(copy(nextSettings))
+  Cells.set(state.library.dirtySettings, true)
+  const st = copy(state)
+  App.scheduleDebounce(state.library.settingsDebouncer, () => flushSettings(st))
 }
 
 export function showNotice(state: AppState, message: string) uses io, alloc {
@@ -157,6 +185,8 @@ function buildPlaybackState(
     failedCount: 0,
   }
   const #[queue, setQueue] = Hot.signal(ui, "app.playback.queue", initialQueue)
+  const queueCount = Ui.memo(ui, (): int => Arrays.length(queue().tracks))
+  const queueMode = Ui.memo(ui, (): PlayMode => queue().mode)
   const currentQueueIndex = Ui.memo(ui, (): int => queue().currentIndex)
   const currentTrack = Ui.memo(ui, (): Option<Track> => {
     const q = queue()
@@ -171,6 +201,27 @@ function buildPlaybackState(
   const #[durationSec, setDurationSec] = Hot.signal(ui, "app.playback.dur", 0.0)
   const emptyLyrics: Array<LyricLine> = []
   const #[lyricLines, setLyricLines] = Hot.signal(ui, "app.playback.lyrics", emptyLyrics)
+  const emptyPrepared: Lyrics.PreparedLyrics = Lyrics.prepareLyrics([])
+  const preparedLyricsCell = Cells.create(emptyPrepared)
+  const nextLyricsRevisionCell = Cells.create(0)
+  const preparedLyricsRevision = Ui.memo(ui, (): int => {
+    if (!settings().statusBarLyrics) {
+      Cells.set(preparedLyricsCell, Lyrics.prepareLyrics([]))
+      return 0
+    }
+    const lines = lyricLines()
+    if (Arrays.length(lines) == 0) {
+      Cells.set(preparedLyricsCell, Lyrics.prepareLyrics([]))
+      return 0
+    }
+    Cells.set(preparedLyricsCell, Lyrics.prepareLyrics(lines))
+    let nextRev = 0
+    Cells.update(nextLyricsRevisionCell, (n) => {
+      nextRev = n + 1
+      return nextRev
+    })
+    return nextRev
+  })
   const noTempQ: Option<string> = None
   const #[tempQualityOverride, setTempQualityOverride] = Hot.signal(
     ui,
@@ -181,21 +232,26 @@ function buildPlaybackState(
   const #[fallbackPlatform, setFallbackPlatform] = Hot.signal(ui, "app.playback.fallback", "")
 
   const statusBarLyric = Ui.memo(ui, (): StatusLyricFrame => {
-    const curSettings = settings()
-    if (!curSettings.statusBarLyrics) {
+    if (preparedLyricsRevision() == 0) {
       return StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 }
     }
     const posMs = match (Float.truncate(positionSec() * 1000.0)) { Some(ms) => ms, None => 0 }
-    return Lyrics.computeStatusLyricFrame(
-      lyricLines(),
+    return Lyrics.computePreparedFrame(
+      Cells.get(preparedLyricsCell),
       posMs,
-      curSettings.statusBarLyricTranslation,
+      settings().statusBarLyricTranslation,
     )
   })
+  const statusBarLyricActive = Ui.memo(
+    ui,
+    (): bool => (settings().statusBarLyrics && statusBarLyric().text != ""),
+  )
 
   return PlaybackState {
     queue,
     setQueue,
+    queueCount,
+    queueMode,
     currentQueueIndex,
     currentTrack,
     isPlaying,
@@ -207,6 +263,7 @@ function buildPlaybackState(
     lyricLines,
     setLyricLines,
     statusBarLyric,
+    statusBarLyricActive,
     tempQualityOverride,
     setTempQualityOverride,
     activeQuality,
@@ -218,16 +275,28 @@ function buildPlaybackState(
     pendingStartPaused: Cells.create(false),
     fallbackAttempted: Cells.create(false),
     fallbackSearchSlot: Ui.createSlot(ui),
+    lyricSlot: Ui.createSlot(ui),
   }
 }
 
 function buildLibraryState(
   ui: Scope,
+  dataDir: string,
   settings: Accessor<AppSettings>,
   setSettings: Setter<AppSettings>,
   initialLibrary: LibraryData,
   initialPlaylists: PlaylistsData,
 ): LibraryState uses alloc {
+  const settingsDebouncer = App.debounce(ui, 300)
+  const dirtySettings = Cells.create(false)
+  const settingsRef = settings
+  const flushScope = copy(ui)
+  Ui.onCleanup(ui, () => {
+    if (Cells.get(dirtySettings)) {
+      Cells.set(dirtySettings, false)
+      Library.saveSettings(dataDir, Ui.untrack(flushScope, settingsRef))
+    }
+  })
   const #[favorites, setFavorites] = Ui.signal(ui, copy(initialLibrary.favorites))
   let initialFavKeys: Array<string> = []
   for (const fav of initialLibrary.favorites) {
@@ -242,9 +311,12 @@ function buildLibraryState(
   const #[cacheStats, setCacheStats] = Hot.signal(ui, "app.library.cacheStats", CacheStats {})
   const downloading = Ui.reactiveSet<string>(ui, [])
 
+  const emptyHydrateQueue: Array<string> = []
   return LibraryState {
     settings,
     setSettings,
+    settingsDebouncer,
+    dirtySettings,
     favorites,
     setFavorites,
     favoriteKeys,
@@ -261,6 +333,9 @@ function buildLibraryState(
     setCacheStats,
     localScanSlot: Ui.createSlot(ui),
     hydratingLocalPaths: Cells.create(Map<string, bool> {}),
+    hydratedLocalTracks: Cells.create(Map<string, Track> {}),
+    queuedHydratePaths: Cells.create(emptyHydrateQueue),
+    hydrateFlushScheduled: Cells.create(false),
   }
 }
 
@@ -280,7 +355,14 @@ export function createState(
   ))
   const tr = AppI18n.createTranslator(locale)
   const playback = buildPlaybackState(ui, initialSettings, settings)
-  const library = buildLibraryState(ui, settings, setSettings, initialLibrary, initialPlaylists)
+  const library = buildLibraryState(
+    ui,
+    dataDir,
+    settings,
+    setSettings,
+    initialLibrary,
+    initialPlaylists,
+  )
 
   const emptyPlugins: Array<PluginInfo> = []
   const #[list, setList] = Hot.signal(ui, "app.plugins.list", emptyPlugins)

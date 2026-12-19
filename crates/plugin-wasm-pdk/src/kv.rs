@@ -20,10 +20,7 @@ pub fn set(key: &str, val: &[u8]) -> Result<(), Error> {
     if key.is_empty() {
         return Err(Error::msg("kv key cannot be empty"));
     }
-    let mut payload = Vec::with_capacity(1 + val.len());
-    payload.push(1);
-    payload.extend_from_slice(val);
-    host_abi::call_kv_set(key, &payload)
+    host_abi::call_kv_set(key, 1, val)
 }
 
 /// # Errors
@@ -33,7 +30,7 @@ pub fn remove(key: &str) -> Result<(), Error> {
     if key.is_empty() {
         return Ok(());
     }
-    host_abi::call_kv_set(key, &[0])
+    host_abi::call_kv_set(key, 0, &[])
 }
 
 /// # Errors

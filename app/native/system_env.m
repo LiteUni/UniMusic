@@ -7,15 +7,15 @@
 #include <string.h>
 
 static os_unfair_lock gTempStringLock = OS_UNFAIR_LOCK_INIT;
-static char *gTempString = NULL;
+static char *gTempStrings[3] = {NULL, NULL, NULL};
 
-static const char *ReturnTempCString(NSString *str) {
+static const char *ReturnTempCString(NSString *str, size_t slot) {
   const char *utf8 = str != nil ? str.UTF8String : "";
   const char *safe = utf8 != NULL ? utf8 : "";
   os_unfair_lock_lock(&gTempStringLock);
-  free(gTempString);
-  gTempString = strdup(safe);
-  const char *out = gTempString != NULL ? gTempString : "";
+  free(gTempStrings[slot]);
+  gTempStrings[slot] = strdup(safe);
+  const char *out = gTempStrings[slot] != NULL ? gTempStrings[slot] : "";
   os_unfair_lock_unlock(&gTempStringLock);
   return out;
 }
@@ -32,7 +32,7 @@ const char *UNIDataDir(void) {
                             withIntermediateDirectories:YES
                                              attributes:nil
                                                   error:nil];
-  return ReturnTempCString(dir);
+  return ReturnTempCString(dir, 0);
 }
 
 const char *UNIDefaultMusicDir(void) {
@@ -42,7 +42,7 @@ const char *UNIDefaultMusicDir(void) {
     base = NSHomeDirectory();
   }
   NSString *dir = [base stringByAppendingPathComponent:@"UniMusic"];
-  return ReturnTempCString(dir);
+  return ReturnTempCString(dir, 1);
 }
 
 const char *UNISystemLocale(void) {
@@ -53,7 +53,7 @@ const char *UNISystemLocale(void) {
   if (lang.length == 0) {
     lang = @"en";
   }
-  return ReturnTempCString(lang);
+  return ReturnTempCString(lang, 2);
 }
 
 bool UNILaunchAtLoginGet(void) {
@@ -63,9 +63,6 @@ bool UNILaunchAtLoginGet(void) {
 bool UNILaunchAtLoginSet(bool enabled) {
   SMAppService *svc = [SMAppService mainAppService];
   NSError *err = nil;
-  BOOL ok = enabled ? [svc registerAndReturnError:&err] : [svc unregisterAndReturnError:&err];
-  if (!ok && err != nil) {
-    return UNILaunchAtLoginGet();
-  }
+  (void)(enabled ? [svc registerAndReturnError:&err] : [svc unregisterAndReturnError:&err]);
   return UNILaunchAtLoginGet();
 }

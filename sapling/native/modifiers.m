@@ -7,6 +7,8 @@
 
 static const void *const kPressTargetKey = (const void *)&kPressTargetKey;
 static const void *const kDoubleClickTargetKey = (const void *)&kDoubleClickTargetKey;
+static const void *const kPressRecognizerKey = (const void *)&kPressRecognizerKey;
+static const void *const kDoubleClickRecognizerKey = (const void *)&kDoubleClickRecognizerKey;
 static const void *const kWidthConstraintKey = (const void *)&kWidthConstraintKey;
 static const void *const kHeightConstraintKey = (const void *)&kHeightConstraintKey;
 static const void *const kExpandTokenKey = (const void *)&kExpandTokenKey;
@@ -245,14 +247,20 @@ void SPLViewPopMenu(int64_t viewHandle, const char *itemsNl, int32_t checkedInde
   SPLPanelSetDismissSuppressed(false);
 }
 
-static void AttachClickRecognizer(NSView *view, const void *key, NSInteger clicks,
-                                  uint64_t handler) {
+static void AttachClickRecognizer(NSView *view, const void *targetKey, const void *recKey,
+                                  NSInteger clicks, uint64_t handler) {
   SaplingTarget *target = [[SaplingTarget alloc] initWithHandler:handler];
-  NSClickGestureRecognizer *click =
-      [[NSClickGestureRecognizer alloc] initWithTarget:target action:@selector(fire:)];
-  click.numberOfClicksRequired = clicks;
-  [view addGestureRecognizer:click];
-  objc_setAssociatedObject(view, key, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  NSClickGestureRecognizer *existing = objc_getAssociatedObject(view, recKey);
+  if (existing != nil) {
+    existing.target = target;
+  } else {
+    NSClickGestureRecognizer *click =
+        [[NSClickGestureRecognizer alloc] initWithTarget:target action:@selector(fire:)];
+    click.numberOfClicksRequired = clicks;
+    [view addGestureRecognizer:click];
+    objc_setAssociatedObject(view, recKey, click, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+  objc_setAssociatedObject(view, targetKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void SPLViewOnPress(int64_t handle, uint64_t handler) {
@@ -261,7 +269,7 @@ void SPLViewOnPress(int64_t handle, uint64_t handler) {
     return;
   }
   if (!SPLInternalConfigureStackHandlers(view, 0, handler)) {
-    AttachClickRecognizer(view, kPressTargetKey, 1, handler);
+    AttachClickRecognizer(view, kPressTargetKey, kPressRecognizerKey, 1, handler);
   }
 }
 
@@ -271,7 +279,7 @@ void SPLViewOnDoubleClick(int64_t handle, uint64_t handler) {
     return;
   }
   if (!SPLInternalConfigureStackHandlers(view, 1, handler)) {
-    AttachClickRecognizer(view, kDoubleClickTargetKey, 2, handler);
+    AttachClickRecognizer(view, kDoubleClickTargetKey, kDoubleClickRecognizerKey, 2, handler);
   }
 }
 

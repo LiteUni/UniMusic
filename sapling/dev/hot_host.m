@@ -343,94 +343,97 @@ int main(int argc, char **argv) {
                                        gPkgDir, gTargetName]);
 
   int exitCode = 0;
-  while (1) {
-    void *handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_LOCAL);
-    if (handle == NULL) {
-      const char *dlErr = dlerror();
-      LogStderr([NSString stringWithFormat:@"[sapling-hot] dlopen failed for %@: %s\n", dylibPath,
-                                           dlErr != NULL ? dlErr : "unknown"]);
-      exitCode = 1;
-      break;
-    }
-    union {
-      void *raw;
-      SPLGuestMainFn fn;
-    } entry;
-    entry.raw = dlsym(handle, "SPLHotGuestMain");
-    if (entry.fn == NULL) {
-      LogStderr(
-          [NSString stringWithFormat:@"[sapling-hot] missing SPLHotGuestMain in %@\n", dylibPath]);
-      dlclose(handle);
-      exitCode = 1;
-      break;
-    }
-
-    SPLHotEnterGeneration(nextReloadKind);
-    if (nextReloadKind == 2) {
-      LogStderr([NSString stringWithFormat:@"[sapling-hot] restarted host (gen #%u)\n",
-                                           (unsigned int)SPLCurrentHandlerGeneration()]);
-    } else if (nextReloadKind == 1) {
-      LogStderr([NSString stringWithFormat:@"[sapling-hot] reloaded gen #%u in %.0fms\n",
-                                           (unsigned int)SPLCurrentHandlerGeneration(),
-                                           ElapsedSinceBuildStartMs()]);
-    }
-
-    char *guestArg0 = strdup(gHostBinPath.UTF8String);
-    char *guestArgv[] = {guestArg0, NULL};
-    exitCode = entry.fn(1, guestArgv);
-    free(guestArg0);
-
-    dlclose(handle);
-
-    if (SPLShouldQuit()) {
-      break;
-    }
-
-    char *nextDylibCstr = NULL;
-    if (SPLHotConsumePendingDylib(&nextDylibCstr)) {
-      unlink(dylibPath.UTF8String);
-      dylibPath = SPLStringFromUTF8(nextDylibCstr);
-      free(nextDylibCstr);
-      nextReloadKind = 1;
-      continue;
-    }
-
-    char *stateFileCstr = NULL;
-    char *restartDylibCstr = NULL;
-    if (SPLHotConsumeHostRestart(&stateFileCstr, &restartDylibCstr)) {
-      SPLHotWriteStateFile(stateFileCstr);
-      unlink(dylibPath.UTF8String);
-      StopWatchers();
-
-      NSString *genStr = [NSString stringWithFormat:@"%u", NextGenForExec()];
-      char *restartArgv[] = {
-          strdup(gHostBinPath.UTF8String),
-          strdup("--root"),
-          strdup(gRootDir.UTF8String),
-          strdup("--pkg"),
-          strdup(gPkgDir.UTF8String),
-          strdup("--name"),
-          strdup(gTargetName.UTF8String),
-          strdup("--dylib"),
-          restartDylibCstr,
-          strdup("--host-bin"),
-          strdup(gHostBinPath.UTF8String),
-          strdup("--restore-state"),
-          stateFileCstr,
-          strdup("--gen"),
-          strdup(genStr.UTF8String),
-          NULL,
-      };
-      execv(gHostBinPath.UTF8String, restartArgv);
-      LogStderr([NSString stringWithFormat:@"[sapling-hot] execv failed: %s\n", strerror(errno)]);
-      for (size_t idx = 0; restartArgv[idx] != NULL; idx++) {
-        free(restartArgv[idx]);
+  BOOL keepRunning = YES;
+  while (keepRunning) {
+    @autoreleasepool {
+      keepRunning = NO;
+      void *handle = dlopen(dylibPath.UTF8String, RTLD_NOW | RTLD_LOCAL);
+      if (handle == NULL) {
+        const char *dlErr = dlerror();
+        LogStderr([NSString stringWithFormat:@"[sapling-hot] dlopen failed for %@: %s\n", dylibPath,
+                                             dlErr != NULL ? dlErr : "unknown"]);
+        exitCode = 1;
+        continue;
       }
-      exitCode = 1;
-      break;
-    }
+      union {
+        void *raw;
+        SPLGuestMainFn fn;
+      } entry;
+      entry.raw = dlsym(handle, "SPLHotGuestMain");
+      if (entry.fn == NULL) {
+        LogStderr([NSString
+            stringWithFormat:@"[sapling-hot] missing SPLHotGuestMain in %@\n", dylibPath]);
+        dlclose(handle);
+        exitCode = 1;
+        continue;
+      }
 
-    break;
+      SPLHotEnterGeneration(nextReloadKind);
+      if (nextReloadKind == 2) {
+        LogStderr([NSString stringWithFormat:@"[sapling-hot] restarted host (gen #%u)\n",
+                                             (unsigned int)SPLCurrentHandlerGeneration()]);
+      } else if (nextReloadKind == 1) {
+        LogStderr([NSString stringWithFormat:@"[sapling-hot] reloaded gen #%u in %.0fms\n",
+                                             (unsigned int)SPLCurrentHandlerGeneration(),
+                                             ElapsedSinceBuildStartMs()]);
+      }
+
+      char *guestArg0 = strdup(gHostBinPath.UTF8String);
+      char *guestArgv[] = {guestArg0, NULL};
+      exitCode = entry.fn(1, guestArgv);
+      free(guestArg0);
+
+      dlclose(handle);
+
+      if (SPLShouldQuit()) {
+        continue;
+      }
+
+      char *nextDylibCstr = NULL;
+      if (SPLHotConsumePendingDylib(&nextDylibCstr)) {
+        unlink(dylibPath.UTF8String);
+        dylibPath = SPLStringFromUTF8(nextDylibCstr);
+        free(nextDylibCstr);
+        nextReloadKind = 1;
+        keepRunning = YES;
+        continue;
+      }
+
+      char *stateFileCstr = NULL;
+      char *restartDylibCstr = NULL;
+      if (SPLHotConsumeHostRestart(&stateFileCstr, &restartDylibCstr)) {
+        SPLHotWriteStateFile(stateFileCstr);
+        unlink(dylibPath.UTF8String);
+        StopWatchers();
+
+        NSString *genStr = [NSString stringWithFormat:@"%u", NextGenForExec()];
+        char *restartArgv[] = {
+            strdup(gHostBinPath.UTF8String),
+            strdup("--root"),
+            strdup(gRootDir.UTF8String),
+            strdup("--pkg"),
+            strdup(gPkgDir.UTF8String),
+            strdup("--name"),
+            strdup(gTargetName.UTF8String),
+            strdup("--dylib"),
+            restartDylibCstr,
+            strdup("--host-bin"),
+            strdup(gHostBinPath.UTF8String),
+            strdup("--restore-state"),
+            stateFileCstr,
+            strdup("--gen"),
+            strdup(genStr.UTF8String),
+            NULL,
+        };
+        execv(gHostBinPath.UTF8String, restartArgv);
+        LogStderr([NSString stringWithFormat:@"[sapling-hot] execv failed: %s\n", strerror(errno)]);
+        size_t argvCount = sizeof(restartArgv) / sizeof(restartArgv[0]);
+        for (size_t idx = 0; idx < argvCount; idx++) {
+          free(restartArgv[idx]);
+        }
+        exitCode = 1;
+      }
+    }
   }
 
   StopWatchers();

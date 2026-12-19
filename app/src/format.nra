@@ -27,13 +27,18 @@ const CACHE_LIMIT_PRESETS: Array<int> = [
   34359738368,
 ]
 
-export function formatTime(seconds: f64): string uses alloc {
-  const whole = match (Float.truncate(seconds)) { Some(n) => n < 0 ? 0 : n, None => 0 }
+export function formatWholeTime(wholeSeconds: int): string uses alloc {
+  const whole = wholeSeconds < 0 ? 0 : wholeSeconds
   const mins = whole / 60
   const secs = whole % 60
   const minText = mins < 10 ? `0${Int.toString(mins)}` : Int.toString(mins)
   const secText = secs < 10 ? `0${Int.toString(secs)}` : Int.toString(secs)
   return `${minText}:${secText}`
+}
+
+export function formatTime(seconds: f64): string uses alloc {
+  const whole = match (Float.truncate(seconds)) { Some(n) => n < 0 ? 0 : n, None => 0 }
+  return formatWholeTime(whole)
 }
 
 export function displayArtist(artist: string, locale: string = "zh-Hans"): string uses alloc {

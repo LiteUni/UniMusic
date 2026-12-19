@@ -51,7 +51,7 @@ export function buildTopBar(
             const list = search.results()
             const idx = search.selectedIndex()
             if (idx >= 0 && idx < Arrays.length(list)) {
-              Transport.playTrack(search.app, copy(list[idx]), copy(list))
+              Transport.playTrackAt(search.app, copy(list), idx)
             }
           }
         }

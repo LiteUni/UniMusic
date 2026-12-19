@@ -1,36 +1,41 @@
 use crate::models::{LyricResponse, MediaSourceResponse, SearchResponse};
 
-#[must_use]
-pub fn has_valid_item_id(item: &serde_json::Value) -> bool {
-    let Some(id) = item.as_object().and_then(|map| map.get("id")) else {
-        return false;
-    };
+fn is_valid_id_value(id: Option<&serde_json::Value>) -> bool {
     match id {
-        serde_json::Value::String(s) => !s.is_empty(),
-        serde_json::Value::Number(n) => {
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Number(n)) => {
             n.is_i64() || n.is_u64() || n.as_f64().is_some_and(f64::is_finite)
         }
         _ => false,
     }
 }
 
+#[must_use]
+pub fn has_valid_item_id(item: &serde_json::Value) -> bool {
+    is_valid_id_value(item.as_object().and_then(|map| map.get("id")))
+}
+
 fn apply_identity_fields(map: &mut serde_json::Map<String, serde_json::Value>, platform: &str) {
     map.remove("$");
-    map.insert(
-        "platform".to_owned(),
-        serde_json::Value::String(platform.to_owned()),
-    );
+    match map.get_mut("platform") {
+        Some(serde_json::Value::String(existing)) => {
+            if existing != platform {
+                existing.clear();
+                existing.push_str(platform);
+            }
+        }
+        Some(slot) => *slot = serde_json::Value::String(platform.to_owned()),
+        None => {
+            map.insert(
+                "platform".to_owned(),
+                serde_json::Value::String(platform.to_owned()),
+            );
+        }
+    }
     if let Some(id_val) = map.get_mut("id")
         && let Some(num) = id_val.as_number()
     {
-        let text = num.as_i64().map_or_else(
-            || {
-                num.as_u64()
-                    .map_or_else(|| num.to_string(), |u| u.to_string())
-            },
-            |i| i.to_string(),
-        );
-        *id_val = serde_json::Value::String(text);
+        *id_val = serde_json::Value::String(num.to_string());
     }
 }
 
@@ -45,24 +50,23 @@ fn normalize_header_item(item: Option<serde_json::Value>, platform: &str) -> ser
 }
 
 pub fn normalize_item_identity(item: &mut serde_json::Value, platform: &str) -> bool {
-    if !has_valid_item_id(item) {
+    let Some(map) = item.as_object_mut() else {
+        return false;
+    };
+    if !is_valid_id_value(map.get("id")) {
         return false;
     }
-    if let Some(map) = item.as_object_mut() {
-        apply_identity_fields(map, platform);
-    }
+    apply_identity_fields(map, platform);
     true
 }
 
 #[must_use]
 pub fn normalize_media_items(
-    items: Vec<serde_json::Value>,
+    mut items: Vec<serde_json::Value>,
     platform: &str,
 ) -> Vec<serde_json::Value> {
+    items.retain_mut(|item| normalize_item_identity(item, platform));
     items
-        .into_iter()
-        .filter_map(|mut item| normalize_item_identity(&mut item, platform).then_some(item))
-        .collect()
 }
 
 /// # Errors
@@ -98,21 +102,35 @@ fn take_array_field(
 
 #[must_use]
 pub fn normalize_top_lists_response(val: serde_json::Value, platform: &str) -> serde_json::Value {
-    let serde_json::Value::Array(groups) = val else {
+    let serde_json::Value::Array(mut groups) = val else {
         return serde_json::Value::Array(Vec::new());
     };
-    let normalized = groups
-        .into_iter()
-        .filter_map(|g| {
-            let serde_json::Value::Object(mut map) = g else {
-                return None;
-            };
-            let items = normalize_media_items(take_array_field(&mut map, &["data"]), platform);
-            map.insert("data".to_owned(), serde_json::Value::Array(items));
-            Some(serde_json::Value::Object(map))
-        })
-        .collect();
-    serde_json::Value::Array(normalized)
+    groups.retain_mut(|g| {
+        let serde_json::Value::Object(map) = g else {
+            return false;
+        };
+        let items = normalize_media_items(take_array_field(map, &["data"]), platform);
+        map.insert("data".to_owned(), serde_json::Value::Array(items));
+        true
+    });
+    serde_json::Value::Array(groups)
+}
+
+fn build_list_envelope(
+    is_end: bool,
+    header_key: &str,
+    header: serde_json::Value,
+    items: Vec<serde_json::Value>,
+    platform: &str,
+) -> serde_json::Value {
+    let mut out = serde_json::Map::with_capacity(3);
+    out.insert("isEnd".to_owned(), serde_json::Value::Bool(is_end));
+    out.insert(header_key.to_owned(), header);
+    out.insert(
+        "musicList".to_owned(),
+        serde_json::Value::Array(normalize_media_items(items, platform)),
+    );
+    serde_json::Value::Object(out)
 }
 
 #[must_use]
@@ -130,11 +148,7 @@ pub fn normalize_top_list_detail_response(
         .unwrap_or(true);
     let top_list_item = normalize_header_item(map.remove("topListItem"), platform);
     let list_raw = take_array_field(&mut map, &["musicList", "data"]);
-    serde_json::json!({
-        "isEnd": is_end,
-        "topListItem": top_list_item,
-        "musicList": normalize_media_items(list_raw, platform),
-    })
+    build_list_envelope(is_end, "topListItem", top_list_item, list_raw, platform)
 }
 
 #[must_use]
@@ -155,11 +169,7 @@ pub fn normalize_playlist_info_response(
         platform,
     );
     let list_raw = take_array_field(&mut map, &["musicList"]);
-    serde_json::json!({
-        "isEnd": is_end,
-        "playlistItem": header,
-        "musicList": normalize_media_items(list_raw, platform),
-    })
+    build_list_envelope(is_end, "playlistItem", header, list_raw, platform)
 }
 
 #[must_use]
@@ -267,5 +277,17 @@ mod tests {
         assert_eq!(obj_playlist.len(), 1);
         assert_eq!(obj_playlist[0]["id"], "42");
         assert_eq!(obj_playlist[0]["platform"], "SheetPlat");
+
+        let top_lists = normalize_top_lists_response(
+            serde_json::json!([
+                { "title": "Hot", "data": [{ "id": 1, "platform": "OldPlat" }, { "title": "NoId" }] },
+                "ignored"
+            ]),
+            "NewPlat",
+        );
+        let groups = top_lists.as_array().expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["data"][0]["id"], "1");
+        assert_eq!(groups[0]["data"][0]["platform"], "NewPlat");
     }
 }

@@ -29,6 +29,7 @@ export function buildLibrarySection(
   state: AppState,
   listMaxHeight: Accessor<f64>,
   filterQuery: Accessor<string>,
+  sectionActive: Accessor<bool>,
 ): SectionPane uses io, alloc {
   const st = copy(state)
   const #[subTab, setSubTab] = Ui.signal(ui, 0)
@@ -38,17 +39,18 @@ export function buildLibrarySection(
   const currentTracks = Ui.memo(ui, (): Array<Track> => {
     const tab = subTab()
     if (tab == 0) {
-      return copy(st.library.localTracks())
+      return st.library.localTracks()
     }
     if (tab == 1) {
-      return copy(st.library.favorites())
+      return st.library.favorites()
     }
-    return copy(st.library.recent())
+    return st.library.recent()
   })
   const filteredTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
     currentTracks(),
     filterQuery(),
   )))
+  const filteredCount = Ui.memo(ui, (): int => Arrays.length(filteredTracks()))
 
   const bodyBoxCell: Cell<Option<View>> = Cells.create(None)
   const switchSubTab = (idx: int) => {
@@ -106,11 +108,11 @@ export function buildLibrarySection(
     onClick: () => {
       const list = filteredTracks()
       if (Arrays.length(list) > 0) {
-        Transport.playTrack(st, copy(list[0]), list)
+        Transport.playTrackAt(st, list, 0)
       }
     },
   )
-  Modifiers.setHidden(ui, playAllBtn, () => Arrays.length(filteredTracks()) == 0)
+  Modifiers.setHidden(ui, playAllBtn, () => filteredCount() == 0)
 
   const headerRow = Layout.hstack(
     ui,
@@ -178,8 +180,9 @@ export function buildLibrarySection(
     maxHeight: listMaxHeight,
     selectedKey: selectedKey,
     onSelect: (track, _idx) => setSelectedKey(Library.trackKey(track)),
-    onDoubleClick: (track) => Transport.playTrack(st, track, filteredTracks()),
+    onDoubleClick: (_track, idx) => Transport.playTrackAt(st, filteredTracks(), idx),
     scrollResetKey: Some(() => `${Int.toString(subTab())}:${filterQuery()}`),
+    preloadEnabled: Some(sectionActive),
   )
 
   const emptyBox = Sections.buildEmptyBox(ui, () => {
@@ -199,12 +202,7 @@ export function buildLibrarySection(
     return I18n.t(st.tr, "library.recent_empty")
   })
 
-  const body = Flow.switchView(
-    ui,
-    () => Arrays.length(filteredTracks()) > 0,
-    trackList.view,
-    emptyBox,
-  )
+  const body = Flow.switchView(ui, () => filteredCount() > 0, trackList.view, emptyBox)
   const bodyStack = Layout.vstack(ui, spacing: 8.0, children: [localTools, body])
   const bodyBox = Glass.transitionBox(ui, bodyStack)
   Cells.set(bodyBoxCell, Some(copy(bodyBox)))
@@ -213,7 +211,7 @@ export function buildLibrarySection(
   const listHeight = trackList.height
   const height = Ui.memo(ui, (): f64 => {
     const toolsH = subTab() == 0 ? 36.0 : 0.0
-    const bodyH = Arrays.length(filteredTracks()) > 0 ? listHeight() : 38.0
+    const bodyH = filteredCount() > 0 ? listHeight() : 38.0
     return 32.0 + toolsH + 8.0 + bodyH
   })
 

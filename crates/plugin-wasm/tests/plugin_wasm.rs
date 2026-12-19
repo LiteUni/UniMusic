@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use plugin_wasm::WasmPlugin;
-use tiny_http::{Header, Response, Server};
+use tiny_http::{Header, Response, Server, StatusCode};
 
 const ARCHIVE_ORG_WASM: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -34,8 +34,20 @@ impl MockServer {
                     continue;
                 };
                 let url = req.url().to_owned();
+                if url == "/redir-evil" {
+                    let resp = Response::from_string("redirecting")
+                        .with_status_code(StatusCode(302))
+                        .with_header(
+                            Header::from_bytes("Location", "http://evil.example.com/secret")
+                                .expect("header"),
+                        );
+                    let _ = req.respond(resp);
+                    continue;
+                }
                 let body = if url.starts_with("/advancedsearch.php?") {
                     assert!(url.contains("output=json"));
+                    // Injected parentheses/OR must stay quoted inside title:(...)
+                    assert!(!url.contains("OR%20(collection") && !url.contains("OR+(collection"));
                     serde_json::json!({
                         "response": {
                             "numFound": 2,
@@ -58,6 +70,7 @@ impl MockServer {
                     hits_ref.fetch_add(1, Ordering::Relaxed);
                     serde_json::json!({
                         "files": [
+                            { "name": "../../etc/passwd", "format": "VBR MP3" },
                             { "name": "low.mp3", "format": "64Kbps MP3" },
                             { "name": "track 01.mp3", "format": "VBR MP3" }
                         ]
@@ -118,7 +131,7 @@ fn archive_org_wasm_searches_and_resolves_vbr_mp3() {
     );
     assert_eq!(search.data[1]["artist"], "Alice, Bob");
 
-    // Requesting "high" tries "flac" first, caches metadata in KV, and downgrades to "320k"
+    // Requesting "high" tries "flac" first, caches compact qualities in KV, and downgrades to "320k"
     let media = plugin
         .get_media_source(&search.data[0], "high")
         .expect("get_media_source")
@@ -128,6 +141,17 @@ fn archive_org_wasm_searches_and_resolves_vbr_mp3() {
         format!("{}/download/symphony-no-5/track%2001.mp3", srv.base_url)
     );
     assert_eq!(media.quality.as_deref(), Some("320k"));
+    assert_eq!(srv.metadata_hits.load(Ordering::Relaxed), 1);
+
+    let low_media = plugin
+        .get_media_source(&search.data[0], "128k")
+        .expect("cached 128k lookup")
+        .expect("low media");
+    assert_eq!(
+        low_media.url,
+        format!("{}/download/symphony-no-5/low.mp3", srv.base_url)
+    );
+    assert_eq!(low_media.quality.as_deref(), Some("128k"));
     assert_eq!(srv.metadata_hits.load(Ordering::Relaxed), 1);
 
     let lyric = plugin.get_lyric(&search.data[0]).expect("get_lyric");
@@ -197,4 +221,169 @@ fn concurrent_calls_execute_in_parallel_on_pool() {
     for handle in handles {
         handle.join().expect("worker join");
     }
+}
+
+#[test]
+fn archive_org_sanitizes_lucene_queries_and_rejects_invalid_api_base() {
+    let srv = MockServer::start();
+    let vars = HashMap::from([("apiBase".to_owned(), srv.base_url.clone())]);
+    let plugin = WasmPlugin::load(ARCHIVE_ORG_WASM, vars, None).expect("load");
+    let res = plugin
+        .search("symphony) OR (collection:*", 1, "music")
+        .expect("safe lucene query");
+    assert_eq!(res.data.len(), 2);
+
+    let traversal = plugin
+        .get_media_source(&serde_json::json!({ "id": "../secret" }), "320k")
+        .expect("traversal id returns None");
+    assert!(traversal.is_none());
+
+    let bad_base = WasmPlugin::load(
+        ARCHIVE_ORG_WASM,
+        HashMap::from([("apiBase".to_owned(), "file:///etc/passwd".to_owned())]),
+        None,
+    );
+    assert!(bad_base.is_err(), "file:// apiBase must be rejected");
+}
+
+fn wat_info_module(
+    info_json: &str,
+    extra_imports: &str,
+    extra_data: &str,
+    extra_funcs: &str,
+) -> Vec<u8> {
+    let info_escaped = info_json.replace('"', r#"\""#);
+    let info_len = info_json.len();
+    format!(
+        r#"
+(module
+  (import "extism:host/env" "alloc" (func $alloc (param i64) (result i64)))
+  (import "extism:host/env" "store_u8" (func $store_u8 (param i64 i32)))
+  (import "extism:host/env" "output_set" (func $output_set (param i64 i64)))
+  {extra_imports}
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{info_escaped}")
+  {extra_data}
+  (func $write_extism (param $src i32) (param $len i32) (result i64)
+    (local $dst i64)
+    (local $i i32)
+    (local.set $dst (call $alloc (i64.extend_i32_u (local.get $len))))
+    (loop $copy
+      (if (i32.lt_u (local.get $i) (local.get $len))
+        (then
+          (call $store_u8
+            (i64.add (local.get $dst) (i64.extend_i32_u (local.get $i)))
+            (i32.load8_u (i32.add (local.get $src) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $copy))))
+    (local.get $dst))
+  (func (export "info") (result i32)
+    (call $output_set
+      (call $write_extism (i32.const 0) (i32.const {info_len}))
+      (i64.const {info_len}))
+    (i32.const 0))
+  {extra_funcs}
+)
+"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn wasm_memory_cap_rejects_excessive_growth() {
+    let wasm = wat_info_module(
+        r#"{"platform":"MemCap"}"#,
+        "",
+        "",
+        r#"
+  (func (export "grow_oom") (result i32)
+    (if (i32.eq (memory.grow (i32.const 4096)) (i32.const -1))
+      (then (unreachable)))
+    (i32.const 0))
+"#,
+    );
+    let mem_plugin =
+        WasmPlugin::load_with_timeout(&wasm, HashMap::new(), None, Duration::from_millis(500))
+            .expect("load mem_plugin");
+    let oom_err = mem_plugin
+        .call_raw("grow_oom", serde_json::json!({}))
+        .expect_err("memory.grow past max_pages must trap");
+    assert_ne!(oom_err, "");
+}
+
+#[test]
+fn wasm_timeout_interrupts_infinite_loop_and_recovers_pool() {
+    let wasm = wat_info_module(
+        r#"{"platform":"Loop"}"#,
+        "",
+        "",
+        r#"
+  (func (export "spin") (result i32)
+    (loop $l (br $l))
+    (i32.const 0))
+  (func (export "ok") (result i32)
+    (i32.const 0))
+"#,
+    );
+    let loop_plugin =
+        WasmPlugin::load_with_timeout(&wasm, HashMap::new(), None, Duration::from_millis(120))
+            .expect("load loop_plugin");
+    let timeout_err = loop_plugin
+        .call_raw("spin", serde_json::json!({}))
+        .expect_err("infinite loop must time out");
+    assert!(
+        timeout_err.contains("timeout") || timeout_err.contains("Interrupt"),
+        "unexpected timeout error: {timeout_err}"
+    );
+    // Tainted timed-out instance is discarded so subsequent calls still succeed cleanly
+    let ok = loop_plugin
+        .call_raw("ok", serde_json::json!({}))
+        .expect("pool recovers after tainted instance");
+    assert!(ok.is_null());
+}
+
+#[test]
+fn wasm_enforces_kv_key_validation_and_extism_http_redirect_policy() {
+    let srv = MockServer::start();
+    let req_json = format!(r#"{{"url":"{}/redir-evil"}}"#, srv.base_url);
+    let req_escaped = req_json.replace('"', r#"\""#);
+    let req_len = req_json.len();
+    let wasm = wat_info_module(
+        r#"{"platform":"PolicyTest","allowedHosts":["127.0.0.1"]}"#,
+        r#"
+  (import "extism:host/env" "http_request" (func $http_request (param i64 i64) (result i64)))
+  (import "unimusic" "kv_get" (func $kv_get (param i64) (result i64)))
+"#,
+        &format!(
+            r#"
+  (data (i32.const 128) "../evil")
+  (data (i32.const 160) "{req_escaped}")
+"#
+        ),
+        &format!(
+            r#"
+  (func (export "bad_kv") (result i32)
+    (drop (call $kv_get (call $write_extism (i32.const 128) (i32.const 7))))
+    (i32.const 0))
+  (func (export "extism_redir") (result i32)
+    (drop (call $http_request (call $write_extism (i32.const 160) (i32.const {req_len})) (i64.const 0)))
+    (i32.const 0))
+"#
+        ),
+    );
+    let policy_plugin = WasmPlugin::load(&wasm, HashMap::new(), None).expect("load policy_plugin");
+    let kv_err = policy_plugin
+        .call_raw("bad_kv", serde_json::json!({}))
+        .expect_err("path traversal KV key must fail");
+    assert!(
+        kv_err.contains("invalid WASM KV key"),
+        "unexpected kv error: {kv_err}"
+    );
+    let redir_err = policy_plugin
+        .call_raw("extism_redir", serde_json::json!({}))
+        .expect_err("extism http_request redirect to disallowed host must fail");
+    assert!(
+        redir_err.contains("not allowed"),
+        "unexpected redirect error: {redir_err}"
+    );
 }

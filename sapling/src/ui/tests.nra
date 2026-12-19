@@ -1,6 +1,10 @@
+import * as Arenas from "std/arena"
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as Int from "std/int"
+import * as Maps from "std/map"
+import * as Sets from "std/set"
 import * as Ui from "sapling/ui"
 import { Accessor, Resolve, Resource, Scope, Setter } from "sapling/ui"
 import * as Test from "std/test"
@@ -251,6 +255,69 @@ test "registerOnceHandler runs only once and unregisterHandler cancels before in
   Ui.unregisterHandler(ui, cancelledId)
   Ui.dispatchHandler(ui, cancelledId, "never")
   Test.eq(Cells.get(seen), ["first"])
+  Ui.dispose(ui)
+}
+
+test "registerOnceHandler prunes owner state without growing cleanups" {
+  let ownerCleanups = -1
+  let ownerHandlers = -1
+  let liveHandlers = -1
+  const ui = Ui.root((s) => {
+    let i = 0
+    while (i < 50) {
+      const id = Ui.registerOnceHandler(s, (_p) => {})
+      Ui.dispatchHandler(s, id, "x")
+      i = i + 1
+    }
+    const keptId = Ui.registerOnceHandler(s, (_p) => {})
+    const owners = Cells.get(s.runtime.owners)
+    if (Arenas.get(owners, s.owner) is Some(node)) {
+      ownerCleanups = Arrays.length(node.cleanups)
+      ownerHandlers = Sets.size(node.ownedHandlers)
+    }
+    liveHandlers = Maps.size(Cells.get(s.runtime.handlers))
+    Test.eq(ownerCleanups, 0)
+    Test.eq(ownerHandlers, 1)
+    Test.eq(liveHandlers, 1)
+    const child = Ui.createScope(s, (c) => {
+      const _cid = Ui.registerHandler(c, (_p) => {})
+    })
+    Test.eq(Maps.size(Cells.get(s.runtime.handlers)), 2)
+    Ui.dispose(child)
+    Test.eq(Maps.size(Cells.get(s.runtime.handlers)), 1)
+    Ui.unregisterHandler(s, keptId)
+    Test.eq(Maps.size(Cells.get(s.runtime.handlers)), 0)
+  })
+  Ui.dispose(ui)
+}
+
+test "disposeChildren prunes sibling scopes in one batch and postFlush waits for effects" {
+  const ui = Ui.root((s) => {
+    const c1 = Ui.createChild(s)
+    const c2 = Ui.createChild(s)
+    const c3 = Ui.createChild(s)
+    const _h1 = Ui.registerHandler(copy(c1), (_p) => {})
+    const _h2 = Ui.registerHandler(copy(c2), (_p) => {})
+    Test.eq(Maps.size(Cells.get(s.runtime.handlers)), 2)
+    Ui.disposeChildren(s, [c1, c2])
+    Test.eq(Maps.size(Cells.get(s.runtime.handlers)), 0)
+    if (Arenas.get(Cells.get(s.runtime.owners), s.owner) is Some(node)) {
+      Test.eq(node.children, [copy(c3.owner)])
+    } else {
+      assert(false)
+    }
+
+    const #[sig, setSig] = Ui.signal(copy(c3), 1)
+    const log: Cell<Array<string>> = Cells.create([])
+    Ui.effect(copy(c3), sig, (v) => pushLog(log, `effect:${Int.toString(v)}`))
+    const emptyLog: Array<string> = []
+    Cells.set(log, emptyLog)
+    Ui.batch(copy(c3), () => {
+      setSig(2)
+      Ui.onPostFlush(copy(c3), () => pushLog(log, "post"))
+    })
+    Test.eq(Cells.get(log), ["effect:2", "post"])
+  })
   Ui.dispose(ui)
 }
 

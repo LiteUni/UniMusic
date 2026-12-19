@@ -2,18 +2,21 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import * as Float from "std/float"
 import * as Maps from "std/map"
-import * as Str from "std/string"
+import * as Sets from "std/set"
+import { Set } from "std/set"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Format from "app/format"
 import * as Library from "app/library"
 import * as Native from "app/native"
+import * as Fallback from "app/player/fallback"
 import { QueueState } from "app/player/queue"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Playlists from "app/playlists"
 import * as Quality from "app/quality"
 import { AppSettings, LOCAL_PLATFORM, LibraryData, Playlist, PlaylistsData, Track } from "app/types"
+import * as Urls from "app/urls"
 import * as Dialogs from "sapling/dialogs"
 import * as Ui from "sapling/ui"
 import * as I18n from "i18n"
@@ -32,6 +35,107 @@ export function recordTrackRecent(state: AppState, track: Track) uses io, alloc 
   persistLibrary(state)
 }
 
+function applyHydratedById(state: AppState, deltaById: Map<string, Track>) uses io, alloc {
+  if (Maps.size(deltaById) == 0) {
+    return
+  }
+  let saveLib = false
+  let savePl = false
+  Ui.batch(state.scope, () => {
+    const #[nextLocal, localChanged] = Library.mergeHydratedTracksById(
+      state.library.localTracks(),
+      deltaById,
+    )
+    if (localChanged) {
+      state.library.setLocalTracks(nextLocal)
+    }
+    const q = state.playback.queue()
+    const #[nextQueueTracks, qChanged] = Library.mergeHydratedTracksById(q.tracks, deltaById)
+    if (qChanged) {
+      state.playback.setQueue(QueueState {
+        tracks: nextQueueTracks,
+        currentIndex: q.currentIndex,
+        mode: q.mode,
+        failedCount: q.failedCount,
+      })
+      if (state.playback.currentTrack() is Some(cur)) {
+        if (cur.platform == LOCAL_PLATFORM) {
+          if (state.playback.durationSec() <= 0.0 && cur.duration > 0) {
+            state.playback.setDurationSec(Float.fromInt(cur.duration))
+          }
+          State.syncNowPlaying(state)
+        }
+      }
+    }
+    const #[nextFavs, favChanged] = Library.mergeHydratedTracksById(
+      state.library.favorites(),
+      deltaById,
+    )
+    if (favChanged) {
+      state.library.setFavorites(nextFavs)
+      saveLib = true
+    }
+    const #[nextRecent, recentChanged] = Library.mergeHydratedTracksById(
+      state.library.recent(),
+      deltaById,
+    )
+    if (recentChanged) {
+      state.library.setRecent(nextRecent)
+      saveLib = true
+    }
+    const #[nextPlaylists, plChanged] = Playlists.applyHydratedToPlaylists(
+      state.library.playlists(),
+      deltaById,
+    )
+    if (plChanged) {
+      state.library.setPlaylists(nextPlaylists)
+      savePl = true
+    }
+  })
+  if (saveLib) {
+    persistLibrary(state)
+  }
+  if (savePl) {
+    Playlists.savePlaylists(state.dataDir, state.library.playlists())
+  }
+}
+
+function flushQueuedHydration(state: AppState) uses io, alloc {
+  Cells.set(state.library.hydrateFlushScheduled, false)
+  const paths = copy(Cells.get(state.library.queuedHydratePaths))
+  const emptyQueue: Array<string> = []
+  Cells.set(state.library.queuedHydratePaths, emptyQueue)
+  if (Arrays.length(paths) == 0) {
+    return
+  }
+  const st = copy(state)
+  Library.hydrateLocalTracksAsync(
+    state.scope,
+    state.dataDir,
+    paths,
+    (hydrated) => {
+      let inFlight = copy(Cells.get(st.library.hydratingLocalPaths))
+      Cells.set(st.library.hydratingLocalPaths, Map<string, bool> {})
+      for (const p of paths) {
+        const _rm = Maps.remove(mutable inFlight, p)
+      }
+      Cells.set(st.library.hydratingLocalPaths, inFlight)
+      if (Arrays.length(hydrated) == 0) {
+        return
+      }
+      let deltaById: Map<string, Track> = Map {}
+      let cached = copy(Cells.get(st.library.hydratedLocalTracks))
+      Cells.set(st.library.hydratedLocalTracks, Map<string, Track> {})
+      for (const h of hydrated) {
+        cached[h.id] = copy(h)
+        deltaById[h.id] = copy(h)
+      }
+      Cells.set(st.library.hydratedLocalTracks, cached)
+      applyHydratedById(st, deltaById)
+    },
+  )
+}
+
 export function preloadLocalRange(
   state: AppState,
   tracks: Array<Track>,
@@ -47,85 +151,44 @@ export function preloadLocalRange(
   if (Arrays.length(paths) == 0) {
     return
   }
-  Cells.update(
-    state.library.hydratingLocalPaths,
-    (m) => {
-      let next = copy(m)
-      for (const p of paths) {
-        next[p] = true
-      }
-      return next
-    },
-  )
-  const st = copy(state)
-  Library.hydrateLocalTracksAsync(
-    state.scope,
-    state.dataDir,
-    paths,
-    (hydrated) => {
-      Cells.update(st.library.hydratingLocalPaths, (m) => {
-        let next = copy(m)
-        for (const p of paths) {
-          const _ = Maps.remove(mutable next, p)
-        }
-        return next
-      })
-      if (Arrays.length(hydrated) == 0) {
-        return
-      }
-      let saveNeeded = false
-      Ui.batch(st.scope, () => {
-        const #[nextLocal, localChanged] = Library.mergeHydratedTracks(
-          st.library.localTracks(),
-          hydrated,
-        )
-        if (localChanged) {
-          st.library.setLocalTracks(nextLocal)
-        }
-        const q = st.playback.queue()
-        const #[nextQueueTracks, qChanged] = Library.mergeHydratedTracks(q.tracks, hydrated)
-        if (qChanged) {
-          st.playback.setQueue(QueueState {
-            tracks: nextQueueTracks,
-            currentIndex: q.currentIndex,
-            mode: q.mode,
-            failedCount: q.failedCount,
-          })
-          if (st.playback.currentTrack() is Some(cur)) {
-            if (cur.platform == LOCAL_PLATFORM) {
-              if (st.playback.durationSec() <= 0.0 && cur.duration > 0) {
-                st.playback.setDurationSec(Float.fromInt(cur.duration))
-              }
-              State.syncNowPlaying(st)
-            }
-          }
-        }
-        const #[nextFavs, favChanged] = Library.mergeHydratedTracks(
-          st.library.favorites(),
-          hydrated,
-        )
-        if (favChanged) {
-          st.library.setFavorites(nextFavs)
-          saveNeeded = true
-        }
-        const #[nextRecent, recentChanged] = Library.mergeHydratedTracks(
-          st.library.recent(),
-          hydrated,
-        )
-        if (recentChanged) {
-          st.library.setRecent(nextRecent)
-          saveNeeded = true
-        }
-      })
-      if (saveNeeded) {
-        persistLibrary(st)
-      }
-    },
-  )
+  const cachedMap = Cells.get(state.library.hydratedLocalTracks)
+  let cachedHits: Map<string, Track> = Map {}
+  let toFetch: Array<string> = []
+  for (const p of paths) {
+    if (cachedMap[p] is Some(hit)) {
+      cachedHits[p] = copy(hit)
+    } else {
+      Arrays.push(mutable toFetch, p)
+    }
+  }
+  if (Maps.size(cachedHits) > 0) {
+    applyHydratedById(state, cachedHits)
+  }
+  if (Arrays.length(toFetch) == 0) {
+    return
+  }
+  let inFlight = copy(Cells.get(state.library.hydratingLocalPaths))
+  Cells.set(state.library.hydratingLocalPaths, Map<string, bool> {})
+  let queued = copy(Cells.get(state.library.queuedHydratePaths))
+  const emptyQueue: Array<string> = []
+  Cells.set(state.library.queuedHydratePaths, emptyQueue)
+  for (const p of toFetch) {
+    inFlight[p] = true
+    Arrays.push(mutable queued, p)
+  }
+  Cells.set(state.library.hydratingLocalPaths, inFlight)
+  Cells.set(state.library.queuedHydratePaths, queued)
+  if (!Cells.get(state.library.hydrateFlushScheduled)) {
+    Cells.set(state.library.hydrateFlushScheduled, true)
+    const st = copy(state)
+    Ui.onPostFlush(state.scope, () => flushQueuedHydration(st))
+  }
 }
 
 export function refreshLocalTracks(state: AppState) uses io, alloc {
+  const emptyQueue: Array<string> = []
   Cells.set(state.library.hydratingLocalPaths, Map<string, bool> {})
+  Cells.set(state.library.queuedHydratePaths, emptyQueue)
   state.library.setLocalScanning(true)
   const st = copy(state)
   const _started = Ui.replaceSlot(state.library.localScanSlot, (scanScope) => {
@@ -134,7 +197,9 @@ export function refreshLocalTracks(state: AppState) uses io, alloc {
       st.dataDir,
       st.library.settings(),
       (tracks) => Ui.batch(st.scope, () => {
-        st.library.setLocalTracks(tracks)
+        const cached = Cells.get(st.library.hydratedLocalTracks)
+        const #[merged, changed] = Library.mergeHydratedTracksById(tracks, cached)
+        st.library.setLocalTracks(changed ? merged : tracks)
         st.library.setLocalScanning(false)
       }),
     )
@@ -148,19 +213,20 @@ function saveLocalSettingsAndRefresh(state: AppState, nextSettings: AppSettings)
 }
 
 export function setDownloadDir(state: AppState, dir: string) uses io, alloc {
-  let nextSettings = copy(state.library.settings())
-  nextSettings.downloadDir = dir
-  saveLocalSettingsAndRefresh(state, nextSettings)
+  if (Urls.sanitizeLocalPath(dir) is Some(cleanDir)) {
+    let nextSettings = copy(state.library.settings())
+    nextSettings.downloadDir = cleanDir
+    saveLocalSettingsAndRefresh(state, nextSettings)
+  }
 }
 
 export function addLocalFolder(state: AppState, dir: string) uses io, alloc {
-  if (dir == "") {
-    return
-  }
-  let nextSettings = copy(state.library.settings())
-  if (!Arrays.contains(nextSettings.localFolders, dir)) {
-    Arrays.push(mutable nextSettings.localFolders, dir)
-    saveLocalSettingsAndRefresh(state, nextSettings)
+  if (Urls.sanitizeLocalPath(dir) is Some(cleanDir)) {
+    let nextSettings = copy(state.library.settings())
+    if (!Arrays.contains(nextSettings.localFolders, cleanDir)) {
+      Arrays.push(mutable nextSettings.localFolders, cleanDir)
+      saveLocalSettingsAndRefresh(state, nextSettings)
+    }
   }
 }
 
@@ -191,12 +257,17 @@ export function addLocalFiles(state: AppState, paths: Array<string>) uses io, al
     return
   }
   let nextSettings = copy(state.library.settings())
+  let seen: Set<string> = Sets.create()
+  for (const existing of nextSettings.localFiles) {
+    const _added = Sets.add(mutable seen, existing)
+  }
   let changed = false
   for (const raw of paths) {
-    const path = Str.trim(raw)
-    if (path != "" && !Arrays.contains(nextSettings.localFiles, path)) {
-      Arrays.push(mutable nextSettings.localFiles, path)
-      changed = true
+    if (Urls.sanitizeLocalPath(raw) is Some(path)) {
+      if (Sets.add(mutable seen, path)) {
+        Arrays.push(mutable nextSettings.localFiles, path)
+        changed = true
+      }
     }
   }
   if (changed) {
@@ -216,8 +287,21 @@ export function removeLocalFile(state: AppState, filePath: string) uses io, allo
 
 export function toggleStatusBarLyrics(state: AppState, enabled: bool) uses io, alloc {
   let nextSettings = copy(state.library.settings())
+  if (nextSettings.statusBarLyrics == enabled) {
+    return
+  }
   nextSettings.statusBarLyrics = enabled
   State.updateSettings(state, nextSettings)
+  if (!enabled) {
+    Ui.resetSlot(state.playback.lyricSlot)
+    state.playback.setLyricLines([])
+    return
+  }
+  if (state.playback.currentTrack() is Some(track)) {
+    if (Arrays.length(state.playback.lyricLines()) == 0) {
+      Fallback.loadLyricsForTrack(state, track, Cells.get(state.playback.requestSeq))
+    }
+  }
 }
 
 export function toggleStatusBarTranslation(state: AppState, enabled: bool) uses io, alloc {
@@ -371,9 +455,11 @@ export function downloadTrack(state: AppState, track: Track) uses io, alloc {
 }
 
 export function toggleFavoriteTrack(state: AppState, track: Track) uses io, alloc {
-  let nextLib = LibraryData { favorites: copy(state.library.favorites()), recent: [] }
-  const added = Library.toggleFavorite(mutable nextLib, copy(track))
   const key = Library.trackKey(track)
+  const wasFav = Ui.untrack(state.scope, () => Ui.setHas(state.library.favoriteKeys, key))
+  const added = !wasFav
+  let nextLib = LibraryData { favorites: copy(state.library.favorites()), recent: [] }
+  Library.setFavorite(mutable nextLib, copy(track), added)
   Ui.batch(state.scope, () => {
     state.library.setFavorites(nextLib.favorites)
     if (added) {
@@ -420,8 +506,12 @@ export function addTracksToPlaylist(
   playlistId: string,
   tracks: Array<Track>,
 ): int uses io, alloc {
+  const #[freshTracks, _changed] = Library.mergeHydratedTracksById(
+    tracks,
+    Cells.get(state.library.hydratedLocalTracks),
+  )
   let next = copy(state.library.playlists())
-  const added = Playlists.addTracks(mutable next, playlistId, tracks)
+  const added = Playlists.addTracks(mutable next, playlistId, freshTracks)
   savePlaylists(state, next)
   return added
 }

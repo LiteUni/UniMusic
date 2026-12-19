@@ -90,6 +90,14 @@ export function dispose(scope: Scope) uses io, alloc {
   ScopeMod.dispose(scope)
 }
 
+export function disposeChildren(parent: Scope, children: Array<Scope>) uses io, alloc {
+  ScopeMod.disposeChildren(parent, children)
+}
+
+export function onPostFlush(ui: Scope, escaping hook: () => void uses (io, alloc)) uses io, alloc {
+  Reactive.onPostFlush(ui, hook)
+}
+
 export function createSlot(parent: Scope): ScopeSlot uses alloc {
   return ScopeMod.createSlot(parent)
 }
@@ -195,12 +203,9 @@ export function setAdd<T: Equatable & Hashable>(
   target: ReactiveSet<T>,
   item: T,
 ): bool uses io, alloc {
-  let added = false
-  Cells.update(target.values, (current) => {
-    let next = copy(current)
-    added = Sets.add(mutable next, copy(item))
-    return copy(next)
-  })
+  let next = Model.takeSet(target.values)
+  const added = Sets.add(mutable next, copy(item))
+  Cells.set(target.values, next)
   if (!added) {
     return false
   }
@@ -212,12 +217,9 @@ export function setRemove<T: Equatable & Hashable>(
   target: ReactiveSet<T>,
   item: T,
 ): bool uses io, alloc {
-  let removed = false
-  Cells.update(target.values, (current) => {
-    let next = copy(current)
-    removed = Sets.remove(mutable next, item)
-    return copy(next)
-  })
+  let next = Model.takeSet(target.values)
+  const removed = Sets.remove(mutable next, item)
+  Cells.set(target.values, next)
   if (!removed) {
     return false
   }

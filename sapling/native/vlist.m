@@ -2,9 +2,36 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 
 #import "motion.h"
 #import "sapling_internal.h"
+
+static void DisarmDispatchTimer(dispatch_source_t timer) {
+  if (timer != nil) {
+    dispatch_source_set_timer(timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+  }
+}
+
+static void CancelDispatchTimer(dispatch_source_t __strong *timerSlot) {
+  if (*timerSlot != nil) {
+    dispatch_source_cancel(*timerSlot);
+    *timerSlot = nil;
+  }
+}
+
+static dispatch_source_t EnsureMainDispatchTimer(dispatch_source_t __strong *timerSlot,
+                                                 void (^handler)(void)) {
+  if (*timerSlot == nil) {
+    dispatch_source_t timer =
+        dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(timer, handler);
+    dispatch_source_set_timer(timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    dispatch_resume(timer);
+    *timerSlot = timer;
+  }
+  return *timerSlot;
+}
 
 CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
   CGFloat w = NSWidth(vlist.bounds);
@@ -27,14 +54,22 @@ CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
   [self.scrollObserver attach];
 }
 
+- (void)dealloc {
+  CancelDispatchTimer(&_hoverDwellTimer);
+  CancelDispatchTimer(&_scrollSettleTimer);
+}
+
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   [self.scrollObserver attach];
   if (self.window == nil) {
     [self.reorder resetImmediateWithRows:self.knownSlots];
     self.activelyScrolling = NO;
-    self.scrollSettleToken++;
-    self.hoverDwellToken++;
+    self.pendingHoverIdx = -1;
+    self.scrollSettleDueNs = UINT64_MAX;
+    self.hoverDwellDueNs = UINT64_MAX;
+    CancelDispatchTimer(&_hoverDwellTimer);
+    CancelDispatchTimer(&_scrollSettleTimer);
   }
 }
 
@@ -92,38 +127,52 @@ CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
 }
 
 - (void)cancelHoverActionReveal {
-  self.hoverDwellToken++;
+  self.hoverDwellDueNs = UINT64_MAX;
+  self.pendingHoverIdx = -1;
+  DisarmDispatchTimer(self.hoverDwellTimer);
   [self emitHoverIndex:-1];
 }
 
 - (void)scheduleHoverActionReveal:(NSInteger)targetIdx {
   if (self.reportedHoverIndex == targetIdx) {
-    self.hoverDwellToken++;
+    self.hoverDwellDueNs = UINT64_MAX;
+    self.pendingHoverIdx = -1;
+    DisarmDispatchTimer(self.hoverDwellTimer);
     return;
   }
   if (self.reportedHoverIndex >= 0) {
     [self emitHoverIndex:-1];
   }
-  uint64_t tok = ++self.hoverDwellToken;
   if (targetIdx < 0) {
+    self.hoverDwellDueNs = UINT64_MAX;
+    self.pendingHoverIdx = -1;
+    DisarmDispatchTimer(self.hoverDwellTimer);
     return;
   }
+  self.pendingHoverIdx = targetIdx;
+  self.hoverDwellDueNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (28ULL * NSEC_PER_MSEC);
   __weak SaplingVirtualListView *weakSelf = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(28 * NSEC_PER_MSEC)),
-                 dispatch_get_main_queue(), ^{
-                   SaplingVirtualListView *strongSelf = weakSelf;
-                   if (strongSelf == nil || strongSelf.hoverDwellToken != tok) {
-                     return;
-                   }
-                   if (!strongSelf.fluidHover.pointerInside || strongSelf.activelyScrolling ||
-                       strongSelf.reorder.dragging) {
-                     return;
-                   }
-                   if (strongSelf.fluidHover.litIndex != targetIdx) {
-                     return;
-                   }
-                   [strongSelf emitHoverIndex:targetIdx];
-                 });
+  dispatch_source_t timer = EnsureMainDispatchTimer(&_hoverDwellTimer, ^{
+    SaplingVirtualListView *strongSelf = weakSelf;
+    if (strongSelf == nil) {
+      return;
+    }
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (2ULL * NSEC_PER_MSEC) <
+        strongSelf.hoverDwellDueNs) {
+      return;
+    }
+    NSInteger idx = strongSelf.pendingHoverIdx;
+    strongSelf.pendingHoverIdx = -1;
+    strongSelf.hoverDwellDueNs = UINT64_MAX;
+    DisarmDispatchTimer(strongSelf.hoverDwellTimer);
+    if (idx < 0 || !strongSelf.fluidHover.pointerInside || strongSelf.activelyScrolling ||
+        strongSelf.reorder.dragging || strongSelf.fluidHover.litIndex != idx) {
+      return;
+    }
+    [strongSelf emitHoverIndex:idx];
+  });
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 28LL * NSEC_PER_MSEC),
+                            DISPATCH_TIME_FOREVER, 2LL * NSEC_PER_MSEC);
 }
 
 - (void)handleScrollBoundsChanged {
@@ -131,7 +180,7 @@ CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
     return;
   }
   self.activelyScrolling = YES;
-  uint64_t tok = ++self.scrollSettleToken;
+  self.scrollSettleDueNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (90ULL * NSEC_PER_MSEC);
   // Suppress row action fades while scrolling past rows under a stationary cursor
   [self cancelHoverActionReveal];
   if (self.fluidHover.pointerInside) {
@@ -147,28 +196,35 @@ CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
     }
   }
   __weak SaplingVirtualListView *weakSelf = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(90 * NSEC_PER_MSEC)),
-                 dispatch_get_main_queue(), ^{
-                   SaplingVirtualListView *strongSelf = weakSelf;
-                   if (strongSelf == nil || strongSelf.scrollSettleToken != tok) {
-                     return;
-                   }
-                   strongSelf.activelyScrolling = NO;
-                   if (strongSelf.reorder.dragging || !strongSelf.fluidHover.pointerInside ||
-                       strongSelf.window == nil || !strongSelf.window.isVisible) {
-                     return;
-                   }
-                   NSPoint winPt = strongSelf.window.mouseLocationOutsideOfEventStream;
-                   strongSelf.lastWindowPoint = winPt;
-                   NSPoint pt = [strongSelf convertPoint:winPt fromView:nil];
-                   if (NSPointInRect(pt, strongSelf.visibleRect)) {
-                     [strongSelf updateHoverAtPoint:pt snap:YES];
-                     [strongSelf emitHoverIndex:strongSelf.fluidHover.litIndex];
-                   } else {
-                     [strongSelf.fluidHover hideAnimated:YES];
-                     [strongSelf cancelHoverActionReveal];
-                   }
-                 });
+  dispatch_source_t timer = EnsureMainDispatchTimer(&_scrollSettleTimer, ^{
+    SaplingVirtualListView *strongSelf = weakSelf;
+    if (strongSelf == nil) {
+      return;
+    }
+    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (5ULL * NSEC_PER_MSEC) <
+        strongSelf.scrollSettleDueNs) {
+      return;
+    }
+    strongSelf.scrollSettleDueNs = UINT64_MAX;
+    DisarmDispatchTimer(strongSelf.scrollSettleTimer);
+    strongSelf.activelyScrolling = NO;
+    if (strongSelf.reorder.dragging || !strongSelf.fluidHover.pointerInside ||
+        strongSelf.window == nil || !strongSelf.window.isVisible) {
+      return;
+    }
+    NSPoint winPt = strongSelf.window.mouseLocationOutsideOfEventStream;
+    strongSelf.lastWindowPoint = winPt;
+    NSPoint pt = [strongSelf convertPoint:winPt fromView:nil];
+    if (NSPointInRect(pt, strongSelf.visibleRect)) {
+      [strongSelf updateHoverAtPoint:pt snap:YES];
+      [strongSelf emitHoverIndex:strongSelf.fluidHover.litIndex];
+    } else {
+      [strongSelf.fluidHover hideAnimated:YES];
+      [strongSelf cancelHoverActionReveal];
+    }
+  });
+  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 90LL * NSEC_PER_MSEC),
+                            DISPATCH_TIME_FOREVER, 5LL * NSEC_PER_MSEC);
 }
 
 - (void)layout {
@@ -193,10 +249,10 @@ CGFloat SPLVirtualListEffectiveWidth(SaplingVirtualListView *vlist) {
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.tracking != nil) {
-    [self removeTrackingArea:self.tracking];
+    return;
   }
   self.tracking =
-      [[NSTrackingArea alloc] initWithRect:self.bounds
+      [[NSTrackingArea alloc] initWithRect:NSZeroRect
                                    options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                                            NSTrackingActiveAlways | NSTrackingInVisibleRect
                                      owner:self

@@ -1,4 +1,3 @@
-import * as Arrays from "std/array"
 import * as Float from "std/float"
 import * as I18n from "i18n"
 import * as Format from "app/format"
@@ -27,13 +26,20 @@ export function buildQueueDrawer(
   closeQueue: Setter<bool>,
 ): View uses io, alloc {
   const st = copy(state)
-  const queueTracks = Ui.memo(ui, (): Array<Track> => copy(st.playback.queue().tracks))
+  const queueVisible = Ui.memo(ui, (): bool => queueOpen() && st.ui.searchVisible())
+  const queueTracks = Ui.memo(ui, (): Array<Track> => {
+    if (!queueVisible()) {
+      const empty: Array<Track> = []
+      return empty
+    }
+    return copy(st.playback.queue().tracks)
+  })
   const isCurrentIndex = Ui.selector(ui, st.playback.currentQueueIndex)
 
   const headerLabel = Controls.text(
     ui,
     value: () => I18n.t(st.tr, "player.queue_title", [
-      I18n.intParam("count", Arrays.length(st.playback.queue().tracks)),
+      I18n.intParam("count", st.playback.queueCount()),
     ]),
     font: FontStyle.Semibold,
     size: 13.0,
@@ -153,7 +159,7 @@ export function buildQueueDrawer(
   const setVp = qlist.list.setViewport
   Ui.effect(ui, queueOpen, (open) => {
     if (open) {
-      const idx = st.playback.queue().currentIndex
+      const idx = st.playback.currentQueueIndex()
       if (idx >= 0) {
         const topY = Float.fromInt(idx) * QUEUE_ROW_HEIGHT
         reveal(idx)
@@ -163,12 +169,13 @@ export function buildQueueDrawer(
   })
 
   const rangeAcc = qlist.list.range
+  const itemsVerAcc = qlist.list.itemsVersion
   Ui.effect(
     ui,
-    () => queueOpen() ? Some(#[rangeAcc(), queueTracks()]) : None,
+    () => queueVisible() ? Some(#[rangeAcc(), itemsVerAcc()]) : None,
     (maybe) => {
-      if (maybe is Some(#[r, curTracks])) {
-        LibraryActions.preloadLocalRange(st, curTracks, r.start, r.end + 6)
+      if (maybe is Some(#[r, _ver])) {
+        LibraryActions.preloadLocalRange(st, queueTracks(), r.start, r.end + 6)
       }
     },
   )

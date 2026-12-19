@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -7,7 +9,12 @@ use base64::Engine as _;
 use plugin_types::HttpBatchRequest;
 use tiny_http::{Header, Response, Server, StatusCode};
 
-use crate::{FetchPool, check_url_allowed, execute_batch_request};
+use crate::client::execute_batch_request_with_policy;
+use crate::policy::validate_http_url;
+use crate::{
+    FetchPool, FetchReply, FetchRequest, RequestCancelHandle, check_url_allowed,
+    execute_batch_request, open_safe_get_cancellable,
+};
 
 struct MockServer {
     base_url: String,
@@ -164,4 +171,221 @@ fn execute_batch_runs_in_parallel_and_preserves_order() {
         })
         .collect();
     assert_eq!(decoded, vec!["one", "two", "three", "four"]);
+}
+
+#[test]
+fn ssrf_blocks_private_metadata_obfuscated_and_strict_loopback_targets() {
+    let blocked_always = [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+        "http://100.64.0.1/",
+        "http://0.0.0.0/",
+        "http://127.0.0.2/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[fe80::1]/",
+        "http://[fc00::1]/",
+        "http://[::]/",
+        "http://localhost/",
+        "http://localhost./",
+        "http://printer.local/",
+        "http://metadata.google.internal/",
+        "ftp://example.com/file",
+        "file:///etc/passwd",
+        "https://archive.org@10.0.0.1/",
+    ];
+    for url in blocked_always {
+        assert!(
+            validate_http_url(url, None, true).is_err(),
+            "expected SSRF target to be blocked: {url}"
+        );
+        assert!(
+            check_url_allowed(url, &["*".to_owned()]).is_err(),
+            "expected wildcard allowlist not to bypass SSRF: {url}"
+        );
+    }
+
+    assert!(validate_http_url("http://127.0.0.1:8080/ok", None, false).is_err());
+    assert!(validate_http_url("http://[::1]:8080/ok", None, false).is_err());
+    assert!(validate_http_url("http://127.0.0.1:8080/ok", None, true).is_ok());
+    assert!(validate_http_url("https://93.184.216.34/ok", None, false).is_ok());
+}
+
+#[test]
+fn rejects_oversized_content_length_and_enforces_timeout_on_stalled_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains("GET /huge ") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n",
+                );
+            } else {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+    });
+
+    let huge_resp = execute_batch_request_with_policy(
+        HttpBatchRequest {
+            method: "GET".to_owned(),
+            url: format!("http://{addr}/huge"),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+            follow_redirects: false,
+        },
+        None,
+        true,
+    );
+    assert_eq!(huge_resp.code.as_deref(), Some("ERR_BAD_RESPONSE"));
+
+    let timeout_resp = execute_batch_request_with_policy(
+        HttpBatchRequest {
+            method: "GET".to_owned(),
+            url: format!("http://{addr}/stall"),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(150),
+            follow_redirects: false,
+        },
+        None,
+        true,
+    );
+    assert_eq!(timeout_resp.code.as_deref(), Some("ECONNABORTED"));
+    let _ = handle.join();
+}
+
+#[test]
+fn rejects_multiple_location_headers_and_private_redirects() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains("GET /multi-loc ") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /a\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+
+    let multi = execute_batch_request_with_policy(
+        HttpBatchRequest {
+            method: "GET".to_owned(),
+            url: format!("http://{addr}/multi-loc"),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+            follow_redirects: true,
+        },
+        None,
+        true,
+    );
+    assert_eq!(multi.code.as_deref(), Some("ERR_BAD_RESPONSE"));
+
+    let redir_ssrf = execute_batch_request_with_policy(
+        HttpBatchRequest {
+            method: "GET".to_owned(),
+            url: format!("http://{addr}/ssrf-redir"),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: None,
+            timeout_ms: Some(1_000),
+            follow_redirects: true,
+        },
+        None,
+        true,
+    );
+    assert_eq!(redir_ssrf.code.as_deref(), Some("ERR_HOST_NOT_ALLOWED"));
+    let _ = handle.join();
+}
+
+#[test]
+fn cancel_handle_aborts_stalled_stream_and_fetch_encodes_chunked_base64() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let srv_handle = std::thread::spawn(move || {
+        if let Ok((mut s1, _)) = listener.accept() {
+            let mut buf = [0_u8; 512];
+            let _ = s1.read(&mut buf);
+            let _ = s1.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\npart",
+            );
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        if let Ok((mut s2, _)) = listener.accept() {
+            let mut buf = [0_u8; 512];
+            let _ = s2.read(&mut buf);
+            let _ = s2.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            let _ = s2.write_all(b"6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n");
+        }
+    });
+
+    let cancel = Arc::new(RequestCancelHandle::new());
+    let cancel_trigger = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        cancel_trigger.cancel();
+    });
+
+    let started = std::time::Instant::now();
+    let (mut resp, _) = open_safe_get_cancellable(
+        &format!("http://{addr}/stalled"),
+        &[],
+        Duration::from_secs(5),
+        true,
+        &cancel,
+    )
+    .expect("headers received before body stall");
+    let mut body = Vec::new();
+    let read_res = resp.body_mut().as_reader().read_to_end(&mut body);
+    assert!(read_res.is_err());
+    assert!(started.elapsed() < Duration::from_millis(500));
+
+    let pool = FetchPool::new(1);
+    let (tx, rx) = std::sync::mpsc::channel();
+    pool.submit(
+        42,
+        FetchRequest {
+            method: "GET".to_owned(),
+            url: format!("http://{addr}/chunked"),
+            headers: HashMap::new(),
+            body: None,
+            timeout_ms: Some(1_000),
+        },
+        move |reply| {
+            let _ = tx.send(reply);
+        },
+    )
+    .expect("submit fetch");
+    let FetchReply::Done { req_id, response } = rx.recv().expect("fetch reply");
+    assert_eq!(req_id, 42);
+    assert_eq!(response.error, None);
+    assert_eq!(response.body_base64, "aGVsbG8gd29ybGQ=");
+    let _ = srv_handle.join();
 }

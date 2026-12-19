@@ -1,4 +1,4 @@
-#![feature(mpmc_channel, likely_unlikely, iter_intersperse)]
+#![feature(mpmc_channel, likely_unlikely)]
 
 mod cache;
 mod download;

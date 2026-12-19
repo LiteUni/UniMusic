@@ -68,8 +68,14 @@ export struct OwnerNode {
   children: Array<Handle<OwnerNode>>
   sources: Array<Handle<SourceNode>>
   comps: Array<Handle<CompNode>>
+  ownedHandlers: Set<int>
   cleanups: Array<Cleanup>
   disposed: bool
+}
+
+export struct HandlerEntry {
+  owner: Handle<OwnerNode>
+  fn: Handler
 }
 
 export struct Runtime {
@@ -79,9 +85,10 @@ export struct Runtime {
   observerStack: Cell<Array<ObserverFrame>>
   pendingEffects: Cell<Array<Handle<CompNode>>>
   pendingEffectSet: Cell<Set<Handle<CompNode>>>
+  postFlushHooks: Cell<Array<() => void uses (io, alloc)>>
   batchDepth: Cell<int>
   flushing: Cell<bool>
-  handlers: Cell<Map<int, Handler>>
+  handlers: Cell<Map<int, HandlerEntry>>
   nextHandlerId: Cell<int>
 }
 
@@ -107,11 +114,37 @@ export function createRuntime(): Runtime uses alloc {
     observerStack: Cells.create([]),
     pendingEffects: Cells.create([]),
     pendingEffectSet: Cells.create(Sets.create()),
+    postFlushHooks: Cells.create([]),
     batchDepth: Cells.create(0),
     flushing: Cells.create(false),
-    handlers: Cells.create(Map<int, Handler> {}),
+    handlers: Cells.create(Map<int, HandlerEntry> {}),
     nextHandlerId: Cells.create(startHandlerId),
   }
+}
+
+export function takeArena<T>(cell: Cell<Arena<T>>): Arena<T> uses alloc {
+  const taken = copy(Cells.get(cell))
+  Cells.set(cell, Arenas.create<T>())
+  return taken
+}
+
+export function takeSet<T: Hashable>(cell: Cell<Set<T>>): Set<T> uses alloc {
+  const taken = copy(Cells.get(cell))
+  Cells.set(cell, Sets.create<T>())
+  return taken
+}
+
+export function takeMap<K: Hashable, V>(cell: Cell<Map<K, V>>): Map<K, V> uses alloc {
+  const taken = copy(Cells.get(cell))
+  Cells.set(cell, Map<K, V> {})
+  return taken
+}
+
+export function takeArray<T>(cell: Cell<Array<T>>): Array<T> uses alloc {
+  const taken = copy(Cells.get(cell))
+  const empty: Array<T> = []
+  Cells.set(cell, empty)
+  return taken
 }
 
 export function filterHandles<T: Equatable>(handles: Array<T>, excluded: T): Array<T> uses alloc {
@@ -122,6 +155,34 @@ export function filterHandles<T: Equatable>(handles: Array<T>, excluded: T): Arr
     }
   }
   return kept
+}
+
+export function filterOutHandles<T: Equatable & Hashable>(
+  handles: Array<T>,
+  excluded: Set<T>,
+): Array<T> uses alloc {
+  let kept: Array<T> = []
+  for (const handle of handles) {
+    if (!Sets.has(excluded, handle)) {
+      Arrays.push(mutable kept, copy(handle))
+    }
+  }
+  return kept
+}
+
+export function enqueuePostFlushHook(
+  runtime: Runtime,
+  escaping hook: () => void uses (io, alloc),
+) uses alloc {
+  let hooks = takeArray(runtime.postFlushHooks)
+  Arrays.push(mutable hooks, hook)
+  Cells.set(runtime.postFlushHooks, hooks)
+}
+
+export function drainPostFlushHooks(
+  runtime: Runtime,
+): Array<() => void uses (io, alloc)> uses alloc {
+  return takeArray(runtime.postFlushHooks)
 }
 
 export function isTracking(runtime: Runtime): bool {
@@ -136,34 +197,25 @@ export function enqueuePendingEffects(
     return
   }
   let added: Array<Handle<CompNode>> = []
-  Cells.update(runtime.pendingEffectSet, (seen) => {
-    let next = copy(seen)
-    for (const eff of effects) {
-      if (Sets.add(mutable next, copy(eff))) {
-        Arrays.push(mutable added, copy(eff))
-      }
+  let seen = takeSet(runtime.pendingEffectSet)
+  for (const eff of effects) {
+    if (Sets.add(mutable seen, copy(eff))) {
+      Arrays.push(mutable added, copy(eff))
     }
-    return next
-  })
+  }
+  Cells.set(runtime.pendingEffectSet, seen)
   if (Arrays.length(added) > 0) {
-    Cells.update(runtime.pendingEffects, (pending) => {
-      let next = copy(pending)
-      for (const eff of added) {
-        Arrays.push(mutable next, copy(eff))
-      }
-      return next
-    })
+    let pending = takeArray(runtime.pendingEffects)
+    for (const eff of added) {
+      Arrays.push(mutable pending, copy(eff))
+    }
+    Cells.set(runtime.pendingEffects, pending)
   }
 }
 
 export function drainPendingEffects(runtime: Runtime): Array<Handle<CompNode>> uses alloc {
-  let drained: Array<Handle<CompNode>> = []
-  Cells.update(runtime.pendingEffects, (pending) => {
-    drained = copy(pending)
-    return []
-  })
-  const emptySet: Set<Handle<CompNode>> = Sets.create()
-  Cells.set(runtime.pendingEffectSet, emptySet)
+  const drained = takeArray(runtime.pendingEffects)
+  Cells.set(runtime.pendingEffectSet, Sets.create<Handle<CompNode>>())
   return drained
 }
 
@@ -172,25 +224,18 @@ export function addSourceHandle(
   owner: Handle<OwnerNode>,
   source: SourceNode,
 ): Handle<SourceNode> uses alloc {
-  let created: Option<Handle<SourceNode>> = None
-  Cells.update(runtime.sources, (arena) => {
-    let next = copy(arena)
-    created = Some(Arenas.insert(mutable next, source))
-    return copy(next)
+  let sources = takeArena(runtime.sources)
+  const handle = Arenas.insert(mutable sources, source)
+  Cells.set(runtime.sources, sources)
+
+  let owners = takeArena(runtime.owners)
+  const _ok = Arenas.update(mutable owners, owner, (node) => {
+    let updated = copy(node)
+    Arrays.push(mutable updated.sources, copy(handle))
+    return updated
   })
-  if (created is Some(handle)) {
-    Cells.update(runtime.owners, (arena) => {
-      let next = copy(arena)
-      Arenas.update(mutable next, owner, (node) => {
-        let updated = copy(node)
-        Arrays.push(mutable updated.sources, copy(handle))
-        return copy(updated)
-      })
-      return copy(next)
-    })
-    return handle
-  }
-  panic("failed to insert source")
+  Cells.set(runtime.owners, owners)
+  return handle
 }
 
 // Transient per-key buckets outlive individual readers and prune themselves when empty
@@ -198,31 +243,35 @@ export function addTransientSourceHandle(
   runtime: Runtime,
   escaping onZeroSubscribers: () => void uses alloc,
 ): Handle<SourceNode> uses alloc {
-  let created: Option<Handle<SourceNode>> = None
-  Cells.update(runtime.sources, (arena) => {
-    let next = copy(arena)
-    created = Some(
-      Arenas.insert(mutable next, SourceNode {
-        version: 0,
-        subscribers: Sets.create(),
-        refresh: None,
-        onZeroSubscribers: Some(onZeroSubscribers),
-      }),
-    )
-    return next
+  let sources = takeArena(runtime.sources)
+  const handle = Arenas.insert(mutable sources, SourceNode {
+    version: 0,
+    subscribers: Sets.create(),
+    refresh: None,
+    onZeroSubscribers: Some(onZeroSubscribers),
   })
-  if (created is Some(handle)) {
-    return handle
-  }
-  panic("failed to insert transient source")
+  Cells.set(runtime.sources, sources)
+  return handle
 }
 
 export function removeSourceHandle(runtime: Runtime, sourceHandle: Handle<SourceNode>) uses alloc {
-  Cells.update(runtime.sources, (arena) => {
-    let next = copy(arena)
-    const _removed = Arenas.remove(mutable next, sourceHandle)
-    return next
-  })
+  let sources = takeArena(runtime.sources)
+  const _removed = Arenas.remove(mutable sources, sourceHandle)
+  Cells.set(runtime.sources, sources)
+}
+
+export function removeSourceHandles(
+  runtime: Runtime,
+  sourceHandles: Array<Handle<SourceNode>>,
+) uses alloc {
+  if (Arrays.length(sourceHandles) == 0) {
+    return
+  }
+  let sources = takeArena(runtime.sources)
+  for (const h of sourceHandles) {
+    const _removed = Arenas.remove(mutable sources, h)
+  }
+  Cells.set(runtime.sources, sources)
 }
 
 export function addCompHandle(
@@ -230,25 +279,58 @@ export function addCompHandle(
   owner: Handle<OwnerNode>,
   comp: CompNode,
 ): Handle<CompNode> uses alloc {
-  let created: Option<Handle<CompNode>> = None
-  Cells.update(runtime.comps, (arena) => {
-    let next = copy(arena)
-    created = Some(Arenas.insert(mutable next, comp))
-    return copy(next)
+  let comps = takeArena(runtime.comps)
+  const handle = Arenas.insert(mutable comps, comp)
+  Cells.set(runtime.comps, comps)
+
+  let owners = takeArena(runtime.owners)
+  const _ok = Arenas.update(mutable owners, owner, (node) => {
+    let updated = copy(node)
+    Arrays.push(mutable updated.comps, copy(handle))
+    return updated
   })
-  if (created is Some(handle)) {
-    Cells.update(runtime.owners, (arena) => {
-      let next = copy(arena)
-      Arenas.update(mutable next, owner, (node) => {
-        let updated = copy(node)
-        Arrays.push(mutable updated.comps, copy(handle))
-        return copy(updated)
-      })
-      return copy(next)
-    })
-    return handle
+  Cells.set(runtime.owners, owners)
+  return handle
+}
+
+function detachSubscriber(
+  mutable sources: Arena<SourceNode>,
+  srcHandle: Handle<SourceNode>,
+  compHandle: Handle<CompNode>,
+  mutable becameEmpty: Array<#[Handle<SourceNode>, () => void uses alloc]>,
+) uses alloc {
+  const _ok = Arenas.update(mutable sources, srcHandle, (src) => {
+    let updated = copy(src)
+    const _erased = Sets.remove(mutable updated.subscribers, compHandle)
+    if (Sets.size(updated.subscribers) == 0) {
+      if (updated.onZeroSubscribers is Some(cb)) {
+        Arrays.push(mutable becameEmpty, #[copy(srcHandle), cb])
+      }
+    }
+    return copy(updated)
+  })
+}
+
+function pruneZeroSubscriberSources(
+  runtime: Runtime,
+  becameEmpty: Array<#[Handle<SourceNode>, () => void uses alloc]>,
+) uses alloc {
+  if (Arrays.length(becameEmpty) == 0) {
+    return
   }
-  panic("failed to insert computation")
+  let toRemove: Array<Handle<SourceNode>> = []
+  for (const #[srcHandle, cb] of becameEmpty) {
+    let stillEmpty = false
+    const curSources = Cells.get(runtime.sources)
+    if (Arenas.get(curSources, srcHandle) is Some(src)) {
+      stillEmpty = Sets.size(src.subscribers) == 0
+    }
+    if (stillEmpty) {
+      cb()
+      Arrays.push(mutable toRemove, copy(srcHandle))
+    }
+  }
+  removeSourceHandles(runtime, toRemove)
 }
 
 function updateSourceSubscribers(
@@ -261,41 +343,34 @@ function updateSourceSubscribers(
     return
   }
   let becameEmpty: Array<#[Handle<SourceNode>, () => void uses alloc]> = []
-  Cells.update(runtime.sources, (arena) => {
-    let next = copy(arena)
-    for (const srcHandle of added) {
-      Arenas.update(mutable next, srcHandle, (src) => {
-        let updated = copy(src)
-        const _inserted = Sets.add(mutable updated.subscribers, copy(compHandle))
-        return copy(updated)
-      })
-    }
-    for (const srcHandle of removed) {
-      Arenas.update(mutable next, srcHandle, (src) => {
-        let updated = copy(src)
-        const _erased = Sets.remove(mutable updated.subscribers, compHandle)
-        if (Sets.size(updated.subscribers) == 0) {
-          if (updated.onZeroSubscribers is Some(cb)) {
-            Arrays.push(mutable becameEmpty, #[copy(srcHandle), cb])
-          }
-        }
-        return copy(updated)
-      })
-    }
-    return next
-  })
-
-  for (const #[srcHandle, cb] of becameEmpty) {
-    let stillEmpty = false
-    const curSources = Cells.get(runtime.sources)
-    if (Arenas.get(curSources, srcHandle) is Some(src)) {
-      stillEmpty = Sets.size(src.subscribers) == 0
-    }
-    if (stillEmpty) {
-      cb()
-      removeSourceHandle(runtime, srcHandle)
-    }
+  let sources = takeArena(runtime.sources)
+  for (const srcHandle of added) {
+    const _ok = Arenas.update(mutable sources, srcHandle, (src) => {
+      let updated = copy(src)
+      const _inserted = Sets.add(mutable updated.subscribers, copy(compHandle))
+      return copy(updated)
+    })
   }
+  for (const srcHandle of removed) {
+    detachSubscriber(mutable sources, srcHandle, compHandle, mutable becameEmpty)
+  }
+  Cells.set(runtime.sources, sources)
+  pruneZeroSubscriberSources(runtime, becameEmpty)
+}
+
+function sameSourceOrder(oldDeps: Array<Dep>, newSources: Array<Handle<SourceNode>>): bool {
+  const len = Arrays.length(oldDeps)
+  if (len != Arrays.length(newSources)) {
+    return false
+  }
+  let i = 0
+  while (i < len) {
+    if (oldDeps[i].source != newSources[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
 }
 
 export function commitDeps(
@@ -312,7 +387,31 @@ export function commitDeps(
   }
 
   const sourcesArena = Cells.get(runtime.sources)
-  let nextDeps: Array<Dep> = []
+  if (sameSourceOrder(oldDeps, newSources)) {
+    let nextDeps: Array<Dep> = Arrays.withCapacity(Arrays.length(newSources))
+    let allAlive = true
+    for (const srcHandle of newSources) {
+      if (Arenas.get(sourcesArena, srcHandle) is Some(src)) {
+        Arrays.push(mutable nextDeps, Dep { source: copy(srcHandle), version: src.version })
+      } else {
+        allAlive = false
+        break
+      }
+    }
+    if (allAlive) {
+      let nextComps = takeArena(runtime.comps)
+      const _ok = Arenas.update(mutable nextComps, compHandle, (c) => {
+        let updated = copy(c)
+        updated.deps = copy(nextDeps)
+        updated.state = NodeState.Clean
+        return updated
+      })
+      Cells.set(runtime.comps, nextComps)
+      return
+    }
+  }
+
+  let nextDeps: Array<Dep> = Arrays.withCapacity(Arrays.length(newSources))
   let nextSourceSet: Set<Handle<SourceNode>> = Sets.create()
   for (const srcHandle of newSources) {
     if (Arenas.get(sourcesArena, srcHandle) is Some(src)) {
@@ -340,56 +439,79 @@ export function commitDeps(
     }
   }
 
-  Cells.update(runtime.comps, (arena) => {
-    let next = copy(arena)
-    Arenas.update(mutable next, compHandle, (c) => {
-      let updated = copy(c)
-      updated.deps = copy(nextDeps)
-      updated.state = NodeState.Clean
-      return updated
-    })
-    return next
+  let nextComps = takeArena(runtime.comps)
+  const _ok = Arenas.update(mutable nextComps, compHandle, (c) => {
+    let updated = copy(c)
+    updated.deps = copy(nextDeps)
+    updated.state = NodeState.Clean
+    return updated
   })
+  Cells.set(runtime.comps, nextComps)
 
   updateSourceSubscribers(runtime, compHandle, added, removed)
 }
 
 export function removeComp(runtime: Runtime, compHandle: Handle<CompNode>) uses alloc {
   let oldSources: Array<Handle<SourceNode>> = []
-  Cells.update(runtime.comps, (arena) => {
-    let next = copy(arena)
-    if (Arenas.remove(mutable next, compHandle) is Some(comp)) {
-      for (const dep of comp.deps) {
-        Arrays.push(mutable oldSources, copy(dep.source))
-      }
+  let comps = takeArena(runtime.comps)
+  if (Arenas.remove(mutable comps, compHandle) is Some(comp)) {
+    for (const dep of comp.deps) {
+      Arrays.push(mutable oldSources, copy(dep.source))
     }
-    return next
-  })
+  }
+  Cells.set(runtime.comps, comps)
   const emptyAdded: Array<Handle<SourceNode>> = []
   updateSourceSubscribers(runtime, compHandle, emptyAdded, oldSources)
 }
 
+export function removeComps(runtime: Runtime, compHandles: Array<Handle<CompNode>>) uses alloc {
+  if (Arrays.length(compHandles) == 0) {
+    return
+  }
+  let comps = takeArena(runtime.comps)
+  let removedPairs: Array<#[Handle<CompNode>, Array<Handle<SourceNode>>]> = []
+  for (const compHandle of compHandles) {
+    if (Arenas.remove(mutable comps, compHandle) is Some(comp)) {
+      let deps: Array<Handle<SourceNode>> = Arrays.withCapacity(Arrays.length(comp.deps))
+      for (const dep of comp.deps) {
+        Arrays.push(mutable deps, copy(dep.source))
+      }
+      Arrays.push(mutable removedPairs, #[copy(compHandle), deps])
+    }
+  }
+  Cells.set(runtime.comps, comps)
+
+  if (Arrays.length(removedPairs) == 0) {
+    return
+  }
+  let becameEmpty: Array<#[Handle<SourceNode>, () => void uses alloc]> = []
+  let sources = takeArena(runtime.sources)
+  for (const #[compHandle, deps] of removedPairs) {
+    for (const srcHandle of deps) {
+      detachSubscriber(mutable sources, srcHandle, compHandle, mutable becameEmpty)
+    }
+  }
+  Cells.set(runtime.sources, sources)
+  pruneZeroSubscriberSources(runtime, becameEmpty)
+}
+
 export function pushObserver(runtime: Runtime, compHandle: Handle<CompNode>) uses alloc {
-  Cells.update(runtime.observerStack, (stack) => {
-    let next = copy(stack)
-    Arrays.push(mutable next, ObserverFrame {
-      comp: copy(compHandle),
-      sources: [],
-      seen: Sets.create(),
-    })
-    return next
+  let stack = takeArray(runtime.observerStack)
+  Arrays.push(mutable stack, ObserverFrame {
+    comp: copy(compHandle),
+    sources: [],
+    seen: Sets.create(),
   })
+  Cells.set(runtime.observerStack, stack)
 }
 
 export function popObserver(runtime: Runtime): Array<Handle<SourceNode>> uses alloc {
+  let stack = takeArray(runtime.observerStack)
   let sources: Array<Handle<SourceNode>> = []
-  Cells.update(runtime.observerStack, (stack) => {
-    let next = copy(stack)
-    if (Arrays.pop(mutable next) is Some(frame)) {
-      sources = copy(frame.sources)
-    }
-    return next
-  })
+  if (Arrays.pop(mutable stack) is Some(frame)) {
+    sources = copy(frame.sources)
+  }
+  Cells.set(runtime.observerStack, stack)
   return sources
 }
 
@@ -405,16 +527,13 @@ export function recordObservedSource(
   if (Sets.has(stack[stackLen - 1].seen, sourceHandle)) {
     return
   }
-  Cells.update(runtime.observerStack, (frames) => {
-    let next = copy(frames)
-    const idx = Arrays.length(next) - 1
-    if (idx >= 0) {
-      let top = copy(next[idx])
-      if (Sets.add(mutable top.seen, copy(sourceHandle))) {
-        Arrays.push(mutable top.sources, copy(sourceHandle))
-      }
-      next[idx] = top
+  let frames = takeArray(runtime.observerStack)
+  if (Arrays.pop(mutable frames) is Some(topVal)) {
+    let top = copy(topVal)
+    if (Sets.add(mutable top.seen, copy(sourceHandle))) {
+      Arrays.push(mutable top.sources, copy(sourceHandle))
     }
-    return next
-  })
+    Arrays.push(mutable frames, top)
+  }
+  Cells.set(runtime.observerStack, frames)
 }

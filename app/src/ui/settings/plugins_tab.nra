@@ -60,7 +60,7 @@ function buildPluginsListView(
       ) {
         const url = Str.trim(raw)
         if (url != "") {
-          PluginActions.installPlugin(st, url)
+          PluginActions.installPluginFromUrl(st, url)
         }
       }
     },

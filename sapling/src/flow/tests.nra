@@ -52,6 +52,10 @@ test "computeVirtualRange computes overscan window and preserves total height" {
   const endR = VirtualPlan.computeVirtualRange(273, 52.0, 14000.0, 340.0, 6, 12)
   Test.eq(endR.end, 273)
   Test.eq(endR.bottomPadding, 0.0)
+
+  const partial = VirtualPlan.computeVirtualRange(10, 10.0, 5.0, 10.0, 0, 0)
+  Test.eq(partial.start, 0)
+  Test.eq(partial.end, 2)
 }
 
 test "planVirtualSlots keeps surviving rows in place on scroll and recycles evicted slots" {

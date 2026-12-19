@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -7,28 +7,44 @@ use std::time::{Duration, Instant};
 use plugin_http::FetchPool;
 use plugin_types::PluginMeta;
 use quickjs_oxide::engine::api::core::{
-    CallableRef, Context, JsString, PromiseCapability, Runtime, Value,
+    CallableRef, Context, HeapLimits, Runtime, RuntimeError, RuntimeOptions, Value,
+    declare_thread_stack,
 };
 use quickjs_oxide_host::SystemHost;
 
-use crate::bridge::{BridgeState, TimerEntry, install_host_bridge};
+use crate::bridge::{BridgeState, PendingFetch, TimerEntry, install_host_bridge};
 use crate::error::format_runtime_error;
 use crate::eval::{
-    PendingCall, compile_plugin, drain_settled_calls, invoke_plugin_method, lookup_global_callable,
-    run_jobs_bounded, set_plugin_variables, unload_plugin,
+    DeadlineGuard, PendingCall, build_fetch_response_object, compile_plugin, drain_settled_calls,
+    invoke_plugin_method, lookup_global_callable, run_jobs_until, set_plugin_variables,
+    unload_plugin,
 };
 use crate::host::PluginHost;
 
 const PRELUDE_JS: &str = include_str!("../prelude/dist/prelude.js");
-const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const PRELUDE_INIT_TIMEOUT: Duration = Duration::from_secs(30);
 // Automatic GC only runs on heap growth, so an idle host would keep its peak arenas
 const IDLE_GC_DELAY: Duration = Duration::from_secs(5);
+const WORKER_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+const MAX_JS_HEAP_BYTES: usize = 128 * 1024 * 1024;
+const MAX_JS_STACK_SLOTS: u32 = 128 * 1024;
+const MAX_JS_NATIVE_DEPTH: u32 = 256;
+
+pub(crate) struct FetchCompletion {
+    pub(crate) req_id: u64,
+    pub(crate) status: u16,
+    pub(crate) status_text: String,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body_bytes: Vec<u8>,
+    pub(crate) error: Option<String>,
+    pub(crate) code: Option<String>,
+}
 
 pub(crate) enum HostMsg {
     Load {
         id: u32,
         source: String,
-        user_vars_json: String,
+        user_vars: HashMap<String, String>,
         reply: mpsc::Sender<Result<PluginMeta, String>>,
     },
     Unload {
@@ -36,24 +52,16 @@ pub(crate) enum HostMsg {
     },
     SetVariables {
         id: u32,
-        user_vars_json: String,
+        user_vars: HashMap<String, String>,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Call {
         id: u32,
         method: String,
-        args_json: String,
-        timeout: Duration,
-        reply: mpsc::Sender<Result<serde_json::Value, String>>,
+        args: serde_json::Value,
+        reply: mpsc::Sender<Result<String, String>>,
     },
-    FetchDone {
-        req_id: u64,
-        json: String,
-    },
-    TimerFired {
-        timer_id: u64,
-        repeat: bool,
-    },
+    FetchDone(Box<FetchCompletion>),
     Shutdown,
 }
 
@@ -64,14 +72,16 @@ struct HostCallables {
     unload: CallableRef,
 }
 
-struct HostRuntime<'a> {
-    runtime: &'a Runtime,
-    context: &'a mut Context,
-    callables: &'a HostCallables,
-    deadline: &'a Cell<Option<Instant>>,
+struct HostEngine {
+    runtime: Runtime,
+    context: Context,
+    callables: HostCallables,
+    deadline: Rc<Cell<Option<Instant>>>,
     default_timeout: Duration,
-    pending_fetches: &'a RefCell<HashMap<u64, PromiseCapability>>,
-    pending_timers: &'a RefCell<HashMap<u64, TimerEntry>>,
+    pending_fetches: Rc<RefCell<HashMap<u64, PendingFetch>>>,
+    pending_timers: Rc<RefCell<HashMap<u64, TimerEntry>>>,
+    current_plugin_id: Rc<Cell<Option<u32>>>,
+    loaded_plugins: HashSet<u32>,
     active_calls: Vec<PendingCall>,
     gc_due: Option<Instant>,
 }
@@ -82,7 +92,9 @@ pub(crate) fn spawn_host(fetch_pool: FetchPool, call_timeout: Duration) -> mpsc:
 
     std::thread::Builder::new()
         .name("unimusic-js-host".to_owned())
+        .stack_size(WORKER_THREAD_STACK_BYTES)
         .spawn(move || {
+            declare_thread_stack(WORKER_THREAD_STACK_BYTES);
             run_host(&fetch_pool, call_timeout, &worker_tx, &msg_rx);
         })
         .expect("spawn JS plugin host");
@@ -106,26 +118,85 @@ fn eval_prelude(
     Ok(())
 }
 
-fn init_host_runtime(
-    runtime: &Runtime,
-    context: &Context,
-    bridge_state: &BridgeState<'_>,
-    deadline: &Cell<Option<Instant>>,
+fn strip_host_globals(runtime: &Runtime, context: &Context) -> Result<(), RuntimeError> {
+    let global = context.global_object()?;
+    for name in [
+        "__unimusic",
+        "__unimusic_compile",
+        "__unimusic_call",
+        "__unimusic_set_variables",
+        "__unimusic_unload",
+        "__unimusic_prelude",
+    ] {
+        let key = runtime.intern_property_key(name)?;
+        let _ = context.delete_property(&global, &key)?;
+    }
+    Ok(())
+}
+
+fn init_host_engine(
+    fetch_pool: &FetchPool,
     default_timeout: Duration,
-) -> Result<HostCallables, String> {
-    deadline.set(Some(
-        Instant::now() + default_timeout.max(DEFAULT_CALL_TIMEOUT),
-    ));
-    let eval_res = eval_prelude(runtime, context, bridge_state);
-    deadline.set(None);
-    runtime.interrupt_handle().clear();
+    msg_tx: &mpsc::Sender<HostMsg>,
+) -> Result<HostEngine, String> {
+    let deadline = Rc::new(Cell::new(None));
+    let host = PluginHost {
+        system: SystemHost::default(),
+        deadline: Rc::clone(&deadline),
+    };
+    let options = RuntimeOptions {
+        heap: HeapLimits {
+            max_bytes: MAX_JS_HEAP_BYTES,
+        },
+        stack_limit: MAX_JS_STACK_SLOTS,
+        native_depth_limit: MAX_JS_NATIVE_DEPTH,
+        ..RuntimeOptions::default()
+    };
+    let runtime = Runtime::with_host(host, options);
+    let context = runtime.context();
+    let pending_fetches: Rc<RefCell<HashMap<u64, PendingFetch>>> = Rc::default();
+    let pending_timers: Rc<RefCell<HashMap<u64, TimerEntry>>> = Rc::default();
+    let next_id: Rc<Cell<u64>> = Rc::new(Cell::new(1));
+    let current_plugin_id: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+
+    let bridge_state = BridgeState {
+        fetch_pool,
+        msg_tx,
+        pending_fetches: &pending_fetches,
+        pending_timers: &pending_timers,
+        next_id: &next_id,
+        current_plugin_id: &current_plugin_id,
+    };
+
+    let init_guard = DeadlineGuard::arm(
+        &runtime,
+        &deadline,
+        Instant::now() + default_timeout.max(PRELUDE_INIT_TIMEOUT),
+    );
+    let eval_res = eval_prelude(&runtime, &context, &bridge_state);
+    drop(init_guard);
     eval_res?;
 
-    Ok(HostCallables {
-        compile: lookup_global_callable(runtime, context, "__unimusic_compile")?,
-        call: lookup_global_callable(runtime, context, "__unimusic_call")?,
-        set_vars: lookup_global_callable(runtime, context, "__unimusic_set_variables")?,
-        unload: lookup_global_callable(runtime, context, "__unimusic_unload")?,
+    let callables = HostCallables {
+        compile: lookup_global_callable(&runtime, &context, "__unimusic_compile")?,
+        call: lookup_global_callable(&runtime, &context, "__unimusic_call")?,
+        set_vars: lookup_global_callable(&runtime, &context, "__unimusic_set_variables")?,
+        unload: lookup_global_callable(&runtime, &context, "__unimusic_unload")?,
+    };
+    strip_host_globals(&runtime, &context).map_err(|err| format_runtime_error(&runtime, err))?;
+
+    Ok(HostEngine {
+        runtime,
+        context,
+        callables,
+        deadline,
+        default_timeout,
+        pending_fetches,
+        pending_timers,
+        current_plugin_id,
+        loaded_plugins: HashSet::new(),
+        active_calls: Vec::new(),
+        gc_due: None,
     })
 }
 
@@ -135,78 +206,87 @@ fn run_host(
     msg_tx: &mpsc::Sender<HostMsg>,
     msg_rx: &mpsc::Receiver<HostMsg>,
 ) {
-    let deadline = Rc::new(Cell::new(None));
-    let host = PluginHost {
-        system: SystemHost::default(),
-        deadline: Rc::clone(&deadline),
-    };
-    let runtime = Runtime::new_with_host_services(host);
-    let mut context = runtime.context();
-    let pending_fetches: Rc<RefCell<HashMap<u64, PromiseCapability>>> = Rc::default();
-    let pending_timers: Rc<RefCell<HashMap<u64, TimerEntry>>> = Rc::default();
-    let next_id: Rc<Cell<u64>> = Rc::new(Cell::new(1));
+    // Delay QuickJS init until the first JS plugin loads so idle hosts pay zero prelude cost
+    let mut engine: Option<HostEngine> = None;
+    let mut init_error: Option<String> = None;
 
-    let bridge_state = BridgeState {
-        fetch_pool,
-        msg_tx,
-        pending_fetches: &pending_fetches,
-        pending_timers: &pending_timers,
-        next_id: &next_id,
-    };
-    let callables = match init_host_runtime(
-        &runtime,
-        &context,
-        &bridge_state,
-        &deadline,
-        default_timeout,
-    ) {
-        Ok(callables) => callables,
-        Err(init_err) => {
-            while let Ok(msg) = msg_rx.recv() {
-                match msg {
-                    HostMsg::Load { reply, .. } => {
-                        let _ = reply.send(Err(init_err.clone()));
-                    }
-                    HostMsg::Shutdown => break,
-                    _ => {}
-                }
-            }
-            return;
-        }
-    };
-
-    let mut state = HostRuntime {
-        runtime: &runtime,
-        context: &mut context,
-        callables: &callables,
-        deadline: &deadline,
-        default_timeout,
-        pending_fetches: &pending_fetches,
-        pending_timers: &pending_timers,
-        active_calls: Vec::new(),
-        gc_due: None,
-    };
     loop {
-        let wake_at = if state.active_calls.is_empty() {
-            state.gc_due
-        } else {
-            state.active_calls.iter().map(|c| c.deadline).min()
-        };
+        let wake_at = engine.as_ref().and_then(next_wake_at);
         let Ok(msg) = recv_next_msg(msg_rx, wake_at) else {
             break;
         };
         if let Some(msg) = msg {
-            if !handle_host_msg(&mut state, msg) {
+            if matches!(msg, HostMsg::Shutdown) {
                 break;
             }
-            state.gc_due = Some(Instant::now() + IDLE_GC_DELAY);
+            if engine.is_none() && init_error.is_none() {
+                if matches!(msg, HostMsg::Load { .. }) {
+                    match init_host_engine(fetch_pool, default_timeout, msg_tx) {
+                        Ok(created) => engine = Some(created),
+                        Err(err) => init_error = Some(err),
+                    }
+                } else {
+                    reply_without_engine(msg, "JS plugin not loaded");
+                    continue;
+                }
+            }
+            if let Some(ref err) = init_error {
+                reply_without_engine(msg, err);
+                continue;
+            }
+            if let Some(host) = engine.as_mut() {
+                handle_host_msg(host, msg);
+                host.gc_due = Some(Instant::now() + IDLE_GC_DELAY);
+            }
         }
-        drain_settled_calls(state.runtime, state.context, &mut state.active_calls);
-        if state.active_calls.is_empty() && state.gc_due.is_some_and(|due| Instant::now() >= due) {
-            let _ = state.runtime.run_gc();
-            state.gc_due = None;
+        if let Some(host) = engine.as_mut() {
+            fire_due_timers(host);
+            drain_settled_calls(
+                &host.runtime,
+                &host.context,
+                &host.deadline,
+                &mut host.active_calls,
+            );
+            if host.active_calls.is_empty()
+                && host.pending_timers.borrow().is_empty()
+                && host.gc_due.is_some_and(|due| Instant::now() >= due)
+            {
+                let _ = host.runtime.run_gc();
+                host.gc_due = None;
+            }
         }
     }
+}
+
+fn reply_without_engine(msg: HostMsg, err: &str) {
+    match msg {
+        HostMsg::Load { reply, .. } => {
+            let _ = reply.send(Err(err.to_owned()));
+        }
+        HostMsg::SetVariables { reply, .. } => {
+            let _ = reply.send(Err(err.to_owned()));
+        }
+        HostMsg::Call { reply, .. } => {
+            let _ = reply.send(Err(err.to_owned()));
+        }
+        HostMsg::Unload { .. } | HostMsg::FetchDone(_) | HostMsg::Shutdown => {}
+    }
+}
+
+fn next_wake_at(host: &HostEngine) -> Option<Instant> {
+    let call_due = host.active_calls.iter().map(|c| c.deadline).min();
+    let timer_due = host
+        .pending_timers
+        .borrow()
+        .values()
+        .map(|t| t.fire_at)
+        .min();
+    let gc_due = if host.active_calls.is_empty() && host.pending_timers.borrow().is_empty() {
+        host.gc_due
+    } else {
+        None
+    };
+    [call_due, timer_due, gc_due].into_iter().flatten().min()
 }
 
 fn recv_next_msg(
@@ -226,122 +306,254 @@ fn recv_next_msg(
     )
 }
 
-fn handle_host_msg(host: &mut HostRuntime<'_>, msg: HostMsg) -> bool {
+fn effective_job_limit(host: &HostEngine, plugin_id: Option<u32>) -> Instant {
+    let default_limit = Instant::now() + host.default_timeout;
+    let Some(pid) = plugin_id else {
+        return default_limit;
+    };
+    host.active_calls
+        .iter()
+        .filter(|call| call.plugin_id == pid)
+        .map(|call| call.deadline)
+        .min()
+        .map_or(default_limit, |d| d.min(default_limit))
+}
+
+fn fail_plugin_calls(host: &mut HostEngine, plugin_id: u32, message: &str) {
+    let mut idx = 0;
+    while idx < host.active_calls.len() {
+        if host.active_calls[idx].plugin_id == plugin_id {
+            let call = host.active_calls.swap_remove(idx);
+            let _ = call.reply.send(Err(message.to_owned()));
+        } else {
+            idx += 1;
+        }
+    }
+}
+
+fn cleanup_plugin_resources(host: &HostEngine, plugin_id: u32) {
+    host.pending_timers
+        .borrow_mut()
+        .retain(|_, entry| entry.plugin_id != Some(plugin_id));
+    host.pending_fetches
+        .borrow_mut()
+        .retain(|_, entry| entry.plugin_id != Some(plugin_id));
+}
+
+fn handle_host_msg(host: &mut HostEngine, msg: HostMsg) {
     match msg {
-        HostMsg::Shutdown => return false,
+        HostMsg::Shutdown => {}
         HostMsg::Load {
             id,
             source,
-            user_vars_json,
+            user_vars,
             reply,
         } => {
-            host.deadline.set(Some(
-                Instant::now() + host.default_timeout.max(DEFAULT_CALL_TIMEOUT),
-            ));
-            let res = compile_plugin(
-                host.runtime,
-                host.context,
-                &host.callables.compile,
-                id,
-                &source,
-                &user_vars_json,
-            );
-            host.deadline.set(None);
-            host.runtime.interrupt_handle().clear();
+            host.current_plugin_id.set(Some(id));
+            let res = {
+                let _guard = DeadlineGuard::arm(
+                    &host.runtime,
+                    &host.deadline,
+                    Instant::now() + host.default_timeout,
+                );
+                compile_plugin(
+                    &host.runtime,
+                    &host.context,
+                    &host.callables.compile,
+                    id,
+                    &source,
+                    &user_vars,
+                )
+            };
+            host.current_plugin_id.set(None);
+            if res.is_ok() {
+                host.loaded_plugins.insert(id);
+            } else {
+                cleanup_plugin_resources(host, id);
+                let _ = host.runtime.run_gc();
+            }
             let _ = reply.send(res);
         }
         HostMsg::Unload { id } => {
-            unload_plugin(host.context, &host.callables.unload, id);
+            host.loaded_plugins.remove(&id);
+            cleanup_plugin_resources(host, id);
+            fail_plugin_calls(host, id, "plugin unloaded");
+
+            {
+                let _guard = DeadlineGuard::arm(
+                    &host.runtime,
+                    &host.deadline,
+                    Instant::now() + host.default_timeout,
+                );
+                unload_plugin(&host.context, &host.callables.unload, id);
+            }
+            let _ = host.runtime.run_gc();
         }
         HostMsg::SetVariables {
             id,
-            user_vars_json,
+            user_vars,
             reply,
         } => {
-            let res = set_plugin_variables(
-                host.runtime,
-                host.context,
-                &host.callables.set_vars,
-                id,
-                &user_vars_json,
-            );
+            let res = {
+                let _guard = DeadlineGuard::arm(
+                    &host.runtime,
+                    &host.deadline,
+                    Instant::now() + host.default_timeout,
+                );
+                set_plugin_variables(
+                    &host.runtime,
+                    &host.context,
+                    &host.callables.set_vars,
+                    id,
+                    &user_vars,
+                )
+            };
             let _ = reply.send(res);
         }
         HostMsg::Call {
             id,
             method,
-            args_json,
-            timeout,
+            args,
             reply,
-        } => handle_call(host, id, &method, &args_json, timeout, reply),
-        HostMsg::FetchDone { req_id, json } => {
-            let pending = host.pending_fetches.borrow_mut().remove(&req_id);
-            if let Some(cap) = pending {
-                if let Ok(js_str) = JsString::try_from_utf8(&json) {
-                    let _ = cap.resolve(host.context, Value::String(js_str));
-                } else {
-                    let _ = cap.reject(host.context, Value::Undefined);
-                }
-                let _ = run_jobs_bounded(host.runtime, host.deadline, host.default_timeout);
-            }
-        }
-        HostMsg::TimerFired { timer_id, repeat } => handle_timer_fired(host, timer_id, repeat),
+        } => handle_call(host, id, &method, &args, reply),
+        HostMsg::FetchDone(completion) => handle_fetch_done(host, completion),
     }
-    true
 }
 
 fn handle_call(
-    host: &mut HostRuntime<'_>,
+    host: &mut HostEngine,
     id: u32,
     method: &str,
-    args_json: &str,
-    timeout: Duration,
-    reply: mpsc::Sender<Result<serde_json::Value, String>>,
+    args: &serde_json::Value,
+    reply: mpsc::Sender<Result<String, String>>,
 ) {
-    let effective_timeout = if timeout.is_zero() {
-        DEFAULT_CALL_TIMEOUT
-    } else {
-        timeout
+    let call_limit = Instant::now() + host.default_timeout;
+    host.current_plugin_id.set(Some(id));
+    let invocation = {
+        let _guard = DeadlineGuard::arm(&host.runtime, &host.deadline, call_limit);
+        invoke_plugin_method(
+            &host.runtime,
+            &host.context,
+            &host.callables.call,
+            id,
+            method,
+            args,
+        )
     };
-    let call_limit = Instant::now() + effective_timeout;
-    host.deadline.set(Some(call_limit));
-    let invocation = invoke_plugin_method(
-        host.runtime,
-        host.context,
-        &host.callables.call,
-        id,
-        method,
-        args_json,
-    );
-    host.deadline.set(None);
-    host.runtime.interrupt_handle().clear();
+    host.current_plugin_id.set(None);
     match invocation {
         Ok(promise) => host.active_calls.push(PendingCall {
+            plugin_id: id,
             promise,
             deadline: call_limit,
             reply,
         }),
         Err(err) => {
+            let _ = host.runtime.run_gc();
             let _ = reply.send(Err(err));
         }
     }
 }
 
-fn handle_timer_fired(host: &HostRuntime<'_>, timer_id: u64, repeat: bool) {
-    let callback = {
-        let mut map = host.pending_timers.borrow_mut();
-        if repeat {
-            map.get(&timer_id).map(|entry| entry.callback.clone())
-        } else {
-            map.remove(&timer_id).map(|entry| entry.callback)
-        }
+fn handle_fetch_done(host: &mut HostEngine, completion: Box<FetchCompletion>) {
+    let Some(pending) = host.pending_fetches.borrow_mut().remove(&completion.req_id) else {
+        return;
     };
-    if let Some(cb) = callback {
-        host.deadline
-            .set(Some(Instant::now() + host.default_timeout));
-        let _ = host.context.call(&cb, Value::Undefined, &[]);
-        let _ = run_jobs_bounded(host.runtime, host.deadline, host.default_timeout);
-        host.deadline.set(None);
-        host.runtime.interrupt_handle().clear();
+    if let Some(pid) = pending.plugin_id
+        && !host.loaded_plugins.contains(&pid)
+    {
+        return;
+    }
+
+    match build_fetch_response_object(
+        &host.runtime,
+        &host.context,
+        &completion,
+        pending.want_array_buffer,
+    ) {
+        Ok(resp_obj) => {
+            let _ = pending
+                .cap
+                .resolve(&mut host.context, Value::Object(resp_obj));
+        }
+        Err(_) => {
+            let _ = pending.cap.reject(&mut host.context, Value::Undefined);
+        }
+    }
+    drop(completion);
+
+    let limit = effective_job_limit(host, pending.plugin_id);
+    host.current_plugin_id.set(pending.plugin_id);
+    let job_res = run_jobs_until(&host.runtime, &host.deadline, limit);
+    host.current_plugin_id.set(None);
+    if let Err(err) = job_res {
+        if let Some(pid) = pending.plugin_id {
+            let msg = format_runtime_error(&host.runtime, err);
+            fail_plugin_calls(host, pid, &msg);
+        }
+        let _ = host.runtime.run_gc();
+    }
+}
+
+fn fire_due_timers(host: &mut HostEngine) {
+    let now = Instant::now();
+    let due_ids: Vec<u64> = host
+        .pending_timers
+        .borrow()
+        .iter()
+        .filter(|(_, entry)| entry.fire_at <= now)
+        .map(|(&id, _)| id)
+        .collect();
+
+    for timer_id in due_ids {
+        let (callback, plugin_id, interval) = {
+            let mut map = host.pending_timers.borrow_mut();
+            let Some(entry) = map.get(&timer_id) else {
+                continue;
+            };
+            if let Some(pid) = entry.plugin_id
+                && !host.loaded_plugins.contains(&pid)
+            {
+                map.remove(&timer_id);
+                continue;
+            }
+            let cb = entry.callback.clone();
+            let pid = entry.plugin_id;
+            let interval = entry.interval;
+            if interval.is_none() {
+                map.remove(&timer_id);
+            }
+            (cb, pid, interval)
+        };
+
+        let limit = effective_job_limit(host, plugin_id);
+        host.current_plugin_id.set(plugin_id);
+        let run_res = {
+            let _guard = DeadlineGuard::arm(&host.runtime, &host.deadline, limit);
+            match host.context.call(&callback, Value::Undefined, &[]) {
+                Ok(_) => host.runtime.run_jobs(),
+                Err(err) => Err(err),
+            }
+        };
+        host.current_plugin_id.set(None);
+
+        match run_res {
+            Ok(()) => {
+                if let Some(step) = interval
+                    && let Some(entry) = host.pending_timers.borrow_mut().get_mut(&timer_id)
+                {
+                    entry.fire_at = Instant::now() + step;
+                }
+            }
+            Err(err) => {
+                // Cancel failing or timed-out repeating timers so they cannot spin forever
+                host.pending_timers.borrow_mut().remove(&timer_id);
+                if let Some(pid) = plugin_id {
+                    let msg = format_runtime_error(&host.runtime, err);
+                    fail_plugin_calls(host, pid, &msg);
+                }
+                let _ = host.runtime.run_gc();
+            }
+        }
     }
 }

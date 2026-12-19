@@ -16,6 +16,13 @@ export function collectUnhydratedPaths(
   return Storage.collectUnhydratedPaths(tracks, start, end, inFlight)
 }
 
+export function mergeHydratedTracksById(existing: Array<Track>, byId: Map<string, Track>): #[
+  Array<Track>,
+  bool,
+] uses alloc {
+  return Storage.mergeHydratedTracksById(existing, byId)
+}
+
 export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[
   Array<Track>,
   bool,
@@ -57,8 +64,20 @@ export function saveLibrary(dataDir: string, lib: LibraryData) uses io, alloc {
   Storage.saveLibrary(dataDir, lib)
 }
 
+export function sameTrack(a: Track, b: Track): bool {
+  return Tracks.sameTrack(a, b)
+}
+
 export function trackKey(track: Track): string uses alloc {
   return Tracks.trackKey(track)
+}
+
+export function normalizeFilterQuery(rawQuery: string): string uses alloc {
+  return Tracks.normalizeFilterQuery(rawQuery)
+}
+
+export function containsNormalizedFilter(haystack: string, needle: string): bool uses alloc {
+  return Tracks.containsNormalizedFilter(haystack, needle)
 }
 
 export function matchesTextFilter(haystack: string, rawQuery: string): bool uses alloc {
@@ -91,8 +110,12 @@ export function withoutString(items: Array<string>, target: string): #[
   return Tracks.withoutString(items, target)
 }
 
-export function isFavorite(lib: LibraryData, track: Track): bool uses alloc {
+export function isFavorite(lib: LibraryData, track: Track): bool {
   return Tracks.isFavorite(lib, track)
+}
+
+export function setFavorite(mutable lib: LibraryData, track: Track, favorited: bool) uses alloc {
+  Tracks.setFavorite(mutable lib, track, favorited)
 }
 
 export function toggleFavorite(mutable lib: LibraryData, track: Track): bool uses alloc {

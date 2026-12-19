@@ -49,22 +49,29 @@ pub fn quality_rank(quality: &str) -> usize {
         .unwrap_or(QUALITY_LADDER.len())
 }
 
-#[must_use]
-pub fn normalize_supported_qualities(raw: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+fn collect_sorted_qualities(raw: &[String]) -> Vec<&str> {
+    let mut seen = HashSet::with_capacity(raw.len().min(QUALITY_LADDER.len()));
+    let mut out = Vec::with_capacity(raw.len().min(QUALITY_LADDER.len()));
     for entry in raw {
         let trimmed = entry.trim();
         if trimmed.is_empty() {
             continue;
         }
         let canon = canonical_quality(trimmed);
-        if seen.insert(canon.to_owned()) {
-            out.push(canon.to_owned());
+        if seen.insert(canon) {
+            out.push(canon);
         }
     }
     out.sort_by_key(|q| quality_rank(q));
     out
+}
+
+#[must_use]
+pub fn normalize_supported_qualities(raw: &[String]) -> Vec<String> {
+    collect_sorted_qualities(raw)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[must_use]
@@ -89,45 +96,53 @@ pub fn candidate_qualities(
         .iter()
         .position(|&q| q == target)
         .unwrap_or_else(|| quality_rank("320k"));
-    let sorted = normalize_supported_qualities(supported);
+    let sorted = collect_sorted_qualities(supported);
 
-    let mut le: Vec<String> = sorted
+    let mut base_order: Vec<&str> = sorted
         .iter()
+        .copied()
         .filter(|q| quality_rank(q) <= target_rank)
-        .cloned()
         .collect();
-    le.reverse();
-    let gt: Vec<String> = sorted
-        .iter()
-        .filter(|q| quality_rank(q) > target_rank)
-        .cloned()
-        .collect();
-    let base_order = if le.is_empty() { gt } else { le };
+    if base_order.is_empty() {
+        base_order = sorted
+            .into_iter()
+            .filter(|q| quality_rank(q) > target_rank)
+            .collect();
+    } else {
+        base_order.reverse();
+    }
 
-    let ordered = if let Some(qualities) = music_item.get("qualities").and_then(|v| v.as_object())
+    if base_order.is_empty() {
+        return vec![target.to_owned()];
+    }
+
+    let mut out = Vec::with_capacity(3);
+    if let Some(qualities) = music_item.get("qualities").and_then(|v| v.as_object())
         && !qualities.is_empty()
     {
         let track_set: HashSet<&str> = qualities.keys().map(|k| canonical_quality(k)).collect();
-        let mut preferred = Vec::new();
-        let mut rest = Vec::new();
-        for q in base_order {
-            if track_set.contains(q.as_str()) {
-                preferred.push(q);
-            } else {
-                rest.push(q);
+        for &q in &base_order {
+            if track_set.contains(q) {
+                out.push(q.to_owned());
+                if out.len() == 3 {
+                    return out;
+                }
             }
         }
-        preferred.extend(rest);
-        preferred
+        for &q in &base_order {
+            if !track_set.contains(q) {
+                out.push(q.to_owned());
+                if out.len() == 3 {
+                    return out;
+                }
+            }
+        }
     } else {
-        base_order
-    };
-
-    if ordered.is_empty() {
-        vec![target.to_owned()]
-    } else {
-        ordered.into_iter().take(3).collect()
+        for q in base_order.into_iter().take(3) {
+            out.push(q.to_owned());
+        }
     }
+    out
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ static const void *const kStackFillKey = (const void *)&kStackFillKey;
 @property(nonatomic, strong) SaplingScrollClipObserver *scrollObserver;
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @property(nonatomic, assign) NSPoint lastWindowPoint;
+@property(nonatomic, assign) NSInteger lastHoverRowIndex;
 @end
 
 void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *event) {
@@ -37,6 +38,72 @@ void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *even
 }
 
 @implementation SaplingStackView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _lastHoverRowIndex = -1;
+  }
+  return self;
+}
+
+- (SaplingReorderController *)ensureReorder {
+  if (self.reorder == nil) {
+    self.reorder = [[SaplingReorderController alloc] initWithHostView:self];
+  }
+  return self.reorder;
+}
+
+- (SaplingFluidHoverController *)ensureFluidHover {
+  if (self.fluidHover == nil) {
+    self.fluidHover = [[SaplingFluidHoverController alloc] initWithHostView:self];
+  }
+  return self.fluidHover;
+}
+
+- (SaplingPillStripController *)ensurePillStrip {
+  if (self.pillStrip == nil) {
+    self.pillStrip = [[SaplingPillStripController alloc] initWithStackView:self];
+  }
+  return self.pillStrip;
+}
+
+- (SaplingScrollClipObserver *)ensureScrollObserver {
+  if (self.scrollObserver == nil) {
+    __weak SaplingStackView *weakStack = self;
+    self.scrollObserver = [[SaplingScrollClipObserver alloc]
+        initWithHostView:self
+         onBoundsChanged:^{
+           SaplingStackView *strong = weakStack;
+           if (strong != nil && !strong.reorder.dragging && strong.window != nil &&
+               strong.window.isVisible && (strong.fluidHover.enabled || strong.pillStrip.enabled)) {
+             NSPoint winPt = strong.window.mouseLocationOutsideOfEventStream;
+             strong.lastWindowPoint = winPt;
+             NSPoint pt = [strong convertPoint:winPt fromView:nil];
+             NSRect vis = strong.visibleRect;
+             BOOL insideVisible = !NSIsEmptyRect(vis) && NSPointInRect(pt, vis);
+             if (insideVisible) {
+               if (strong.fluidHover.enabled &&
+                   (strong.fluidHover.pointerInside || strong.window.isKeyWindow)) {
+                 [strong updateFluidHoverAtPoint:pt];
+               }
+               if (strong.pillStrip.enabled &&
+                   (strong.pillStrip.pointerInside || strong.window.isKeyWindow)) {
+                 [strong updatePillStripHoverAtPoint:pt];
+               }
+             } else {
+               if (strong.fluidHover.enabled && strong.fluidHover.pointerInside) {
+                 [strong.fluidHover hideAnimated:YES];
+               }
+               if (strong.pillStrip.enabled && strong.pillStrip.pointerInside) {
+                 [strong.pillStrip handleMouseExit];
+               }
+             }
+           }
+         }];
+  }
+  return self.scrollObserver;
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
   if ([super performKeyEquivalent:event]) {
     return YES;
@@ -47,14 +114,14 @@ void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *even
 - (void)viewDidMoveToSuperview {
   [super viewDidMoveToSuperview];
   if (self.fluidHover.enabled || self.pillStrip.enabled) {
-    [self.scrollObserver attach];
+    [[self ensureScrollObserver] attach];
   }
 }
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   if (self.fluidHover.enabled || self.pillStrip.enabled) {
-    [self.scrollObserver attach];
+    [[self ensureScrollObserver] attach];
   }
   if (self.window == nil) {
     [self.reorder resetImmediateWithRows:self.arrangedSubviews];
@@ -73,21 +140,61 @@ void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *even
                           horizontal:(BOOL)horiz
                             outIndex:(NSInteger *)outIdx {
   NSArray<NSView *> *rows = self.arrangedSubviews;
+  NSInteger count = (NSInteger)rows.count;
+  if (count == 0) {
+    self.lastHoverRowIndex = -1;
+    if (outIdx != NULL) {
+      *outIdx = -1;
+    }
+    return nil;
+  }
+  CGFloat pos = horiz ? pt.x : pt.y;
+  NSInteger cached = self.lastHoverRowIndex;
+  if (cached >= 0 && cached < count) {
+    NSInteger candidates[3] = {cached, cached - 1, cached + 1};
+    for (int k = 0; k < 3; k++) {
+      NSInteger idx = candidates[k];
+      if (idx < 0 || idx >= count) {
+        continue;
+      }
+      NSView *row = rows[(NSUInteger)idx];
+      if (row.hidden) {
+        continue;
+      }
+      NSRect f = row.frame;
+      CGFloat minEdge = horiz ? NSMinX(f) : NSMinY(f);
+      CGFloat maxEdge = horiz ? NSMaxX(f) : NSMaxY(f);
+      if (pos >= minEdge && pos <= maxEdge) {
+        self.lastHoverRowIndex = idx;
+        if (outIdx != NULL) {
+          *outIdx = idx;
+        }
+        return row;
+      }
+    }
+  }
+  NSRect vis = self.visibleRect;
+  BOOL filterVisible = !NSIsEmptyRect(vis) && NSPointInRect(pt, vis);
+  CGFloat visMin = horiz ? (NSMinX(vis) - 64.0) : (NSMinY(vis) - 64.0);
+  CGFloat visMax = horiz ? (NSMaxX(vis) + 64.0) : (NSMaxY(vis) + 64.0);
   NSView *best = nil;
   NSInteger bestIdx = -1;
   CGFloat bestDist = CGFLOAT_MAX;
-  for (NSUInteger i = 0; i < rows.count; i++) {
-    NSView *row = rows[i];
+  for (NSInteger i = 0; i < count; i++) {
+    NSView *row = rows[(NSUInteger)i];
     if (row.hidden) {
       continue;
     }
     NSRect f = row.frame;
-    CGFloat pos = horiz ? pt.x : pt.y;
     CGFloat minEdge = horiz ? NSMinX(f) : NSMinY(f);
     CGFloat maxEdge = horiz ? NSMaxX(f) : NSMaxY(f);
+    if (filterVisible && (maxEdge < visMin || minEdge > visMax)) {
+      continue;
+    }
     if (pos >= minEdge && pos <= maxEdge) {
+      self.lastHoverRowIndex = i;
       if (outIdx != NULL) {
-        *outIdx = (NSInteger)i;
+        *outIdx = i;
       }
       return row;
     }
@@ -95,9 +202,10 @@ void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *even
     if (d < bestDist) {
       bestDist = d;
       best = row;
-      bestIdx = (NSInteger)i;
+      bestIdx = i;
     }
   }
+  self.lastHoverRowIndex = bestIdx;
   if (outIdx != NULL) {
     *outIdx = bestIdx;
   }
@@ -143,13 +251,15 @@ void SPLDispatchRowClick(NSArray<NSView *> *rows, NSInteger index, NSEvent *even
 
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
-  if (self.tracking != nil) {
+  BOOL wantTracking = (self.hoverHandler != 0 || self.fluidHover.enabled || self.pillStrip.enabled);
+  if (!wantTracking && self.tracking != nil) {
     [self removeTrackingArea:self.tracking];
     self.tracking = nil;
+    return;
   }
-  if (self.hoverHandler != 0 || self.fluidHover.enabled || self.pillStrip.enabled) {
+  if (wantTracking && self.tracking == nil) {
     self.tracking = [[NSTrackingArea alloc]
-        initWithRect:self.bounds
+        initWithRect:NSZeroRect
              options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
                      NSTrackingActiveAlways | NSTrackingInVisibleRect
                owner:self
@@ -275,40 +385,6 @@ int64_t SPLStackCreate(int32_t axis, double spacing, int32_t alignment, double p
                                 : NSUserInterfaceLayoutOrientationHorizontal;
   stack.spacing = spacing;
   stack.edgeInsets = NSEdgeInsetsMake(padTop, padLeft, padBottom, padRight);
-  stack.reorder = [[SaplingReorderController alloc] initWithHostView:stack];
-  stack.fluidHover = [[SaplingFluidHoverController alloc] initWithHostView:stack];
-  stack.pillStrip = [[SaplingPillStripController alloc] initWithStackView:stack];
-  __weak SaplingStackView *weakStack = stack;
-  stack.scrollObserver = [[SaplingScrollClipObserver alloc]
-      initWithHostView:stack
-       onBoundsChanged:^{
-         SaplingStackView *strong = weakStack;
-         if (strong != nil && !strong.reorder.dragging && strong.window != nil &&
-             strong.window.isVisible && (strong.fluidHover.enabled || strong.pillStrip.enabled)) {
-           NSPoint winPt = strong.window.mouseLocationOutsideOfEventStream;
-           strong.lastWindowPoint = winPt;
-           NSPoint pt = [strong convertPoint:winPt fromView:nil];
-           NSRect vis = strong.visibleRect;
-           BOOL insideVisible = !NSIsEmptyRect(vis) && NSPointInRect(pt, vis);
-           if (insideVisible) {
-             if (strong.fluidHover.enabled &&
-                 (strong.fluidHover.pointerInside || strong.window.isKeyWindow)) {
-               [strong updateFluidHoverAtPoint:pt];
-             }
-             if (strong.pillStrip.enabled &&
-                 (strong.pillStrip.pointerInside || strong.window.isKeyWindow)) {
-               [strong updatePillStripHoverAtPoint:pt];
-             }
-           } else {
-             if (strong.fluidHover.enabled && strong.fluidHover.pointerInside) {
-               [strong.fluidHover hideAnimated:YES];
-             }
-             if (strong.pillStrip.enabled && strong.pillStrip.pointerInside) {
-               [strong.pillStrip handleMouseExit];
-             }
-           }
-         }
-       }];
   if (alignment == 3) {
     stack.alignment = axis == 1 ? NSLayoutAttributeLeading : NSLayoutAttributeCenterY;
     stack.distribution = NSStackViewDistributionFill;
@@ -325,8 +401,8 @@ void SPLStackEnableFluidHover(int64_t stackHandle, double cornerRadius) {
     return;
   }
   SaplingStackView *stack = (SaplingStackView *)obj;
-  [stack.fluidHover enableWithCornerRadius:cornerRadius];
-  [stack.scrollObserver attach];
+  [[stack ensureFluidHover] enableWithCornerRadius:cornerRadius];
+  [[stack ensureScrollObserver] attach];
   [stack updateTrackingAreas];
 }
 
@@ -336,8 +412,8 @@ void SPLStackSetPillStrip(int64_t stackHandle, int32_t selectedIndex, double cor
     return;
   }
   SaplingStackView *stack = (SaplingStackView *)obj;
-  [stack.pillStrip configureSelectedIndex:selectedIndex cornerRadius:cornerRadius];
-  [stack.scrollObserver attach];
+  [[stack ensurePillStrip] configureSelectedIndex:selectedIndex cornerRadius:cornerRadius];
+  [[stack ensureScrollObserver] attach];
 }
 
 void SPLStackSetChildren(int64_t stackHandle, const int64_t *childHandles, int64_t count) {
@@ -345,80 +421,84 @@ void SPLStackSetChildren(int64_t stackHandle, const int64_t *childHandles, int64
   if (![obj isKindOfClass:[SaplingStackView class]]) {
     return;
   }
-  SaplingStackView *stack = (SaplingStackView *)obj;
-  BOOL fill = [objc_getAssociatedObject(stack, kStackFillKey) boolValue];
+  @autoreleasepool {
+    SaplingStackView *stack = (SaplingStackView *)obj;
+    BOOL fill = [objc_getAssociatedObject(stack, kStackFillKey) boolValue];
 
-  NSMutableArray<NSView *> *desired =
-      [NSMutableArray arrayWithCapacity:(NSUInteger)(count > 0 ? count : 0)];
-  if (count > 0 && childHandles != NULL) {
-    for (int64_t i = 0; i < count; i++) {
-      NSView *v = SPLResolveView(childHandles[i]);
-      if (v != nil) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [desired addObject:v];
+    NSMutableArray<NSView *> *desired =
+        [NSMutableArray arrayWithCapacity:(NSUInteger)(count > 0 ? count : 0)];
+    if (count > 0 && childHandles != NULL) {
+      for (int64_t i = 0; i < count; i++) {
+        NSView *v = SPLResolveView(childHandles[i]);
+        if (v != nil) {
+          v.translatesAutoresizingMaskIntoConstraints = NO;
+          [desired addObject:v];
+        }
       }
     }
-  }
 
-  NSArray<NSView *> *current = stack.arrangedSubviews;
-  if (current.count == desired.count) {
-    BOOL identical = YES;
-    for (NSUInteger i = 0; i < desired.count; i++) {
-      if (current[i] != desired[i]) {
-        identical = NO;
-        break;
+    NSArray<NSView *> *current = stack.arrangedSubviews;
+    if (current.count == desired.count) {
+      BOOL identical = YES;
+      for (NSUInteger i = 0; i < desired.count; i++) {
+        if (current[i] != desired[i]) {
+          identical = NO;
+          break;
+        }
+      }
+      if (identical) {
+        return;
       }
     }
-    if (identical) {
-      return;
-    }
-  }
 
-  [stack.reorder resetImmediateWithRows:current];
+    stack.lastHoverRowIndex = -1;
+    [stack.reorder resetImmediateWithRows:current];
 
-  NSHashTable<NSView *> *desiredSet =
-      [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality |
-                                        NSPointerFunctionsWeakMemory];
-  for (NSView *v in desired) {
-    [desiredSet addObject:v];
-  }
+    NSHashTable<NSView *> *desiredSet =
+        [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality |
+                                          NSPointerFunctionsOpaqueMemory];
+    for (NSView *v in desired) {
+      [desiredSet addObject:v];
+    }
 
-  NSHashTable<NSView *> *liveSet =
-      [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality |
-                                        NSPointerFunctionsWeakMemory];
-  for (NSView *existing in [current copy]) {
-    if (![desiredSet containsObject:existing]) {
-      [stack removeArrangedSubview:existing];
-      [existing removeFromSuperview];
-    } else {
-      [liveSet addObject:existing];
+    NSHashTable<NSView *> *liveSet =
+        [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality |
+                                          NSPointerFunctionsOpaqueMemory];
+    for (NSView *existing in current) {
+      if (![desiredSet containsObject:existing]) {
+        [stack removeArrangedSubview:existing];
+        [existing removeFromSuperview];
+      } else {
+        [liveSet addObject:existing];
+      }
     }
-  }
 
-  for (NSUInteger idx = 0; idx < desired.count; idx++) {
-    NSView *target = desired[idx];
-    NSArray<NSView *> *arranged = stack.arrangedSubviews;
-    if (idx < arranged.count && arranged[idx] == target) {
-      continue;
-    }
-    BOOL alreadyInStack = (target.superview == stack);
-    if ([liveSet containsObject:target]) {
-      [stack removeArrangedSubview:target];
-    } else {
-      [liveSet addObject:target];
-    }
-    [stack insertArrangedSubview:target atIndex:(NSInteger)idx];
-    if (fill && stack.orientation == NSUserInterfaceLayoutOrientationVertical && !alreadyInStack) {
-      NSLayoutConstraint *lead =
-          [target.leadingAnchor constraintEqualToAnchor:stack.leadingAnchor
-                                               constant:stack.edgeInsets.left];
-      NSLayoutConstraint *trail =
-          [target.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor
-                                                constant:-stack.edgeInsets.right];
-      lead.priority = NSLayoutPriorityDefaultHigh;
-      trail.priority = NSLayoutPriorityDefaultHigh;
-      lead.active = YES;
-      trail.active = YES;
+    for (NSUInteger idx = 0; idx < desired.count; idx++) {
+      NSView *target = desired[idx];
+      NSArray<NSView *> *arranged = stack.arrangedSubviews;
+      if (idx < arranged.count && arranged[idx] == target) {
+        continue;
+      }
+      BOOL alreadyInStack = (target.superview == stack);
+      if ([liveSet containsObject:target]) {
+        [stack removeArrangedSubview:target];
+      } else {
+        [liveSet addObject:target];
+      }
+      [stack insertArrangedSubview:target atIndex:(NSInteger)idx];
+      if (fill && stack.orientation == NSUserInterfaceLayoutOrientationVertical &&
+          !alreadyInStack) {
+        NSLayoutConstraint *lead =
+            [target.leadingAnchor constraintEqualToAnchor:stack.leadingAnchor
+                                                 constant:stack.edgeInsets.left];
+        NSLayoutConstraint *trail =
+            [target.trailingAnchor constraintEqualToAnchor:stack.trailingAnchor
+                                                  constant:-stack.edgeInsets.right];
+        lead.priority = NSLayoutPriorityDefaultHigh;
+        trail.priority = NSLayoutPriorityDefaultHigh;
+        lead.active = YES;
+        trail.active = YES;
+      }
     }
   }
 }
@@ -446,8 +526,11 @@ BOOL SPLInternalConfigureStackHandlers(NSView *view, int32_t kind, uint64_t hand
     stack.hoverHandler = handler;
     [stack updateTrackingAreas];
   } else if (kind == 3) {
-    stack.reorder.reorderHandler = handler;
-    [stack.reorder resetImmediateWithRows:stack.arrangedSubviews];
+    if (handler != 0 || stack.reorder != nil) {
+      SaplingReorderController *reorder = [stack ensureReorder];
+      reorder.reorderHandler = handler;
+      [reorder resetImmediateWithRows:stack.arrangedSubviews];
+    }
   }
   return YES;
 }

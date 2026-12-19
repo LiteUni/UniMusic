@@ -2,7 +2,17 @@
 #import "sapling_internal.h"
 #import "theme.h"
 
+#include <math.h>
 #include <stdio.h>
+
+static const NSTimeInterval kScrubberDragEmitInterval = 1.0 / 60.0;
+
+@class SaplingScrubber;
+
+@interface SaplingScrubberTimerTarget : NSObject
+@property(nonatomic, weak) SaplingScrubber *owner;
+- (void)onFlush:(NSTimer *)timer;
+@end
 
 @interface SaplingScrubber : NSView
 @property(nonatomic, assign) double fraction;
@@ -17,6 +27,24 @@
 @property(nonatomic, assign) CGFloat drawnFillWidth;
 @property(nonatomic, assign) CGFloat drawnTrackWidth;
 @property(nonatomic, assign) BOOL drawnActive;
+@property(nonatomic, assign) CFTimeInterval lastEmitTime;
+@property(nonatomic, assign) double lastEmittedFraction;
+@property(nonatomic, assign) BOOL hasEmittedFraction;
+@property(nonatomic, assign) double pendingEmitFraction;
+@property(nonatomic, assign) BOOL hasPendingEmit;
+@property(nonatomic, strong) NSTimer *emitTimer;
+- (void)flushPendingEmit;
+@end
+
+@implementation SaplingScrubberTimerTarget
+- (void)onFlush:(NSTimer *)timer {
+  SaplingScrubber *owner = self.owner;
+  if (owner == nil) {
+    [timer invalidate];
+    return;
+  }
+  [owner flushPendingEmit];
+}
 @end
 
 @implementation SaplingScrubber
@@ -26,6 +54,18 @@
     _drawnTrackWidth = -1.0;
   }
   return self;
+}
+
+- (void)dealloc {
+  [self stopEmitTimer];
+}
+
+- (void)stopEmitTimer {
+  if (_emitTimer != nil) {
+    [_emitTimer invalidate];
+    _emitTimer = nil;
+  }
+  _hasPendingEmit = NO;
 }
 
 - (NSSize)intrinsicContentSize {
@@ -208,6 +248,9 @@
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
+  if (self.window == nil) {
+    [self stopEmitTimer];
+  }
   [self syncColors];
   [self syncStateAnimated:NO isTick:NO];
 }
@@ -220,10 +263,10 @@
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.tracking != nil) {
-    [self removeTrackingArea:self.tracking];
+    return;
   }
   self.tracking =
-      [[NSTrackingArea alloc] initWithRect:self.bounds
+      [[NSTrackingArea alloc] initWithRect:NSZeroRect
                                    options:NSTrackingMouseEnteredAndExited |
                                            NSTrackingActiveAlways | NSTrackingInVisibleRect
                                      owner:self
@@ -251,9 +294,11 @@
   return SPLClamp(raw, 0.0, 1.0);
 }
 
-- (void)emitChange:(double)frac {
-  self.fraction = frac;
-  [self syncStateAnimated:NO isTick:NO];
+- (void)emitFractionImmediate:(double)frac {
+  self.hasPendingEmit = NO;
+  self.lastEmittedFraction = frac;
+  self.hasEmittedFraction = YES;
+  self.lastEmitTime = CACurrentMediaTime();
   if (self.changeHandler != 0) {
     char buf[32];
     snprintf(buf, sizeof(buf), "%.6f", frac);
@@ -261,15 +306,61 @@
   }
 }
 
+- (void)flushPendingEmit {
+  if (_emitTimer != nil) {
+    [_emitTimer invalidate];
+    _emitTimer = nil;
+  }
+  if (!self.hasPendingEmit) {
+    return;
+  }
+  double frac = self.pendingEmitFraction;
+  if (!self.hasEmittedFraction || fabs(frac - self.lastEmittedFraction) >= 1e-4) {
+    [self emitFractionImmediate:frac];
+  } else {
+    self.hasPendingEmit = NO;
+  }
+}
+
 - (void)mouseDown:(NSEvent *)event {
   self.dragging = YES;
-  [self emitChange:[self fractionForEvent:event]];
+  [self stopEmitTimer];
+  double frac = [self fractionForEvent:event];
+  self.fraction = frac;
+  [self syncStateAnimated:NO isTick:NO];
+  [self emitFractionImmediate:frac];
   [self syncStateAnimated:YES isTick:NO];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-  if (self.dragging) {
-    [self emitChange:[self fractionForEvent:event]];
+  if (!self.dragging) {
+    return;
+  }
+  double frac = [self fractionForEvent:event];
+  self.fraction = frac;
+  [self syncStateAnimated:NO isTick:NO];
+  if (self.hasEmittedFraction && fabs(frac - self.lastEmittedFraction) < 1e-4 &&
+      !self.hasPendingEmit) {
+    return;
+  }
+  CFTimeInterval elapsed = CACurrentMediaTime() - self.lastEmitTime;
+  if (elapsed >= kScrubberDragEmitInterval) {
+    [self stopEmitTimer];
+    [self emitFractionImmediate:frac];
+    return;
+  }
+  self.pendingEmitFraction = frac;
+  self.hasPendingEmit = YES;
+  if (self.emitTimer == nil) {
+    SaplingScrubberTimerTarget *target = [[SaplingScrubberTimerTarget alloc] init];
+    target.owner = self;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:(kScrubberDragEmitInterval - elapsed)
+                                             target:target
+                                           selector:@selector(onFlush:)
+                                           userInfo:nil
+                                            repeats:NO];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    self.emitTimer = timer;
   }
 }
 
@@ -277,7 +368,12 @@
   if (self.dragging) {
     double frac = [self fractionForEvent:event];
     self.dragging = NO;
-    [self emitChange:frac];
+    [self stopEmitTimer];
+    self.fraction = frac;
+    [self syncStateAnimated:NO isTick:NO];
+    if (!self.hasEmittedFraction || fabs(frac - self.lastEmittedFraction) >= 1e-6) {
+      [self emitFractionImmediate:frac];
+    }
     [self syncStateAnimated:YES isTick:NO];
   }
 }

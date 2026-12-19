@@ -141,11 +141,15 @@ void SPLWindowFlushRecycled(void) {
   for (SaplingWindow *win in gParkedWindows) {
     win.closeHandler = 0;
     [win orderOut:nil];
+    win.contentView = nil;
   }
   [gParkedWindows removeAllObjects];
 
   for (SaplingSettingsWindow *win in gParkedSettingsWindows) {
     [win orderOut:nil];
+    while (win.tabs.tabViewItems.count > 0) {
+      [win.tabs removeTabViewItem:win.tabs.tabViewItems.lastObject];
+    }
   }
   [gParkedSettingsWindows removeAllObjects];
 

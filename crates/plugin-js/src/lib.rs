@@ -18,10 +18,11 @@ pub use plugin_types::{
 use plugin_types::{decode_optional_lyric, decode_optional_media_source};
 use worker::{HostMsg, spawn_host};
 
+const MAX_PLUGIN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+
 struct HostHandle {
     tx: mpsc::Sender<HostMsg>,
     next_id: AtomicU32,
-    call_timeout: Duration,
 }
 
 impl HostHandle {
@@ -58,30 +59,34 @@ impl JsHost {
 
     #[must_use]
     pub fn spawn_with_timeout(fetch_pool: FetchPool, call_timeout: Duration) -> Self {
-        let tx = spawn_host(fetch_pool, call_timeout);
+        let effective_timeout = call_timeout.max(Duration::from_millis(1));
+        let tx = spawn_host(fetch_pool, effective_timeout);
         Self {
             inner: Arc::new(HostHandle {
                 tx,
                 next_id: AtomicU32::new(1),
-                call_timeout,
             }),
         }
     }
 
     /// # Errors
     ///
-    /// Returns an error if serialization fails, the host closes, or the JavaScript source fails compilation
+    /// Returns an error if the source exceeds size limits, the host closes, or JavaScript compilation fails
     pub fn load(
         &self,
         source: &str,
         user_vars: &HashMap<String, String>,
     ) -> Result<JsPlugin, String> {
-        let user_vars_json = serde_json::to_string(user_vars).map_err(|e| e.to_string())?;
+        if source.len() > MAX_PLUGIN_SOURCE_BYTES {
+            return Err(format!(
+                "JS plugin source exceeds maximum {MAX_PLUGIN_SOURCE_BYTES} bytes"
+            ));
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let meta = self.inner.request(|reply| HostMsg::Load {
             id,
             source: source.to_owned(),
-            user_vars_json,
+            user_vars: user_vars.clone(),
             reply,
         })?;
         Ok(JsPlugin {
@@ -106,40 +111,41 @@ impl JsPlugin {
 
     /// # Errors
     ///
-    /// Returns an error if serialization fails, the host closes, or updating variables fails
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "preserves public API parity with WasmPlugin::set_user_variables"
-    )]
+    /// Returns an error if the host closes or updating variables fails
     pub fn set_user_variables(&self, vars: HashMap<String, String>) -> Result<(), String> {
-        let user_vars_json = serde_json::to_string(&vars).map_err(|e| e.to_string())?;
         self.host.inner.request(|reply| HostMsg::SetVariables {
             id: self.id,
-            user_vars_json,
+            user_vars: vars,
             reply,
         })
     }
 
     /// # Errors
     ///
-    /// Returns an error if serialization fails, the host closes, or the JS call throws
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "preserves public API parity with WasmPlugin::call_raw"
-    )]
+    /// Returns an error if the host closes, the JS call throws, or deserializing `T` fails
+    pub fn call_json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<T, String> {
+        let json = self.host.inner.request(|reply| HostMsg::Call {
+            id: self.id,
+            method: method.to_owned(),
+            args,
+            reply,
+        })?;
+        serde_json::from_str(&json).map_err(|err| format!("invalid plugin JSON result: {err}"))
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the host closes or the JS call throws
     pub fn call_raw(
         &self,
         method: &str,
         args: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
-        self.host.inner.request(|reply| HostMsg::Call {
-            id: self.id,
-            method: method.to_owned(),
-            args_json,
-            timeout: self.host.inner.call_timeout,
-            reply,
-        })
+        self.call_json(method, args)
     }
 
     /// # Errors
@@ -151,8 +157,7 @@ impl JsPlugin {
         page: i64,
         search_type: &str,
     ) -> Result<SearchResponse, String> {
-        let val = self.call_raw("search", serde_json::json!([query, page, search_type]))?;
-        serde_json::from_value(val).map_err(|e| format!("decode search response: {e}"))
+        self.call_json("search", serde_json::json!([query, page, search_type]))
     }
 
     /// # Errors
@@ -200,11 +205,11 @@ impl JsPlugin {
     ///
     /// Returns an error if the plugin call fails or returns an invalid playlist array
     pub fn import_playlist(&self, url_or_id: &str) -> Result<Vec<serde_json::Value>, String> {
-        let val = self.call_raw("importPlaylist", serde_json::json!([url_or_id]))?;
-        if val.is_null() {
-            return Ok(Vec::new());
-        }
-        serde_json::from_value(val).map_err(|e| format!("decode imported playlist: {e}"))
+        self.call_json::<Option<Vec<serde_json::Value>>>(
+            "importPlaylist",
+            serde_json::json!([url_or_id]),
+        )
+        .map(Option::unwrap_or_default)
     }
 }
 

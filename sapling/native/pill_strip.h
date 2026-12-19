@@ -15,7 +15,15 @@
 @property(nonatomic, assign) BOOL pointerInside;
 @property(nonatomic, assign) BOOL initialized;
 @property(nonatomic, assign) CGRect selectedTargetFrame;
+@property(nonatomic, assign) CGRect hoverTargetFrame;
+@property(nonatomic, assign) BOOL hasHoverTargetFrame;
+@property(nonatomic, assign) float hoverTargetOpacity;
+@property(nonatomic, assign) BOOL hasHoverTargetOpacity;
+@property(nonatomic, assign) float selectedTargetOpacity;
+@property(nonatomic, assign) BOOL hasSelectedTargetOpacity;
 @property(nonatomic, weak) NSView *hoveredPillView;
+@property(nonatomic, assign) BOOL hasThemeColors;
+@property(nonatomic, assign) BOOL lastThemeDark;
 
 - (instancetype)initWithStackView:(NSStackView *)stackView;
 - (void)configureSelectedIndex:(NSInteger)selectedIndex cornerRadius:(CGFloat)cornerRadius;

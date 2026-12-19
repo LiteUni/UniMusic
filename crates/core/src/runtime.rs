@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +7,22 @@ use plugin_js::{FetchPool, JsHost, JsPlugin};
 use plugin_types::{LyricResponse, MediaSourceResponse, PluginMeta, SearchResponse};
 use plugin_wasm::WasmPlugin;
 
-use crate::net::{is_http_url, normalize_optional_http_url};
+use crate::net::{
+    MAX_PLUGIN_FETCH_BYTES, is_http_url, normalize_optional_http_url, read_bounded_local_file,
+};
+use crate::storage::{ensure_no_symlink, is_plain_filename};
 use crate::types::{Entry, PersistedPlugin, PluginKind};
+
+pub(crate) fn bytes_digest_128(bytes: &[u8]) -> u128 {
+    let mut hi = 0xcbf2_9ce4_8422_2325_u64;
+    let mut lo = 0x9e37_79b9_7f4a_7c15_u64;
+    for &b in bytes {
+        hi ^= u64::from(b);
+        hi = hi.wrapping_mul(0x0100_0000_01b3);
+        lo = lo.wrapping_mul(0x0100_0000_01b3) ^ u64::from(b);
+    }
+    (u128::from(hi) << 64) | u128::from(lo)
+}
 
 pub(crate) enum LoadedPlugin {
     Js(Box<JsPlugin>),
@@ -132,11 +145,29 @@ pub(crate) fn load_persisted_entry(
             record,
             loaded: None,
             error: None,
+            bytes_digest: None,
+        };
+    }
+    if !is_plain_filename(&record.file) {
+        return Entry {
+            record,
+            loaded: None,
+            error: Some("invalid plugin file path".to_owned()),
+            bytes_digest: None,
         };
     }
     let path = plugins_dir.join(&record.file);
-    match fs::read(&path) {
+    if let Err(err) = ensure_no_symlink(&path) {
+        return Entry {
+            record,
+            loaded: None,
+            error: Some(err),
+            bytes_digest: None,
+        };
+    }
+    match read_bounded_local_file(&path, MAX_PLUGIN_FETCH_BYTES) {
         Ok(bytes) => {
+            let digest = bytes_digest_128(&bytes);
             match load_plugin_from_bytes(
                 record.kind,
                 &bytes,
@@ -152,12 +183,14 @@ pub(crate) fn load_persisted_entry(
                         record,
                         loaded: Some(Arc::new(plugin)),
                         error: None,
+                        bytes_digest: Some(digest),
                     }
                 }
                 Err(err) => Entry {
                     record,
                     loaded: None,
                     error: Some(err),
+                    bytes_digest: Some(digest),
                 },
             }
         }
@@ -165,6 +198,7 @@ pub(crate) fn load_persisted_entry(
             record,
             loaded: None,
             error: Some(format!("read plugin file: {err}")),
+            bytes_digest: None,
         },
     }
 }

@@ -1,6 +1,7 @@
 #import "unimusic_app.h"
 
 #import <AppKit/AppKit.h>
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 
@@ -22,14 +23,52 @@ static NSFont *StatusLyricFont(void) {
   return font;
 }
 
-static CGFloat StatusLyricBaselineFromTop(void) {
-  static CGFloat baseline = 13.0;
+@interface UniCachedLyricLine : NSObject
+@property(nonatomic, strong) id ctLineObj;
+@property(nonatomic, assign) CGFloat width;
+@end
+
+@implementation UniCachedLyricLine
+@end
+
+static NSCache<NSString *, UniCachedLyricLine *> *StatusLyricLineCache(void) {
+  static NSCache<NSString *, UniCachedLyricLine *> *cache = nil;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    NSLayoutManager *lm = [[NSLayoutManager alloc] init];
-    baseline = [lm defaultBaselineOffsetForFont:StatusLyricFont()];
+    cache = [[NSCache alloc] init];
+    cache.countLimit = 64;
   });
-  return baseline;
+  return cache;
+}
+
+static UniCachedLyricLine *BuildOrFetchCachedLine(NSString *text) {
+  if (text.length == 0) {
+    return nil;
+  }
+  NSCache<NSString *, UniCachedLyricLine *> *cache = StatusLyricLineCache();
+  UniCachedLyricLine *cached = [cache objectForKey:text];
+  if (cached != nil) {
+    return cached;
+  }
+  static NSDictionary *attrs = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    attrs = @{
+      NSFontAttributeName : StatusLyricFont(),
+      (id)kCTForegroundColorFromContextAttributeName : @YES,
+    };
+  });
+  NSAttributedString *attrStr = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+  CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attrStr);
+  if (line == NULL) {
+    return nil;
+  }
+  CGFloat width = ceil(CTLineGetTypographicBounds(line, NULL, NULL, NULL));
+  UniCachedLyricLine *entry = [[UniCachedLyricLine alloc] init];
+  entry.ctLineObj = CFBridgingRelease(line);
+  entry.width = width;
+  [cache setObject:entry forKey:text];
+  return entry;
 }
 
 static double LyricRollEase(double t) {
@@ -85,45 +124,47 @@ static NSColor *ScaledColor(NSColor *base, CGFloat alpha) {
   return [base colorWithAlphaComponent:(base.alphaComponent * alpha)];
 }
 
-static void DrawTextAtPoint(NSString *text, NSPoint pt, NSColor *color) {
-  [text drawAtPoint:pt
-      withAttributes:@{
-        NSFontAttributeName : StatusLyricFont(),
-        NSForegroundColorAttributeName : color
-      }];
+static void DrawCTLineAt(CGContextRef ctx, CTLineRef line, CGFloat x, CGFloat baselineY,
+                         NSColor *color) {
+  [color setFill];
+  CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1.0, -1.0));
+  CGContextSetTextPosition(ctx, x, baselineY);
+  CTLineDraw(line, ctx);
 }
 
-static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CGFloat yOffset,
-                          CGFloat alpha, CGFloat viewW, CGFloat viewH, CGFloat baseLabelY,
-                          CGFloat scale) {
-  if (text.length == 0 || textWidth <= 0.0 || alpha <= 0.001) {
+static void DrawLyricLine(CGContextRef ctx, UniCachedLyricLine *cachedLine, double progress,
+                          CGFloat yOffset, CGFloat alpha, CGFloat viewW, CGFloat viewH,
+                          CGFloat targetBaseline, CGFloat scale) {
+  CTLineRef ctLine = cachedLine != nil ? (__bridge CTLineRef)cachedLine.ctLineObj : NULL;
+  if (ctx == NULL || ctLine == NULL || cachedLine.width <= 0.0 || alpha <= 0.001) {
     return;
   }
+  CGFloat textWidth = cachedLine.width;
   CGFloat offsetX = 0.0;
   CGFloat splitX = 0.0;
   ComputeLineGeometry(viewW, textWidth, progress, scale, &offsetX, &splitX);
 
-  NSPoint pt = NSMakePoint(offsetX, baseLabelY + yOffset);
+  CGFloat baselineY = round((targetBaseline + yOffset) * scale) / scale;
   NSColor *litColor = ScaledColor([NSColor labelColor], alpha);
   NSColor *dimColor = ScaledColor([NSColor tertiaryLabelColor], alpha);
 
   if (progress <= 0.001 || splitX <= offsetX) {
-    DrawTextAtPoint(text, pt, dimColor);
+    DrawCTLineAt(ctx, ctLine, offsetX, baselineY, dimColor);
     return;
   }
   if (progress >= 0.999 || splitX >= offsetX + textWidth) {
-    DrawTextAtPoint(text, pt, litColor);
+    DrawCTLineAt(ctx, ctLine, offsetX, baselineY, litColor);
     return;
   }
 
   [NSGraphicsContext saveGraphicsState];
   NSRectClip(NSMakeRect(0.0, 0.0, splitX, viewH));
-  DrawTextAtPoint(text, pt, litColor);
+  DrawCTLineAt(ctx, ctLine, offsetX, baselineY, litColor);
   [NSGraphicsContext restoreGraphicsState];
 
   [NSGraphicsContext saveGraphicsState];
   NSRectClip(NSMakeRect(splitX, 0.0, viewW - splitX, viewH));
-  DrawTextAtPoint(text, pt, dimColor);
+  DrawCTLineAt(ctx, ctLine, offsetX, baselineY, dimColor);
   [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -137,10 +178,9 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
 @interface UniStatusLyricView : NSView
 @property(nonatomic, assign) int32_t currentLineIndex;
 @property(nonatomic, copy) NSString *currentText;
+@property(nonatomic, strong) UniCachedLyricLine *currentLine;
 @property(nonatomic, assign) double visualProgress;
-@property(nonatomic, assign) CGFloat textWidth;
-@property(nonatomic, copy) NSString *outgoingText;
-@property(nonatomic, assign) CGFloat outgoingTextWidth;
+@property(nonatomic, strong) UniCachedLyricLine *outgoingLine;
 @property(nonatomic, assign) double outgoingProgress;
 @property(nonatomic, assign) CFTimeInterval rollStartTime;
 @property(nonatomic, assign) BOOL rolling;
@@ -152,7 +192,12 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
 
 @implementation UniStatusLyricTimerTarget
 - (void)onTick:(NSTimer *)timer {
-  [self.owner onRollTick:timer];
+  UniStatusLyricView *owner = self.owner;
+  if (owner == nil) {
+    [timer invalidate];
+    return;
+  }
+  [owner onRollTick:timer];
 }
 @end
 
@@ -190,19 +235,28 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
     _rollTimer = nil;
   }
   _rolling = NO;
-  _outgoingText = nil;
+  _outgoingLine = nil;
 }
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
   if (self.window == nil) {
     [self stopRollTimer];
+    _drawnOffsetX = NAN;
+    _drawnSplitX = NAN;
   }
+}
+
+- (void)viewDidHide {
+  [super viewDidHide];
+  [self stopRollTimer];
+  _drawnOffsetX = NAN;
+  _drawnSplitX = NAN;
 }
 
 - (void)onRollTick:(NSTimer *)timer {
   (void)timer;
-  if (!self.rolling) {
+  if (!self.rolling || self.window == nil || self.hiddenOrHasHiddenAncestor) {
     [self stopRollTimer];
     return;
   }
@@ -216,35 +270,36 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
   (void)dirtyRect;
   CGFloat viewW = NSWidth(self.bounds);
   CGFloat viewH = NSHeight(self.bounds);
-  if (viewW <= 1.0 || viewH <= 1.0) {
+  if (viewW <= 1.0 || viewH <= 1.0 || self.currentLine == nil) {
+    return;
+  }
+  CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+  if (ctx == NULL) {
     return;
   }
 
   CGFloat scale = BackingScaleForView(self);
-  NSFont *font = StatusLyricFont();
-  CGFloat targetBaseline = (viewH + font.capHeight) * 0.5;
-  CGFloat baseLabelY = round((targetBaseline - StatusLyricBaselineFromTop()) * scale) / scale;
+  CGFloat targetBaseline = (viewH + StatusLyricFont().capHeight) * 0.5;
 
-  if (self.rolling && self.outgoingText.length > 0) {
+  if (self.rolling && self.outgoingLine != nil) {
     double rawT = (CACurrentMediaTime() - self.rollStartTime) / kStatusLyricRollDuration;
     if (rawT < 1.0) {
       double eased = LyricRollEase(fmax(rawT, 0.0));
       CGFloat rollOffset = fmin(viewH * 0.45, 9.0);
-      DrawLyricLine(self.outgoingText, self.outgoingTextWidth, self.outgoingProgress,
-                    -(CGFloat)eased * rollOffset, 1.0 - (CGFloat)eased, viewW, viewH, baseLabelY,
-                    scale);
-      DrawLyricLine(self.currentText, self.textWidth, self.visualProgress,
-                    (1.0 - (CGFloat)eased) * 7.0, (CGFloat)eased, viewW, viewH, baseLabelY, scale);
+      DrawLyricLine(ctx, self.outgoingLine, self.outgoingProgress, -(CGFloat)eased * rollOffset,
+                    1.0 - (CGFloat)eased, viewW, viewH, targetBaseline, scale);
+      DrawLyricLine(ctx, self.currentLine, self.visualProgress, (1.0 - (CGFloat)eased) * 7.0,
+                    (CGFloat)eased, viewW, viewH, targetBaseline, scale);
       return;
     }
   }
 
-  DrawLyricLine(self.currentText, self.textWidth, self.visualProgress, 0.0, 1.0, viewW, viewH,
-                baseLabelY, scale);
+  DrawLyricLine(ctx, self.currentLine, self.visualProgress, 0.0, 1.0, viewW, viewH, targetBaseline,
+                scale);
 }
 
 - (void)updateLineIndex:(int32_t)lineIndex text:(NSString *)text progress:(double)progress {
-  double clamped = fmin(fmax(progress, 0.0), 1.0);
+  double clamped = isfinite(progress) ? fmin(fmax(progress, 0.0), 1.0) : 0.0;
   NSString *safeText = text != nil ? text : @"";
   BOOL lineChanged =
       (lineIndex != self.currentLineIndex) || ![safeText isEqualToString:self.currentText];
@@ -252,13 +307,13 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
   CGFloat viewW = NSWidth(self.bounds);
   CGFloat viewH = NSHeight(self.bounds);
   CGFloat scale = BackingScaleForView(self);
+  BOOL viewActive = (self.window != nil && !self.hiddenOrHasHiddenAncestor);
 
   if (lineChanged) {
-    BOOL canRoll = self.currentText.length > 0 && safeText.length > 0 && self.window != nil &&
-                   viewW > 1.0 && viewH > 1.0 && !ReduceMotionEnabled();
+    BOOL canRoll = self.currentLine != nil && safeText.length > 0 && viewActive && viewW > 1.0 &&
+                   viewH > 1.0 && !ReduceMotionEnabled();
     if (canRoll) {
-      self.outgoingText = self.currentText;
-      self.outgoingTextWidth = self.textWidth;
+      self.outgoingLine = self.currentLine;
       self.outgoingProgress = self.visualProgress;
       self.rollStartTime = CACurrentMediaTime();
       self.rolling = YES;
@@ -280,22 +335,25 @@ static void DrawLyricLine(NSString *text, CGFloat textWidth, double progress, CG
     self.currentLineIndex = lineIndex;
     self.currentText = safeText;
     self.visualProgress = clamped;
-    self.textWidth =
-        safeText.length > 0
-            ? ceil([safeText sizeWithAttributes:@{NSFontAttributeName : StatusLyricFont()}].width)
-            : 0.0;
-    ComputeLineGeometry(viewW, self.textWidth, clamped, scale, &_drawnOffsetX, &_drawnSplitX);
-    [self setNeedsDisplay:YES];
+    self.currentLine = BuildOrFetchCachedLine(safeText);
+    if (viewActive) {
+      CGFloat textW = self.currentLine != nil ? self.currentLine.width : 0.0;
+      ComputeLineGeometry(viewW, textW, clamped, scale, &_drawnOffsetX, &_drawnSplitX);
+      [self setNeedsDisplay:YES];
+    } else {
+      self.drawnOffsetX = NAN;
+      self.drawnSplitX = NAN;
+    }
     return;
   }
 
   self.visualProgress = clamped;
-  if (safeText.length == 0) {
+  if (self.currentLine == nil || !viewActive) {
     return;
   }
   CGFloat nextOffsetX = 0.0;
   CGFloat nextSplitX = 0.0;
-  ComputeLineGeometry(viewW, self.textWidth, clamped, scale, &nextOffsetX, &nextSplitX);
+  ComputeLineGeometry(viewW, self.currentLine.width, clamped, scale, &nextOffsetX, &nextSplitX);
   CGFloat threshold = 0.5 / scale;
   if (!self.rolling && fabs(nextOffsetX - self.drawnOffsetX) < threshold &&
       fabs(nextSplitX - self.drawnSplitX) < threshold) {

@@ -1,5 +1,6 @@
 import * as Native from "app/native"
 import { AppState } from "app/player/state"
+import * as App from "sapling/app"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
 import { View } from "sapling/views"
@@ -13,6 +14,8 @@ export struct StatusLyricView {
 
 export function buildStatusLyric(ui: Scope, state: AppState): StatusLyricView uses io, alloc {
   const lyricView = Native.statusLyricViewCreate()
+  const releaseHandle = lyricView.handle
+  Ui.onCleanup(ui, () => App.release(releaseHandle))
   const viewHandle = copy(lyricView)
   Ui.effect(
     ui,
@@ -24,11 +27,7 @@ export function buildStatusLyric(ui: Scope, state: AppState): StatusLyricView us
       frame.progress,
     ),
   )
-  const st = copy(state)
-  const width = Ui.memo(ui, (): f64 => (
-    st.library.settings().statusBarLyrics && st.playback.statusBarLyric().text != ""
-      ? STATUS_LYRIC_WIDTH
-      : 0.0
-  ))
+  const active = state.playback.statusBarLyricActive
+  const width = Ui.memo(ui, (): f64 => active() ? STATUS_LYRIC_WIDTH : 0.0)
   return StatusLyricView { view: lyricView, width }
 }

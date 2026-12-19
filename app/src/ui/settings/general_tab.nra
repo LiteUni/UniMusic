@@ -18,6 +18,8 @@ import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
 
+const LOCAL_PATH_ROW_HEIGHT = 38.0
+
 function findQualityIndex(list: Array<string>, target: string): int {
   for (const #[idx, q] of Arrays.entries(list)) {
     if (q == target) {
@@ -48,7 +50,6 @@ function renderLocalPathRow(
   escaping showDivider: () => bool uses alloc,
   escaping onRemove: (path: string) => void uses (io, alloc),
 ): View uses io, alloc {
-  const initialPath = Ui.untrack(rowScope, pathAcc)
   const icon = Controls.imageSymbol(rowScope, symbol: () => symbolName, size: 15.0)
   const pathText = Controls.text(
     rowScope,
@@ -57,21 +58,21 @@ function renderLocalPathRow(
     color: ColorRole.Primary,
     maxLines: 1,
   )
-  Modifiers.setTooltip(pathText, initialPath)
+  Modifiers.bindTooltip(rowScope, pathText, pathAcc)
 
   const openBtn = Controls.button(
     rowScope,
     title: I18n.lazy(tr, "common.open"),
     style: ButtonStyle.Borderless,
     onClick: () => {
-      const _opened = Dialogs.revealInFinder(initialPath)
+      const _opened = Dialogs.revealInFinder(pathAcc())
     },
   )
   const removeBtn = Controls.button(
     rowScope,
     title: I18n.lazy(tr, "common.remove"),
     style: ButtonStyle.Borderless,
-    onClick: () => onRemove(initialPath),
+    onClick: () => onRemove(pathAcc()),
   )
 
   const row = Layout.hstack(
@@ -83,7 +84,9 @@ function renderLocalPathRow(
   )
   const sep = Layout.divider(rowScope)
   Modifiers.setHidden(rowScope, sep, () => !showDivider())
-  return Layout.vstack(rowScope, spacing: 0.0, children: [row, sep])
+  const container = Layout.vstack(rowScope, spacing: 0.0, children: [row, sep])
+  Modifiers.setSize(container, height: LOCAL_PATH_ROW_HEIGHT)
+  return container
 }
 
 export function buildGeneralTab(
@@ -349,18 +352,26 @@ export function buildGeneralTab(
           (p) => LibraryActions.removeLocalFolder(st, p),
         ),
       )
-      const filesView = Flow.each(
+      const filesView = Flow.show(
         listScope,
-        items: () => st.library.settings().localFiles,
-        key: (filePath) => filePath,
-        render: (rowScope, fileAcc, idxAcc) => renderLocalPathRow(
-          rowScope,
-          st.tr,
-          "music.note",
-          fileAcc,
-          () => idxAcc() + 1 < Arrays.length(st.library.settings().localFiles),
-          (p) => LibraryActions.removeLocalFile(st, p),
-        ),
+        when: () => Arrays.length(st.library.settings().localFiles) > 0,
+        child: (filesScope) =>
+          Flow.virtualScrollList(
+            filesScope,
+            items: () => st.library.settings().localFiles,
+            key: (filePath) => filePath,
+            rowHeight: LOCAL_PATH_ROW_HEIGHT,
+            maxHeight: 228.0,
+            hoverRadius: 0.0,
+            render: (rowScope, fileAcc, idxAcc, _hovered) => renderLocalPathRow(
+              rowScope,
+              st.tr,
+              "music.note",
+              fileAcc,
+              () => idxAcc() + 1 < Arrays.length(st.library.settings().localFiles),
+              (p) => LibraryActions.removeLocalFile(st, p),
+            ),
+          ).view,
       )
       return Glass.surface(
         listScope,

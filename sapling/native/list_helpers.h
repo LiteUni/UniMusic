@@ -55,6 +55,7 @@
 @property(nonatomic, assign) CGFloat dragGrabOffsetY;
 @property(nonatomic, assign) CGFloat dragRowHeight;
 @property(nonatomic, assign) BOOL dragging;
+@property(nonatomic, assign) BOOL hasAppliedRowVisuals;
 @property(nonatomic, strong) CALayer *floatingLayer;
 @property(nonatomic, strong) NSMutableArray<NSNumber *> *slotOffsets;
 @property(nonatomic, assign) uint64_t dragToken;

@@ -150,4 +150,27 @@ fn ffi_full_plugin_lifecycle_works() {
     unsafe { uc_plugin_remove(5, c_platform.as_ptr()) };
     let after_remove = wait_for_handler(5);
     assert_eq!(after_remove["ok"].as_array().expect("list array").len(), 0);
+
+    let invalid_utf8: [u8; 3] = [0xff, 0xfe, 0x00];
+    // SAFETY: `invalid_utf8` is NUL-terminated; core must reject invalid UTF-8 cleanly without UB or panic
+    unsafe {
+        uc_search(
+            6,
+            invalid_utf8.as_ptr().cast(),
+            c_query.as_ptr(),
+            1,
+            c_type.as_ptr(),
+        );
+    }
+    let bad_utf8_res = wait_for_handler(6);
+    assert!(
+        bad_utf8_res["err"]
+            .as_str()
+            .is_some_and(|e| e.contains("invalid UTF-8"))
+    );
+
+    // SAFETY: null pointers are explicitly permitted by FFI safety docs and must not panic
+    unsafe { uc_search(7, std::ptr::null(), std::ptr::null(), 1, std::ptr::null()) };
+    let null_res = wait_for_handler(7);
+    assert!(null_res["err"].as_str().is_some());
 }

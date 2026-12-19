@@ -1,6 +1,7 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as Float from "std/float"
 import * as I18n from "i18n"
 import * as Format from "app/format"
 import * as Queue from "app/player/queue"
@@ -44,27 +45,42 @@ export function buildMiniBar(
     ui,
     when: () => st.playback.currentTrack() is Some,
     child: (barScope) => {
+      const lastWholeSecCell = Cells.create(0)
+      const displayedSecond = Ui.memo(barScope, (): int => {
+        if (!st.ui.searchVisible()) {
+          return Cells.get(lastWholeSecCell)
+        }
+        const whole = match (Float.truncate(st.playback.positionSec())) {
+          Some(n) => n < 0 ? 0 : n
+          None => 0
+        }
+        Cells.set(lastWholeSecCell, whole)
+        return whole
+      })
       const elapsedText = Controls.text(
         barScope,
-        value: () => Format.formatTime(st.playback.positionSec()),
+        value: () => Format.formatWholeTime(displayedSecond()),
         font: FontStyle.Monospaced,
         size: 11.5,
         color: ColorRole.Secondary,
         maxLines: 1,
       )
-      const scrubber = Glass.scrubber(
-        barScope,
-        value: () => {
-          const dur = st.playback.durationSec()
-          return dur > 0.0 ? st.playback.positionSec() / dur : 0.0
-        },
-        onChange: (frac) => {
-          const dur = st.playback.durationSec()
-          if (dur > 0.0) {
-            Transport.seek(st, frac * dur)
-          }
-        },
-      )
+      const lastScrubberCell = Cells.create(0.0)
+      const scrubberValue = Ui.memo(barScope, (): f64 => {
+        if (!st.ui.searchVisible()) {
+          return Cells.get(lastScrubberCell)
+        }
+        const dur = st.playback.durationSec()
+        const frac = dur > 0.0 ? st.playback.positionSec() / dur : 0.0
+        Cells.set(lastScrubberCell, frac)
+        return frac
+      })
+      const scrubber = Glass.scrubber(barScope, value: scrubberValue, onChange: (frac) => {
+        const dur = st.playback.durationSec()
+        if (dur > 0.0) {
+          Transport.seek(st, frac * dur)
+        }
+      })
       const durationText = Controls.text(
         barScope,
         value: () => Format.formatTime(st.playback.durationSec()),
@@ -271,15 +287,15 @@ export function buildMiniBar(
 
       const modeBtn = ViewsComponents.glassMenuIconButton(
         barScope,
-        symbol: () => TrackActions.playModeSymbol(st.playback.queue().mode),
+        symbol: () => TrackActions.playModeSymbol(st.playback.queueMode()),
         items: () => TrackActions.playModeMenuItems(st.locale()),
-        checkedIndex: Some(() => Queue.modeMenuIndex(st.playback.queue().mode)),
+        checkedIndex: Some(() => Queue.modeMenuIndex(st.playback.queueMode())),
         onSelect: (idx) => TrackActions.selectPlayModeAt(st, idx),
         size: 28.0,
       )
       Glass.setGlassButtonGlyphOffset(barScope, modeBtn, () => 0.0)
       Glass.setGlassButtonTint(barScope, modeBtn, () => (
-        st.playback.queue().mode is PlayMode.Sequential
+        st.playback.queueMode() is PlayMode.Sequential
           ? ColorRole.Secondary
           : ColorRole.Accent
       ))

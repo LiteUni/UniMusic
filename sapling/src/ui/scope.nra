@@ -8,6 +8,7 @@ import {
   Cleanup,
   CompNode,
   Handler,
+  HandlerEntry,
   ObserverFrame,
   OwnerNode,
   Scope,
@@ -19,52 +20,40 @@ import * as Reactive from "sapling/ui/reactive"
 
 export function root<effect E>(run: (ui: Scope) => void uses E): Scope uses alloc, E {
   const runtime = Model.createRuntime()
-  let rootOwner: Option<Handle<OwnerNode>> = None
-  Cells.update(runtime.owners, (arena) => {
-    let next = copy(arena)
-    const handle = Arenas.insert(mutable next, OwnerNode {
-      parent: None,
-      children: [],
-      sources: [],
-      comps: [],
-      cleanups: [],
-      disposed: false,
-    })
-    rootOwner = Some(handle)
-    return next
+  let owners = Model.takeArena(runtime.owners)
+  const owner = Arenas.insert(mutable owners, OwnerNode {
+    parent: None,
+    children: [],
+    sources: [],
+    comps: [],
+    ownedHandlers: Sets.create(),
+    cleanups: [],
+    disposed: false,
   })
-  if (rootOwner is Some(owner)) {
-    const scope = Scope { runtime, owner }
-    run(copy(scope))
-    return scope
-  }
-  panic("failed to allocate root scope")
+  Cells.set(runtime.owners, owners)
+  const scope = Scope { runtime, owner }
+  run(copy(scope))
+  return scope
 }
 
 export function createChild(parent: Scope): Scope uses alloc {
-  let childOwner: Option<Handle<OwnerNode>> = None
-  Cells.update(parent.runtime.owners, (arena) => {
-    let next = copy(arena)
-    const handle = Arenas.insert(mutable next, OwnerNode {
-      parent: Some(parent.owner),
-      children: [],
-      sources: [],
-      comps: [],
-      cleanups: [],
-      disposed: false,
-    })
-    Arenas.update(mutable next, parent.owner, (owner) => {
-      let updated = copy(owner)
-      Arrays.push(mutable updated.children, copy(handle))
-      return copy(updated)
-    })
-    childOwner = Some(handle)
-    return copy(next)
+  let owners = Model.takeArena(parent.runtime.owners)
+  const owner = Arenas.insert(mutable owners, OwnerNode {
+    parent: Some(parent.owner),
+    children: [],
+    sources: [],
+    comps: [],
+    ownedHandlers: Sets.create(),
+    cleanups: [],
+    disposed: false,
   })
-  if (childOwner is Some(owner)) {
-    return Scope { runtime: copy(parent.runtime), owner }
-  }
-  panic("failed to allocate child scope")
+  const _ok = Arenas.update(mutable owners, parent.owner, (node) => {
+    let updated = copy(node)
+    Arrays.push(mutable updated.children, copy(owner))
+    return updated
+  })
+  Cells.set(parent.runtime.owners, owners)
+  return Scope { runtime: copy(parent.runtime), owner }
 }
 
 export function createScope<effect E>(
@@ -77,26 +66,55 @@ export function createScope<effect E>(
 }
 
 export function onCleanup(ui: Scope, escaping cleanup: () => void uses (io, alloc)) uses alloc {
-  Cells.update(ui.runtime.owners, (arena) => {
-    let next = copy(arena)
-    Arenas.update(mutable next, ui.owner, (owner) => {
+  let owners = Model.takeArena(ui.runtime.owners)
+  const _ok = Arenas.update(mutable owners, ui.owner, (owner) => {
+    if (owner.disposed) {
+      return copy(owner)
+    }
+    let updated = copy(owner)
+    Arrays.push(mutable updated.cleanups, cleanup)
+    return updated
+  })
+  Cells.set(ui.runtime.owners, owners)
+}
+
+export function unregisterHandler(ui: Scope, id: int) uses alloc {
+  let handlers = Model.takeMap(ui.runtime.handlers)
+  let ownerOpt: Option<Handle<OwnerNode>> = None
+  if (handlers[id] is Some(entry)) {
+    ownerOpt = Some(copy(entry.owner))
+  }
+  const _removed = Maps.remove(mutable handlers, id)
+  Cells.set(ui.runtime.handlers, handlers)
+  if (ownerOpt is Some(ownerHandle)) {
+    let owners = Model.takeArena(ui.runtime.owners)
+    const _ok = Arenas.update(mutable owners, ownerHandle, (owner) => {
       if (owner.disposed) {
         return copy(owner)
       }
       let updated = copy(owner)
-      Arrays.push(mutable updated.cleanups, cleanup)
+      const _erased = Sets.remove(mutable updated.ownedHandlers, id)
       return updated
     })
-    return copy(next)
-  })
+    Cells.set(ui.runtime.owners, owners)
+  }
 }
 
-export function unregisterHandler(ui: Scope, id: int) uses alloc {
-  Cells.update(ui.runtime.handlers, (handlers) => {
-    let next = copy(handlers)
-    Maps.remove(mutable next, id)
-    return next
+function addOwnedHandler(ui: Scope, handlerId: int, entry: HandlerEntry) uses alloc {
+  let handlers = Model.takeMap(ui.runtime.handlers)
+  handlers[handlerId] = entry
+  Cells.set(ui.runtime.handlers, handlers)
+
+  let owners = Model.takeArena(ui.runtime.owners)
+  const _ok = Arenas.update(mutable owners, ui.owner, (owner) => {
+    if (owner.disposed) {
+      return copy(owner)
+    }
+    let updated = copy(owner)
+    const _added = Sets.add(mutable updated.ownedHandlers, handlerId)
+    return updated
   })
+  Cells.set(ui.runtime.owners, owners)
 }
 
 export function registerHandler(
@@ -109,13 +127,7 @@ export function registerHandler(
     return current + 1
   })
   const handlerId = id
-  Cells.update(ui.runtime.handlers, (handlers) => {
-    let next = copy(handlers)
-    next[handlerId] = handler
-    return next
-  })
-  const scopeCopy = copy(ui)
-  onCleanup(ui, () => unregisterHandler(scopeCopy, handlerId))
+  addOwnedHandler(ui, handlerId, HandlerEntry { owner: copy(ui.owner), fn: handler })
   return handlerId
 }
 
@@ -130,71 +142,71 @@ export function registerOnceHandler(
   })
   const handlerId = id
   const scopeCopy = copy(ui)
-  Cells.update(ui.runtime.handlers, (handlers) => {
-    let next = copy(handlers)
-    next[handlerId] = (payload) => {
+  addOwnedHandler(ui, handlerId, HandlerEntry {
+    owner: copy(ui.owner),
+    fn: (payload) => {
       unregisterHandler(scopeCopy, handlerId)
       handler(payload)
-    }
-    return next
+    },
   })
-  const cleanupScope = copy(ui)
-  onCleanup(ui, () => unregisterHandler(cleanupScope, handlerId))
   return handlerId
 }
 
 export function dispatchHandler(ui: Scope, id: int, payload: string) uses io, alloc {
   let found: Option<Handler> = None
   const handlers = Cells.get(ui.runtime.handlers)
-  if (handlers[id] is Some(handler)) {
-    found = Some(handler)
+  if (handlers[id] is Some(entry)) {
+    found = Some(entry.fn)
   }
   if (found is Some(handler)) {
     Reactive.batch(ui, () => handler(payload))
   }
 }
 
-export function dispose(scope: Scope) uses io, alloc {
+function disposeNode(scope: Scope, notifyParent: bool, isRootTearDown: bool) uses io, alloc {
   let alreadyDisposed = false
   let children: Array<Handle<OwnerNode>> = []
   let cleanups: Array<Cleanup> = []
   let ownedComps: Array<Handle<CompNode>> = []
   let ownedSources: Array<Handle<SourceNode>> = []
+  let ownedHandlers: Array<int> = []
   let parentHandle: Option<Handle<OwnerNode>> = None
 
-  Cells.update(scope.runtime.owners, (arena) => {
-    let next = copy(arena)
-    const found = Arenas.update(mutable next, scope.owner, (current) => {
-      if (current.disposed) {
-        alreadyDisposed = true
-        return copy(current)
-      }
-      children = copy(current.children)
-      cleanups = copy(current.cleanups)
-      ownedComps = copy(current.comps)
-      ownedSources = copy(current.sources)
-      parentHandle = current.parent
-      let updated = copy(current)
-      updated.disposed = true
-      updated.children = []
-      updated.cleanups = []
-      updated.comps = []
-      updated.sources = []
-      return updated
-    })
-    if (!found) {
+  let owners = Model.takeArena(scope.runtime.owners)
+  const found = Arenas.update(mutable owners, scope.owner, (current) => {
+    if (current.disposed) {
       alreadyDisposed = true
+      return copy(current)
     }
-    return copy(next)
+    children = copy(current.children)
+    cleanups = copy(current.cleanups)
+    ownedComps = copy(current.comps)
+    ownedSources = copy(current.sources)
+    ownedHandlers = Sets.values(current.ownedHandlers)
+    parentHandle = current.parent
+    let updated = copy(current)
+    updated.disposed = true
+    updated.children = []
+    updated.cleanups = []
+    updated.comps = []
+    updated.sources = []
+    updated.ownedHandlers = Sets.create()
+    return updated
   })
+  Cells.set(scope.runtime.owners, owners)
 
-  if (alreadyDisposed) {
+  if (!found || alreadyDisposed) {
     return
   }
 
+  const tearDownRoot = isRootTearDown || parentHandle is None
   let childIndex = Arrays.length(children) - 1
   while (childIndex >= 0) {
-    dispose(Scope { runtime: copy(scope.runtime), owner: children[childIndex] })
+    disposeNode(
+      Scope { runtime: copy(scope.runtime), owner: children[childIndex] },
+      false,
+      tearDownRoot,
+    )
     childIndex = childIndex - 1
   }
 
@@ -204,55 +216,76 @@ export function dispose(scope: Scope) uses io, alloc {
     cleanupIndex = cleanupIndex - 1
   }
 
-  for (const compHandle of ownedComps) {
-    Model.removeComp(scope.runtime, compHandle)
-  }
-  for (const sourceHandle of ownedSources) {
-    Cells.update(scope.runtime.sources, (arena) => {
-      let next = copy(arena)
-      Arenas.remove(mutable next, sourceHandle)
-      return next
-    })
+  if (tearDownRoot) {
+    if (parentHandle is None) {
+      const emptyComps: Array<Handle<CompNode>> = []
+      const emptyFrames: Array<ObserverFrame> = []
+      const emptyCompSet: Sets.Set<Handle<CompNode>> = Sets.create()
+      const emptyHooks: Array<() => void uses (io, alloc)> = []
+      Cells.set(scope.runtime.pendingEffects, emptyComps)
+      Cells.set(scope.runtime.pendingEffectSet, emptyCompSet)
+      Cells.set(scope.runtime.postFlushHooks, emptyHooks)
+      Cells.set(scope.runtime.observerStack, emptyFrames)
+      Cells.set(scope.runtime.flushing, false)
+      Cells.set(scope.runtime.handlers, Map<int, HandlerEntry> {})
+      Cells.set(scope.runtime.owners, Arenas.create<OwnerNode>())
+      Cells.set(scope.runtime.sources, Arenas.create<SourceNode>())
+      Cells.set(scope.runtime.comps, Arenas.create<CompNode>())
+    }
+    return
   }
 
-  Cells.update(scope.runtime.owners, (arena) => {
-    let next = copy(arena)
+  if (Arrays.length(ownedHandlers) > 0) {
+    let handlers = Model.takeMap(scope.runtime.handlers)
+    for (const hid of ownedHandlers) {
+      const _removed = Maps.remove(mutable handlers, hid)
+    }
+    Cells.set(scope.runtime.handlers, handlers)
+  }
+
+  Model.removeComps(scope.runtime, ownedComps)
+  Model.removeSourceHandles(scope.runtime, ownedSources)
+
+  let nextOwners = Model.takeArena(scope.runtime.owners)
+  if (notifyParent) {
     if (parentHandle is Some(parent)) {
-      Arenas.update(mutable next, parent, (owner) => {
+      const _ok = Arenas.update(mutable nextOwners, parent, (owner) => {
+        if (owner.disposed) {
+          return copy(owner)
+        }
         let updated = copy(owner)
         updated.children = Model.filterHandles(owner.children, scope.owner)
         return updated
       })
     }
-    Arenas.remove(mutable next, scope.owner)
-    return copy(next)
-  })
-
-  if (parentHandle is None) {
-    const emptyComps: Array<Handle<CompNode>> = []
-    const emptyFrames: Array<ObserverFrame> = []
-    const emptyCompSet: Sets.Set<Handle<CompNode>> = Sets.create()
-    Cells.set(scope.runtime.pendingEffects, emptyComps)
-    Cells.set(scope.runtime.pendingEffectSet, emptyCompSet)
-    Cells.set(scope.runtime.observerStack, emptyFrames)
-    Cells.set(scope.runtime.flushing, false)
-    Cells.set(scope.runtime.handlers, Map<int, Handler> {})
-    Cells.update(scope.runtime.owners, (arena) => {
-      let next = copy(arena)
-      Arenas.clear(mutable next)
-      return next
-    })
-    Cells.update(scope.runtime.sources, (arena) => {
-      let next = copy(arena)
-      Arenas.clear(mutable next)
-      return next
-    })
-    Cells.update(scope.runtime.comps, (arena) => {
-      let next = copy(arena)
-      Arenas.clear(mutable next)
-      return next
-    })
   }
+  const _removedOwner = Arenas.remove(mutable nextOwners, scope.owner)
+  Cells.set(scope.runtime.owners, nextOwners)
+}
+
+export function dispose(scope: Scope) uses io, alloc {
+  disposeNode(scope, true, false)
+}
+
+export function disposeChildren(parent: Scope, children: Array<Scope>) uses io, alloc {
+  if (Arrays.length(children) == 0) {
+    return
+  }
+  let removedOwners: Sets.Set<Handle<OwnerNode>> = Sets.create()
+  for (const child of children) {
+    const _added = Sets.add(mutable removedOwners, copy(child.owner))
+    disposeNode(child, false, false)
+  }
+  let owners = Model.takeArena(parent.runtime.owners)
+  const _ok = Arenas.update(mutable owners, parent.owner, (owner) => {
+    if (owner.disposed) {
+      return copy(owner)
+    }
+    let updated = copy(owner)
+    updated.children = Model.filterOutHandles(owner.children, removedOwners)
+    return updated
+  })
+  Cells.set(parent.runtime.owners, owners)
 }
 
 export function resetSlot(slot: ScopeSlot) uses io, alloc {

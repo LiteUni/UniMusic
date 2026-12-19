@@ -56,12 +56,16 @@
 }
 @end
 
+static const short kSaplingWakeSubtype = 0x5350;
+
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary<NSNumber *, id> *gHandles = nil;
 static int64_t gNextHandle = 1;
 static NSMutableArray<SaplingEvent *> *gEvents = nil;
 static char *gCurrentPayload = NULL;
 static BOOL gShouldQuit = NO;
+static BOOL gWaitingForAppKit = NO;
+static BOOL gWakeQueued = NO;
 
 static void EnsureInitTablesLocked(void) {
   if (gHandles == nil) {
@@ -133,7 +137,7 @@ NSView *SPLResolveView(int64_t handle) {
   return [obj isKindOfClass:[NSView class]] ? (NSView *)obj : nil;
 }
 
-void SPLWakeEventLoop(void) {
+static void PostWakeEvent(void) {
   if (NSApp == nil) {
     return;
   }
@@ -143,11 +147,33 @@ void SPLWakeEventLoop(void) {
                                     timestamp:0
                                  windowNumber:0
                                       context:nil
-                                      subtype:0
+                                      subtype:kSaplingWakeSubtype
                                         data1:0
                                         data2:0];
   if (wake != nil) {
     [NSApp postEvent:wake atStart:NO];
+  }
+}
+
+static void ReleaseCurrentPayloadLocked(void) {
+  free(gCurrentPayload);
+  gCurrentPayload = NULL;
+}
+
+static BOOL ShouldPostWakeLocked(void) {
+  if (gWaitingForAppKit && !gWakeQueued) {
+    gWakeQueued = YES;
+    return YES;
+  }
+  return NO;
+}
+
+void SPLWakeEventLoop(void) {
+  pthread_mutex_lock(&gLock);
+  BOOL shouldWake = ShouldPostWakeLocked();
+  pthread_mutex_unlock(&gLock);
+  if (shouldWake) {
+    PostWakeEvent();
   }
 }
 
@@ -165,8 +191,11 @@ void SPLPostEvent(uint64_t handler, const char *payload) {
   pthread_mutex_lock(&gLock);
   EnsureInitTablesLocked();
   [gEvents addObject:ev];
+  BOOL shouldWake = ShouldPostWakeLocked();
   pthread_mutex_unlock(&gLock);
-  SPLWakeEventLoop();
+  if (shouldWake) {
+    PostWakeEvent();
+  }
 }
 
 void *SPLPostEventPtr(void) { return (void *)SPLPostEvent; }
@@ -206,6 +235,9 @@ void SPLClearStaleEvents(uint32_t activeGeneration) {
 
 uint64_t SPLNextEvent(void) {
   SPLHotFinishRestore();
+  pthread_mutex_lock(&gLock);
+  ReleaseCurrentPayloadLocked();
+  pthread_mutex_unlock(&gLock);
   while (1) {
     if (SPLHotHasPendingTransition()) {
       return 0;
@@ -220,10 +252,7 @@ uint64_t SPLNextEvent(void) {
         pthread_mutex_unlock(&gLock);
         continue;
       }
-      if (gCurrentPayload != NULL) {
-        free(gCurrentPayload);
-        gCurrentPayload = NULL;
-      }
+      ReleaseCurrentPayloadLocked();
       gCurrentPayload = ev.payload;
       ev.payload = NULL;
       uint64_t handler = ev.handler;
@@ -231,6 +260,9 @@ uint64_t SPLNextEvent(void) {
       return handler;
     }
     BOOL quit = gShouldQuit;
+    if (!quit) {
+      gWaitingForAppKit = YES;
+    }
     pthread_mutex_unlock(&gLock);
 
     if (quit) {
@@ -239,7 +271,7 @@ uint64_t SPLNextEvent(void) {
 
     @autoreleasepool {
       // Flush AppKit layout/display here because queued input events bypass kCFRunLoopBeforeWaiting
-      for (NSWindow *win in NSApp.windows) {
+      for (NSWindow *win in [NSApp.windows copy]) {
         if (win.isVisible) {
           [win layoutIfNeeded];
           [win displayIfNeeded];
@@ -249,8 +281,17 @@ uint64_t SPLNextEvent(void) {
                                             untilDate:[NSDate distantFuture]
                                                inMode:NSDefaultRunLoopMode
                                               dequeue:YES];
+      BOOL isWake = (nsevent == nil || (nsevent.type == NSEventTypeApplicationDefined &&
+                                        nsevent.subtype == kSaplingWakeSubtype));
+      pthread_mutex_lock(&gLock);
+      gWaitingForAppKit = NO;
+      if (isWake) {
+        gWakeQueued = NO;
+      }
+      pthread_mutex_unlock(&gLock);
       if (nsevent != nil) {
-        if (nsevent.type != NSEventTypeApplicationDefined) {
+        if (nsevent.type != NSEventTypeApplicationDefined ||
+            nsevent.subtype != kSaplingWakeSubtype) {
           [NSApp sendEvent:nsevent];
         }
         [NSApp updateWindows];

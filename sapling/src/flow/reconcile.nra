@@ -23,29 +23,26 @@ export function planReconcile<K: Equatable & Hashable>(
   newKeys: Array<K>,
 ): ReconcilePlan uses alloc {
   const oldLen = Arrays.length(oldKeys)
-  let buckets: Map<K, Array<int>> = Map {}
-  let used: Array<bool> = []
-  for (const #[oldIndex, oldKey] of Arrays.entries(oldKeys)) {
-    Arrays.push(mutable used, false)
-    if (buckets[oldKey] is Some(indices)) {
-      let next = copy(indices)
-      Arrays.push(mutable next, oldIndex)
-      buckets[copy(oldKey)] = next
-    } else {
-      buckets[copy(oldKey)] = [oldIndex]
+  let heads: Map<K, int> = Map {}
+  let nextOld: Array<int> = match (Arrays.filled(-1, oldLen)) { Some(arr) => arr, None => [] }
+  let used: Array<bool> = match (Arrays.filled(false, oldLen)) { Some(arr) => arr, None => [] }
+  let revIdx = oldLen - 1
+  while (revIdx >= 0) {
+    const oldKey = oldKeys[revIdx]
+    if (heads[oldKey] is Some(prevHead)) {
+      nextOld[revIdx] = prevHead
     }
+    heads[copy(oldKey)] = revIdx
+    revIdx = revIdx - 1
   }
 
-  let cursors: Map<K, int> = Map {}
-  let actions: Array<ItemAction> = []
+  let actions: Array<ItemAction> = Arrays.withCapacity(Arrays.length(newKeys))
   for (const #[newIndex, newKey] of Arrays.entries(newKeys)) {
-    if (buckets[newKey] is Some(indices)) {
-      const cursor = match (cursors[newKey]) { Some(c) => c, None => 0 }
-      if (cursor < Arrays.length(indices)) {
-        const matchedOld = indices[cursor]
-        cursors[copy(newKey)] = cursor + 1
-        used[matchedOld] = true
-        Arrays.push(mutable actions, ItemAction.Keep(matchedOld))
+    if (heads[newKey] is Some(head)) {
+      if (head >= 0) {
+        heads[copy(newKey)] = nextOld[head]
+        used[head] = true
+        Arrays.push(mutable actions, ItemAction.Keep(head))
         continue
       }
     }
@@ -190,25 +187,28 @@ export function each<T: Equatable, K: Equatable & Hashable>(
 
   Ui.effect(ui, items, (nextItems) => {
     const currentEntries = copy(Cells.get(entries))
-    let oldKeys: Array<K> = []
+    let oldKeys: Array<K> = Arrays.withCapacity(Arrays.length(currentEntries))
     for (const entry of currentEntries) {
       Arrays.push(mutable oldKeys, copy(entry.key))
     }
-    let newKeys: Array<K> = []
+    let newKeys: Array<K> = Arrays.withCapacity(Arrays.length(nextItems))
     for (const item of nextItems) {
       Arrays.push(mutable newKeys, key(item))
     }
 
     const plan = planReconcile(oldKeys, newKeys)
+    let removedScopes: Array<Scope> = Arrays.withCapacity(Arrays.length(plan.removedIndices))
     for (const removedIndex of plan.removedIndices) {
-      Ui.dispose(currentEntries[removedIndex].scope)
+      Arrays.push(mutable removedScopes, copy(currentEntries[removedIndex].scope))
     }
+    Ui.disposeChildren(parentScope, removedScopes)
 
     let structureChanged =
       (Arrays.length(plan.removedIndices) > 0 ||
         Arrays.length(plan.actions) != Arrays.length(currentEntries))
-    let nextEntries: Array<Entry<T, K>> = []
-    let nextViews: Array<View> = []
+    const actionCount = Arrays.length(plan.actions)
+    let nextEntries: Array<Entry<T, K>> = Arrays.withCapacity(actionCount)
+    let nextViews: Array<View> = Arrays.withCapacity(actionCount)
 
     for (const #[newIndex, action] of Arrays.entries(plan.actions)) {
       const nextItem = nextItems[newIndex]

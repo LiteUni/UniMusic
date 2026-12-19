@@ -159,11 +159,11 @@ void SPLRelease(int64_t handle) {
 int64_t SPLTimerStart(int64_t ms, bool repeat, uint64_t handler) {
   SaplingTarget *target = [[SaplingTarget alloc] initWithHandler:handler];
   NSTimeInterval interval = ms > 0 ? (double)ms / 1000.0 : 0.0;
-  NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:interval
-                                                    target:target
-                                                  selector:@selector(fireTimer:)
-                                                  userInfo:nil
-                                                   repeats:repeat ? YES : NO];
+  NSTimer *timer = [NSTimer timerWithTimeInterval:interval
+                                           target:target
+                                         selector:@selector(fireTimer:)
+                                         userInfo:nil
+                                          repeats:repeat ? YES : NO];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
   return SPLPutHandle(timer);
 }

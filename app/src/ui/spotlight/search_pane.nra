@@ -114,17 +114,19 @@ export function buildSearchPane(
       search.setSelectedIndex(idx)
       focusSearchInput()
     },
-    onDoubleClick: (track) => Transport.playTrack(search.app, track, search.results()),
+    onDoubleClick: (_track, idx) => Transport.playTrackAt(search.app, search.results(), idx),
     loadMoreVisible: Some(() => search.hasMore() || search.loadingMore()),
     loadMoreTitle: Some(() => I18n.t(
       search.app.tr,
       search.loadingMore() ? "spotlight.loading_next" : "spotlight.load_more_results",
     )),
     onLoadMore: Some(search.loadMoreSearch),
+    preloadEnabled: Some(() => search.app.ui.searchVisible() && activeMode() == 0),
   )
 
+  const resultCount = Ui.memo(ui, (): int => Arrays.length(search.results()))
   const statusText = Ui.memo(ui, (): string => {
-    if (Arrays.length(search.results()) > 0) {
+    if (resultCount() > 0) {
       return ""
     }
     if (search.pendingCount() > 0) {
@@ -169,12 +171,7 @@ export function buildSearchPane(
           }
         },
       )
-      return Flow.switchView(
-        secScope,
-        () => Arrays.length(search.results()) > 0,
-        trackList.view,
-        emptyState,
-      )
+      return Flow.switchView(secScope, () => resultCount() > 0, trackList.view, emptyState)
     },
   )
 
@@ -189,11 +186,7 @@ export function buildSearchPane(
     if (!search.hasResultsSection()) {
       return 0.0
     }
-    const resH = (
-      Arrays.length(search.results()) > 0
-        ? listHeight()
-        : SectionPane.STATUS_ROW_HEIGHT
-    )
+    const resH = resultCount() > 0 ? listHeight() : SectionPane.STATUS_ROW_HEIGHT
     return (tabsVisible() ? TABS_BLOCK_HEIGHT : 0.0) + resH
   })
 

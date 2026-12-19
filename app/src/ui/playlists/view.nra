@@ -25,6 +25,7 @@ export function buildPlaylistsSection(
   state: AppState,
   listMaxHeight: Accessor<f64>,
   filterQuery: Accessor<string>,
+  sectionActive: Accessor<bool>,
 ): SectionPane uses io, alloc {
   const st = copy(state)
   const emptyPid: Option<string> = None
@@ -36,6 +37,7 @@ export function buildPlaylistsSection(
     st.library.playlists().playlists,
     filterQuery(),
   ))
+  const filteredPlaylistCount = Ui.memo(ui, (): int => Arrays.length(filteredPlaylists()))
   const activePlaylist = Ui.memo(ui, (): Option<Playlist> => {
     if (activeId() is Some(pid)) {
       return Playlists.findPlaylist(st.library.playlists(), pid)
@@ -51,6 +53,7 @@ export function buildPlaylistsSection(
     detailTracks(),
     filterQuery(),
   )))
+  const filteredDetailCount = Ui.memo(ui, (): int => Arrays.length(filteredDetailTracks()))
 
   const overview = Overview.buildPlaylistsOverview(
     ui,
@@ -81,11 +84,11 @@ export function buildPlaylistsSection(
     onClick: () => {
       const list = filteredDetailTracks()
       if (Arrays.length(list) > 0) {
-        Transport.playTrack(st, copy(list[0]), list)
+        Transport.playTrackAt(st, list, 0)
       }
     },
   )
-  Modifiers.setHidden(ui, detailPlayAll, () => Arrays.length(filteredDetailTracks()) == 0)
+  Modifiers.setHidden(ui, detailPlayAll, () => filteredDetailCount() == 0)
 
   const detailToolbar = Sections.buildSectionToolbar(
     ui,
@@ -106,7 +109,7 @@ export function buildPlaylistsSection(
     maxHeight: listMaxHeight,
     selectedKey: selectedTrackKey,
     onSelect: (track, _idx) => setSelectedTrackKey(Library.trackKey(track)),
-    onDoubleClick: (track) => Transport.playTrack(st, track, filteredDetailTracks()),
+    onDoubleClick: (_track, idx) => Transport.playTrackAt(st, filteredDetailTracks(), idx),
     scrollResetKey: Some(() => {
       const idKey = match (activeId()) { Some(id) => id, None => "" }
       return `${idKey}:${filterQuery()}`
@@ -136,6 +139,7 @@ export function buildPlaylistsSection(
         LibraryActions.moveTrackInPlaylist(st, pid, fromIdx, toIdx)
       }
     }),
+    preloadEnabled: Some(sectionActive),
   )
 
   const detailEmpty = Sections.buildEmptyBox(ui, () => I18n.t(
@@ -144,7 +148,7 @@ export function buildPlaylistsSection(
   ))
   const detailBody = Flow.switchView(
     ui,
-    () => Arrays.length(filteredDetailTracks()) > 0,
+    () => filteredDetailCount() > 0,
     detailList.view,
     detailEmpty,
   )
@@ -162,10 +166,10 @@ export function buildPlaylistsSection(
   const overviewHeight = overview.scrollHeight
   const height = Ui.memo(ui, (): f64 => {
     if (activePlaylist() is Some) {
-      const bodyH = Arrays.length(filteredDetailTracks()) > 0 ? detailHeight() : 38.0
+      const bodyH = filteredDetailCount() > 0 ? detailHeight() : 38.0
       return 40.0 + bodyH
     }
-    const bodyH = Arrays.length(filteredPlaylists()) > 0 ? overviewHeight() : 38.0
+    const bodyH = filteredPlaylistCount() > 0 ? overviewHeight() : 38.0
     return 40.0 + bodyH
   })
 

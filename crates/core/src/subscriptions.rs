@@ -1,8 +1,12 @@
 use std::collections::HashSet;
 
-use crate::net::{fetch_http_bytes, is_http_url, normalize_http_url, read_source_bytes};
+use crate::install::InstallBatch;
+use crate::net::{
+    MAX_SUBSCRIPTION_BYTES, fetch_http_bytes, fetch_http_bytes_limited, is_http_url,
+    normalize_http_url,
+};
 use crate::registry::Core;
-use crate::storage::{save_manifest, save_subscriptions};
+use crate::storage::save_subscriptions;
 use crate::types::{SubscriptionRecord, SubscriptionSyncOutcome};
 
 pub(crate) fn parse_subscription_urls(bytes: &[u8]) -> Option<Vec<String>> {
@@ -28,7 +32,7 @@ pub(crate) fn parse_subscription_urls(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 fn fetch_subscription_plugin_urls(sub_url: &str) -> Result<Vec<String>, String> {
-    let bytes = fetch_http_bytes(sub_url, true)?;
+    let bytes = fetch_http_bytes_limited(sub_url, true, MAX_SUBSCRIPTION_BYTES)?;
     let Some(urls) = parse_subscription_urls(&bytes) else {
         return Err("无效的订阅 JSON（缺少 plugins 数组）".to_owned());
     };
@@ -46,51 +50,77 @@ impl Core {
             .clone()
     }
 
+    fn mutate_and_save_subscriptions(
+        &self,
+        f: impl FnOnce(&mut Vec<SubscriptionRecord>) -> bool,
+    ) -> Result<Vec<SubscriptionRecord>, String> {
+        let _subs_guard = self
+            .subs_lock
+            .lock()
+            .expect("core subscriptions write lock poisoned");
+        let (snapshot, changed) = {
+            let mut guard = self
+                .subscriptions
+                .lock()
+                .expect("core subscriptions lock poisoned");
+            let changed = f(&mut guard);
+            let snapshot = guard.clone();
+            drop(guard);
+            (snapshot, changed)
+        };
+        if changed {
+            save_subscriptions(&self.plugins_dir, &snapshot)?;
+        }
+        Ok(snapshot)
+    }
+
     fn upsert_subscription(
         &self,
         name: &str,
         url: &str,
     ) -> Result<Vec<SubscriptionRecord>, String> {
-        let mut guard = self
-            .subscriptions
-            .lock()
-            .expect("core subscriptions lock poisoned");
         let clean_name = name.trim().to_owned();
-        if let Some(existing) = guard.iter_mut().find(|s| s.url == url) {
-            if !clean_name.is_empty() && existing.name != clean_name {
-                existing.name = clean_name;
-                save_subscriptions(&self.plugins_dir, &guard)?;
+        self.mutate_and_save_subscriptions(|guard| {
+            if let Some(existing) = guard.iter_mut().find(|s| s.url == url) {
+                if !clean_name.is_empty() && existing.name != clean_name {
+                    existing.name = clean_name;
+                    return true;
+                }
+                false
+            } else {
+                guard.push(SubscriptionRecord {
+                    name: clean_name,
+                    url: url.to_owned(),
+                });
+                true
             }
-        } else {
-            guard.push(SubscriptionRecord {
-                name: clean_name,
-                url: url.to_owned(),
-            });
-            save_subscriptions(&self.plugins_dir, &guard)?;
-        }
-        Ok(guard.clone())
+        })
     }
 
     fn install_subscription_urls(
         &self,
         urls: Vec<String>,
         subscription_url: Option<&str>,
-        installed: &mut HashSet<String>,
+        batch: &mut InstallBatch,
         errors: &mut Vec<String>,
     ) {
+        let mut seen_urls = HashSet::with_capacity(urls.len());
         for url in urls {
-            let item_src = if is_http_url(&url) {
-                normalize_http_url(&url)
-            } else {
-                url.clone()
-            };
-            match read_source_bytes(&url).and_then(|b| {
-                self.install_bytes_with_sub(&b, &item_src, subscription_url.map(str::to_owned))
+            // Remote subscription manifests must only reference HTTP(S) plugin URLs, never local files
+            if !is_http_url(&url) {
+                errors.push(format!(
+                    "{url}: unsupported non-HTTP plugin URL in subscription"
+                ));
+                continue;
+            }
+            let item_src = normalize_http_url(&url);
+            if !seen_urls.insert(item_src.clone()) {
+                continue;
+            }
+            if let Err(err) = fetch_http_bytes(&item_src, true).and_then(|b| {
+                batch.stage_bytes(self, &b, &item_src, subscription_url.map(str::to_owned))
             }) {
-                Ok(platform) => {
-                    installed.insert(platform);
-                }
-                Err(err) => errors.push(format!("{url}: {err}")),
+                errors.push(format!("{url}: {err}"));
             }
         }
     }
@@ -107,9 +137,12 @@ impl Core {
         let sub_url = normalize_http_url(trimmed);
         let urls = fetch_subscription_plugin_urls(&sub_url)?;
         self.upsert_subscription(name, &sub_url)?;
-        let mut installed = HashSet::new();
+        let mut batch = InstallBatch::default();
         let mut errors = Vec::new();
-        self.install_subscription_urls(urls, Some(&sub_url), &mut installed, &mut errors);
+        self.install_subscription_urls(urls, Some(&sub_url), &mut batch, &mut errors);
+        if let Err(err) = self.commit_install_batch(batch, &mut errors) {
+            errors.push(err);
+        }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
@@ -129,35 +162,26 @@ impl Core {
         } else {
             trimmed.to_owned()
         };
-        let subscriptions = {
-            let mut subs = self
-                .subscriptions
-                .lock()
-                .expect("core subscriptions lock poisoned");
+        let subscriptions = self.mutate_and_save_subscriptions(|subs| {
             let before = subs.len();
             subs.retain(|s| s.url != target && s.url != trimmed);
-            if subs.len() != before {
-                save_subscriptions(&self.plugins_dir, &subs)?;
+            subs.len() != before
+        })?;
+        self.mutate_and_save_entries(|state| {
+            let mut entries_changed = false;
+            for entry in &mut state.items {
+                if entry
+                    .record
+                    .subscription_url
+                    .as_deref()
+                    .is_some_and(|u| u == target || u == trimmed)
+                {
+                    entry.record.subscription_url = None;
+                    entries_changed = true;
+                }
             }
-            subs.clone()
-        };
-        let mut entries = self.entries.lock().expect("core entries lock poisoned");
-        let mut entries_changed = false;
-        for entry in entries.iter_mut() {
-            if entry
-                .record
-                .subscription_url
-                .as_deref()
-                .is_some_and(|u| u == target || u == trimmed)
-            {
-                entry.record.subscription_url = None;
-                entries_changed = true;
-            }
-        }
-        if entries_changed {
-            save_manifest(&self.plugins_dir, &entries)?;
-        }
-        drop(entries);
+            Ok(((), entries_changed))
+        })?;
         Ok(subscriptions)
     }
 
@@ -180,20 +204,18 @@ impl Core {
         if sub_urls.is_empty() {
             return Err("当前没有可同步的订阅源".to_owned());
         }
-        let mut installed = HashSet::new();
+        let mut batch = InstallBatch::default();
         let mut errors = Vec::new();
         for sub_url in sub_urls {
             match fetch_subscription_plugin_urls(&sub_url) {
                 Ok(urls) => {
-                    self.install_subscription_urls(
-                        urls,
-                        Some(&sub_url),
-                        &mut installed,
-                        &mut errors,
-                    );
+                    self.install_subscription_urls(urls, Some(&sub_url), &mut batch, &mut errors);
                 }
                 Err(err) => errors.push(format!("{sub_url}: {err}")),
             }
+        }
+        if let Err(err) = self.commit_install_batch(batch, &mut errors) {
+            errors.push(err);
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));

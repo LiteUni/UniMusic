@@ -27,8 +27,9 @@ export function search(
   page: int,
   searchType: string,
   escaping onChunk: (result: Result<SearchChunk, string>) => void uses (io, alloc),
+  singleResponse: bool = false,
 ) uses alloc {
-  Catalog.search(requestScope, platform, query, page, searchType, onChunk)
+  Catalog.search(requestScope, platform, query, page, searchType, onChunk, singleResponse)
 }
 
 export function getMediaSource(
@@ -117,8 +118,16 @@ export function installPlugin(
   ui: Scope,
   urlOrPath: string,
   escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
-) uses alloc {
+) uses io, alloc {
   Plugins.installPlugin(ui, urlOrPath, onDone)
+}
+
+export function installPluginFromUrl(
+  ui: Scope,
+  url: string,
+  escaping onDone: (result: Result<Array<PluginInfo>, string>) => void uses (io, alloc),
+) uses io, alloc {
+  Plugins.installPluginFromUrl(ui, url, onDone)
 }
 
 export function setPluginEnabled(
@@ -192,7 +201,7 @@ export function addSubscription(
   name: string,
   url: string,
   escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
-) uses alloc {
+) uses io, alloc {
   Plugins.addSubscription(ui, name, url, onDone)
 }
 
@@ -208,6 +217,6 @@ export function syncSubscriptions(
   ui: Scope,
   url: string,
   escaping onDone: (result: Result<SubscriptionSyncResult, string>) => void uses (io, alloc),
-) uses alloc {
+) uses io, alloc {
   Plugins.syncSubscriptions(ui, url, onDone)
 }

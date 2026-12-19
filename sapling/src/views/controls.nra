@@ -1,4 +1,7 @@
 import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+import * as Url from "std/url"
 import * as NativeApp from "sapling/native/app"
 import * as NativeControls from "sapling/native/controls"
 import * as Ui from "sapling/ui"
@@ -38,6 +41,56 @@ export function setTextColor(
   ))
 }
 
+function hasAsciiControlChars(text: string): bool {
+  const len = Str.length(text)
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(text, i)
+    if (b < 32 || b == 127) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function hasParentTraversal(path: string): bool uses alloc {
+  if (Str.split(path, "/") is Some(segs)) {
+    for (const seg of segs) {
+      if (seg == "..") {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function sanitizeImageUrl(raw: string): string uses alloc {
+  const trimmed = Str.trim(raw)
+  if (trimmed == "" || hasAsciiControlChars(trimmed)) {
+    return ""
+  }
+  if (Str.startsWith(trimmed, "/")) {
+    return hasParentTraversal(trimmed) ? "" : trimmed
+  }
+  const probe = Str.contains(trimmed, " ") ? Str.replace(trimmed, " ", "%20") : trimmed
+  if (Url.parse(probe) is Ok(parsed)) {
+    if (parsed.scheme is Some(scheme)) {
+      if (parsed.host is Some(host)) {
+        const lowerScheme = Unicode.toLowerCase(scheme)
+        if (
+          (lowerScheme == "http" || lowerScheme == "https") &&
+            host != "" &&
+            !Str.contains(host, "%20")
+        ) {
+          return trimmed
+        }
+      }
+    }
+  }
+  return ""
+}
+
 export function imageUrl(
   ui: Scope,
   escaping url: () => string uses alloc,
@@ -47,7 +100,11 @@ export function imageUrl(
 ): View uses io, alloc {
   const handle = NativeControls.imageCreate(size, cornerRadius, placeholderSymbol)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
-  Ui.effect(ui, url, (nextUrl) => NativeControls.imageSetUrl(handle, nextUrl))
+  Ui.effect(
+    ui,
+    () => sanitizeImageUrl(url()),
+    (nextUrl) => NativeControls.imageSetUrl(handle, nextUrl),
+  )
   return View { handle }
 }
 
@@ -252,4 +309,17 @@ export function bindShortcutRecorderPrompt(
     handle,
     nextPrompt,
   ))
+}
+
+test "sanitizeImageUrl allows http(s) and safe local paths while blocking dangerous schemes" {
+  Test.eq(sanitizeImageUrl("https://cdn.example.com/a.jpg"), "https://cdn.example.com/a.jpg")
+  Test.eq(sanitizeImageUrl("HTTP://example.com/a b.png"), "HTTP://example.com/a b.png")
+  Test.eq(sanitizeImageUrl("/Users/test/cache/a.jpg"), "/Users/test/cache/a.jpg")
+  Test.eq(sanitizeImageUrl("file:///etc/passwd"), "")
+  Test.eq(sanitizeImageUrl("smb://attacker/share/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("javascript:alert(1)"), "")
+  Test.eq(sanitizeImageUrl("data:image/png;base64,AAA"), "")
+  Test.eq(sanitizeImageUrl("/Users/test/../secret.jpg"), "")
+  Test.eq(sanitizeImageUrl("https:///etc/passwd"), "")
+  Test.eq(sanitizeImageUrl("https://example.com/a\nb.jpg"), "")
 }

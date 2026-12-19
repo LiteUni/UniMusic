@@ -4,69 +4,130 @@ import * as Ranges from "std/range"
 import * as Str from "std/string"
 import * as Test from "std/test"
 
-function allChars(text: string, check: (char) => bool): bool {
-  for (const ch of Str.chars(text)) {
-    if (!check(ch)) {
+function isAsciiLetterByte(b: int): bool {
+  return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+function isAsciiDigitByte(b: int): bool {
+  return b >= 48 && b <= 57
+}
+
+function allBytes(text: string, check: (int) => bool): bool {
+  const len = Str.length(text)
+  if (len == 0) {
+    return false
+  }
+  let i = 0
+  while (i < len) {
+    if (!check(Str.byteAt(text, i))) {
       return false
     }
+    i = i + 1
   }
-  return Str.length(text) > 0
+  return true
 }
 
-function toLowerChar(ch: char): char {
-  if (Char.isUpper(ch)) {
-    if (Char.fromCode(Char.code(ch) + 32) is Some(lower)) {
-      return lower
+function mapAsciiBytes(text: string, toUpper: bool): string {
+  const len = Str.length(text)
+  let needsChange = false
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(text, i)
+    if (toUpper ? (b >= 97 && b <= 122) : (b >= 65 && b <= 90)) {
+      needsChange = true
+      break
     }
+    i = i + 1
   }
-  return ch
-}
-
-function toUpperChar(ch: char): char {
-  if (Char.isLower(ch)) {
-    if (Char.fromCode(Char.code(ch) - 32) is Some(upper)) {
-      return upper
-    }
+  if (!needsChange) {
+    return text
   }
-  return ch
-}
-
-function mapAscii(text: string, convert: (char) => char): string {
   let out = Str.builder()
-  for (const ch of Str.chars(text)) {
-    Str.appendChar(mutable out, convert(ch))
+  let start = 0
+  let j = 0
+  while (j < len) {
+    const b = Str.byteAt(text, j)
+    const converted = (
+      toUpper && b >= 97 && b <= 122
+        ? b - 32
+        : (!toUpper && b >= 65 && b <= 90 ? b + 32 : b)
+    )
+    if (converted != b) {
+      if (j > start) {
+        if (Str.slice(text, start, j) is Some(chunk)) {
+          Str.append(mutable out, chunk)
+        }
+      }
+      if (Char.fromCode(converted) is Some(ch)) {
+        Str.appendChar(mutable out, ch)
+      }
+      start = j + 1
+    }
+    j = j + 1
+  }
+  if (len > start) {
+    if (Str.slice(text, start, len) is Some(tail)) {
+      Str.append(mutable out, tail)
+    }
   }
   return Str.build(out)
 }
 
 function asciiTitle(text: string): string {
+  const len = Str.length(text)
+  if (len == 0) {
+    return text
+  }
+  const b0 = Str.byteAt(text, 0)
+  let needsChange = b0 >= 97 && b0 <= 122
+  if (!needsChange) {
+    let i = 1
+    while (i < len) {
+      const b = Str.byteAt(text, i)
+      if (b >= 65 && b <= 90) {
+        needsChange = true
+        break
+      }
+      i = i + 1
+    }
+  }
+  if (!needsChange) {
+    return text
+  }
   let out = Str.builder()
-  for (const #[idx, ch] of Arrays.entries(Str.chars(text))) {
-    Str.appendChar(mutable out, idx == 0 ? toUpperChar(ch) : toLowerChar(ch))
+  const firstCode = b0 >= 97 && b0 <= 122 ? b0 - 32 : b0
+  if (Char.fromCode(firstCode) is Some(firstCh)) {
+    Str.appendChar(mutable out, firstCh)
+  }
+  if (len > 1) {
+    if (Str.slice(text, 1, len) is Some(rest)) {
+      Str.append(mutable out, mapAsciiBytes(rest, false))
+    }
   }
   return Str.build(out)
 }
 
 function isScriptSubtag(part: string): bool {
-  return Str.length(part) == 4 && allChars(part, Char.isLetter)
+  return Str.length(part) == 4 && allBytes(part, isAsciiLetterByte)
 }
 
 function isRegionSubtag(part: string): bool {
   const len = Str.length(part)
-  return (len == 2 && allChars(part, Char.isLetter)) || (len == 3 && allChars(part, Char.isDigit))
+  return ((len == 2 && allBytes(part, isAsciiLetterByte)) ||
+    (len == 3 && allBytes(part, isAsciiDigitByte)))
 }
 
 function formatSubtag(part: string, index: int): string {
   if (index == 0) {
-    return mapAscii(part, toLowerChar)
+    return mapAsciiBytes(part, false)
   }
   if (isScriptSubtag(part)) {
     return asciiTitle(part)
   }
   if (isRegionSubtag(part)) {
-    return mapAscii(part, toUpperChar)
+    return mapAsciiBytes(part, true)
   }
-  return mapAscii(part, toLowerChar)
+  return mapAsciiBytes(part, false)
 }
 
 function stripFrom(text: string, marker: string): string {
@@ -83,7 +144,11 @@ export function normalize(tag: string): string uses alloc {
   if (clean == "") {
     return ""
   }
-  const split = Str.split(Str.replace(clean, "_", "-"), "-")
+  const normalizedSep = Str.contains(clean, "_") ? Str.replace(clean, "_", "-") : clean
+  if (!Str.contains(normalizedSep, "-")) {
+    return mapAsciiBytes(normalizedSep, false)
+  }
+  const split = Str.split(normalizedSep, "-")
   if (split is None) {
     return ""
   }
@@ -139,6 +204,10 @@ function appendTagCandidates(mutable chain: Array<string>, normTag: string) {
   if (normTag == "") {
     return
   }
+  if (!Str.contains(normTag, "-")) {
+    pushUnique(mutable chain, normTag)
+    return
+  }
   const split = Str.split(normTag, "-")
   if (split is None) {
     return
@@ -156,7 +225,9 @@ function appendTagCandidates(mutable chain: Array<string>, normTag: string) {
       pushUnique(mutable chain, `${parts[0]}-${parts[2]}`)
     }
   }
-  addChineseAliases(mutable chain)
+  if (parts[0] == "zh") {
+    addChineseAliases(mutable chain)
+  }
   pushUnique(mutable chain, parts[0])
 }
 

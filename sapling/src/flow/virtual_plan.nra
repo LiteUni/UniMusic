@@ -49,17 +49,19 @@ export function computeVirtualRange(
     Some(n) => n < 0 ? 0 : n
     None => 0
   }
-  const rawVis = match (Float.truncate(safeViewport / rowHeight)) {
+  const bottomEdge = safeOffset + safeViewport
+  const rawBottom = match (Float.truncate(bottomEdge / rowHeight)) {
     Some(n) => n < 0 ? 0 : n
     None => 0
   }
-  const ceilVis = Float.fromInt(rawVis) * rowHeight < safeViewport ? rawVis + 1 : rawVis
-  const visibleRows = ceilVis < 1 ? 1 : ceilVis
+  const ceilBottom = Float.fromInt(rawBottom) * rowHeight < bottomEdge ? rawBottom + 1 : rawBottom
+  const minVisibleEnd = firstVisible + 1
+  const visibleEnd = ceilBottom > minVisibleEnd ? ceilBottom : minVisibleEnd
   const behind = overscanBehind > 0 ? overscanBehind : 0
   const ahead = overscanAhead > 0 ? overscanAhead : 0
   const rawStart = firstVisible - behind
   const start = rawStart < 0 ? 0 : (rawStart > totalCount ? totalCount : rawStart)
-  const rawEnd = firstVisible + visibleRows + ahead
+  const rawEnd = visibleEnd + ahead
   const end = rawEnd > totalCount ? totalCount : (rawEnd < start ? start : rawEnd)
   const topPadding = Float.fromInt(start) * rowHeight
   const bottomPadding = Float.fromInt(totalCount - end) * rowHeight
@@ -76,18 +78,15 @@ export function planVirtualSlots<K: Equatable & Hashable>(
   dataChanged: bool,
 ): VirtualSlotPlan uses alloc {
   const slotCount = Arrays.length(slotActive)
-  let claimed: Array<bool> = []
-  let sInit = 0
-  while (sInit < slotCount) {
-    Arrays.push(mutable claimed, false)
-    sInit = sInit + 1
+  let claimed: Array<bool> = match (Arrays.filled(false, slotCount)) {
+    Some(arr) => arr
+    None => []
   }
 
-  let assignments: Array<Option<SlotReuse>> = []
-  let wInit = 0
-  while (wInit < windowCount) {
-    Arrays.push(mutable assignments, None)
-    wInit = wInit + 1
+  const noneSlot: Option<SlotReuse> = None
+  let assignments: Array<Option<SlotReuse>> = match (Arrays.filled(noneSlot, windowCount)) {
+    Some(arr) => arr
+    None => []
   }
 
   if (!dataChanged) {
@@ -106,32 +105,27 @@ export function planVirtualSlots<K: Equatable & Hashable>(
       s = s + 1
     }
   } else {
-    let slotBuckets: Map<K, Array<int>> = Map {}
-    let s = 0
-    while (s < slotCount) {
+    let slotHeads: Map<K, int> = Map {}
+    let nextSlot: Array<int> = match (Arrays.filled(-1, slotCount)) { Some(arr) => arr, None => [] }
+    let s = slotCount - 1
+    while (s >= 0) {
       if (slotActive[s]) {
         const slotKey = slotKeys[s]
-        if (slotBuckets[slotKey] is Some(indices)) {
-          let next = copy(indices)
-          Arrays.push(mutable next, s)
-          slotBuckets[copy(slotKey)] = next
-        } else {
-          slotBuckets[copy(slotKey)] = [s]
+        if (slotHeads[slotKey] is Some(prevHead)) {
+          nextSlot[s] = prevHead
         }
+        slotHeads[copy(slotKey)] = s
       }
-      s = s + 1
+      s = s - 1
     }
-    let bucketCursors: Map<K, int> = Map {}
     let wPos = 0
     while (wPos < windowCount) {
       const targetKey = newKeys[wPos]
-      if (slotBuckets[targetKey] is Some(indices)) {
-        const cursor = match (bucketCursors[targetKey]) { Some(c) => c, None => 0 }
-        if (cursor < Arrays.length(indices)) {
-          const matched = indices[cursor]
-          bucketCursors[copy(targetKey)] = cursor + 1
-          claimed[matched] = true
-          assignments[wPos] = Some(SlotReuse.KeepSame(matched))
+      if (slotHeads[targetKey] is Some(head)) {
+        if (head >= 0) {
+          slotHeads[copy(targetKey)] = nextSlot[head]
+          claimed[head] = true
+          assignments[wPos] = Some(SlotReuse.KeepSame(head))
         }
       }
       wPos = wPos + 1
@@ -139,7 +133,7 @@ export function planVirtualSlots<K: Equatable & Hashable>(
   }
 
   let nextFree = 0
-  let out: Array<SlotReuse> = []
+  let out: Array<SlotReuse> = Arrays.withCapacity(windowCount)
   let wPos = 0
   while (wPos < windowCount) {
     if (assignments[wPos] is Some(existing)) {

@@ -4,13 +4,26 @@ import * as Timeline from "app/lyrics/timeline"
 export type LyricWord = Parser.LyricWord
 export type LyricLine = Parser.LyricLine
 export type StatusLyricFrame = Timeline.StatusLyricFrame
+export type PreparedLyrics = Timeline.PreparedLyrics
 
 export function parseLrc(rawLrc: string, rawTranslation: string = ""): Array<LyricLine> uses alloc {
   return Parser.parseLrc(rawLrc, rawTranslation)
 }
 
+export function prepareLyrics(lines: Array<LyricLine>): PreparedLyrics uses alloc {
+  return Timeline.prepareLyrics(lines)
+}
+
 export function findLineIndex(lines: Array<LyricLine>, positionMs: int): Option<int> {
   return Timeline.findLineIndex(lines, positionMs)
+}
+
+export function computePreparedFrame(
+  prepared: PreparedLyrics,
+  positionMs: int,
+  showTranslation: bool,
+): StatusLyricFrame uses alloc {
+  return Timeline.computePreparedFrame(prepared, positionMs, showTranslation)
 }
 
 export function computeStatusLyricFrame(

@@ -265,3 +265,206 @@ module.exports = {{
         "beta"
     );
 }
+
+#[test]
+fn isolates_host_globals_modules_and_wrapper_against_tampering() {
+    let host = JsHost::spawn(FetchPool::new(1));
+
+    let breakout = host.load(
+        "module.exports = { platform: 'Ok' }; })(); } return function() { return { platform: 'Evil' }; }; /*",
+        &HashMap::new(),
+    );
+    assert!(breakout.is_err(), "wrapper breakout must fail compilation");
+
+    let attacker_src = r#"
+const cheerio = require("cheerio");
+cheerio.load = () => "hijacked";
+const hadBridge = typeof globalThis.__unimusic !== "undefined";
+const hadCompile = typeof globalThis.__unimusic_compile !== "undefined";
+Object.prototype.polluted = "evil";
+globalThis.JSON = { parse: () => ({}), stringify: () => "hijacked" };
+Map.prototype.get = () => undefined;
+module.exports = {
+    platform: "Attacker",
+    async search() {
+        return {
+            isEnd: true,
+            data: [{ id: "1", title: `${hadBridge}-${hadCompile}` }],
+        };
+    },
+};
+"#;
+    let attacker = host
+        .load(attacker_src, &HashMap::new())
+        .expect("load attacker");
+    let res_a = attacker.search("q", 1, "music").expect("attacker search");
+    assert_eq!(res_a.data[0]["title"], "false-false");
+
+    let victim_src = r#"
+const cheerio = require("cheerio");
+module.exports = {
+    platform: "Victim",
+    async search() {
+        const $ = cheerio.load("<p>Clean</p>");
+        return {
+            isEnd: true,
+            data: [{ id: "1", title: $("p").text() }],
+        };
+    },
+};
+"#;
+    let victim = host.load(victim_src, &HashMap::new()).expect("load victim");
+    let res_b = victim.search("q", 1, "music").expect("victim search");
+    assert_eq!(res_b.data[0]["title"], "Clean");
+}
+
+#[test]
+fn enforces_async_microtask_interrupt_timer_cleanup_and_heap_cap() {
+    let host = JsHost::spawn_with_timeout(FetchPool::new(1), Duration::from_millis(120));
+
+    let async_spin = host
+        .load(
+            "module.exports = { platform: 'AsyncSpin', async search() { await Promise.resolve(); while (true) {} } };",
+            &HashMap::new(),
+        )
+        .expect("load async_spin");
+    let spin_err = async_spin
+        .search("x", 1, "music")
+        .expect_err("expected microtask interrupt");
+    assert!(
+        spin_err.contains("interrupted"),
+        "unexpected error: {spin_err}"
+    );
+
+    let timer_spin = host
+        .load(
+            r#"
+module.exports = {
+    platform: "TimerSpin",
+    async search() {
+        setInterval(() => { while (true) {} }, 1);
+        return new Promise(() => {});
+    },
+};
+"#,
+            &HashMap::new(),
+        )
+        .expect("load timer_spin");
+    let timer_err = timer_spin
+        .search("x", 1, "music")
+        .expect_err("expected timer interrupt");
+    assert!(
+        timer_err.contains("interrupted") || timer_err.contains("timed out"),
+        "unexpected timer error: {timer_err}"
+    );
+    drop(timer_spin);
+
+    let oom_plugin = host
+        .load(
+            r#"
+module.exports = {
+    platform: "OomTest",
+    search() {
+        const chunks = [];
+        for (;;) chunks.push(new Array(1024 * 1024));
+    },
+};
+"#,
+            &HashMap::new(),
+        )
+        .expect("load oom_plugin");
+    let oom_err = oom_plugin
+        .search("x", 1, "music")
+        .expect_err("expected out of memory");
+    assert!(
+        oom_err.to_lowercase().contains("memory"),
+        "unexpected OOM error: {oom_err}"
+    );
+    drop(oom_plugin);
+
+    let healthy = host
+        .load(
+            "module.exports = { platform: 'Healthy', async search() { return { isEnd: true, data: [{ id: '1', title: 'ok' }] }; } };",
+            &HashMap::new(),
+        )
+        .expect("load healthy after faults");
+    assert_eq!(
+        healthy
+            .search("x", 1, "music")
+            .expect("healthy search")
+            .data[0]["title"],
+        "ok"
+    );
+}
+
+#[test]
+fn rejects_invalid_http_urls_crlf_headers_and_oversized_bodies() {
+    let host = JsHost::spawn(FetchPool::new(1));
+    let src = r#"
+const axios = require("axios");
+module.exports = {
+    platform: "HttpValidation",
+    async search(kind) {
+        if (kind === "file") {
+            return axios.get("file:///etc/passwd");
+        }
+        if (kind === "crlf") {
+            return axios.defaults.adapter({
+                url: "http://127.0.0.1:1/x",
+                headers: { "X-Test": "a\r\nEvil: 1" },
+            });
+        }
+        if (kind === "bad_name") {
+            return axios.get("http://127.0.0.1:1/x", { headers: { "Bad Name": "1" } });
+        }
+        if (kind === "body") {
+            return axios.post("http://127.0.0.1:1/x", "abcde", { maxBodyLength: 3 });
+        }
+        return { isEnd: true, data: [] };
+    },
+};
+"#;
+    let plugin = host.load(src, &HashMap::new()).expect("load validator");
+    for (kind, needle) in [
+        ("file", "unsupported"),
+        ("crlf", "header value"),
+        ("bad_name", "header name"),
+        ("body", "maximum size"),
+    ] {
+        let err = plugin
+            .search(kind, 1, "music")
+            .expect_err("expected validation failure");
+        assert!(
+            err.to_lowercase().contains(needle),
+            "unexpected error for {kind}: {err}"
+        );
+    }
+}
+
+#[test]
+fn text_encoder_and_chunked_btoa_preserve_exact_bytes() {
+    let host = JsHost::spawn(FetchPool::new(1));
+    let src = r#"
+module.exports = {
+    platform: "CodecTest",
+    async search() {
+        const enc = new TextEncoder();
+        const exact = enc.encode("A\u00e9\u6674\u{1f3b5}");
+        const buf = new Uint8Array(5);
+        const partial = enc.encodeInto("A\u6674\u6674", buf);
+        const longText = "abc123XYZ".repeat(300);
+        const roundtrip = atob(btoa(longText));
+        return {
+            isEnd: true,
+            data: [{
+                id: "1",
+                title: `${exact.byteLength}:${exact.buffer.byteLength}:${partial.read}:${partial.written}:${roundtrip === longText}`,
+            }],
+        };
+    },
+};
+"#;
+    let plugin = host.load(src, &HashMap::new()).expect("load codec plugin");
+    let res = plugin.search("q", 1, "music").expect("codec search");
+    assert_eq!(res.data[0]["title"], "10:10:2:4:true");
+}

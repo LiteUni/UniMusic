@@ -41,9 +41,7 @@
   }
 }
 
-- (void)syncLayersAnimated:(BOOL)animated
-         isPressTransition:(BOOL)isPress
-                swapSymbol:(BOOL)swapSymbol {
+- (void)syncSurfaceAnimated:(BOOL)animated isPressTransition:(BOOL)isPress {
   [self ensureLayers];
   self.lastSyncedSize = self.bounds.size;
   BOOL dark = SPLAppearanceIsDark(self.effectiveAppearance);
@@ -101,7 +99,11 @@
   SPLAnimateLayerColor(self.surfaceLayer, @"backgroundColor", fill,
                        isPress ? kSaplingMotionFast : colorDur, @"btnFill");
   SPLAnimateLayerColor(self.surfaceLayer, @"borderColor", stroke, colorDur, @"btnStroke");
+}
 
+- (void)syncGlyphSwapAnimated:(BOOL)swapSymbol {
+  [self ensureLayers];
+  self.lastSyncedSize = self.bounds.size;
   CGFloat pt = self.prominent ? round(self.sizePt * 0.43) : fmax(12.0, round(self.sizePt * 0.48));
   NSFontWeight wt = self.prominent ? NSFontWeightBold : NSFontWeightSemibold;
   NSColor *glyphColor = SPLResolveColor(self.tintRole);
@@ -117,25 +119,30 @@
   SPLCrossfadeGlyphLayer(self, self.layer, self.glyphLayer, contents, glyphRect, swapSymbol);
 }
 
+- (void)syncLayersAnimated:(BOOL)animated {
+  [self syncSurfaceAnimated:animated isPressTransition:NO];
+  [self syncGlyphSwapAnimated:NO];
+}
+
 - (void)layout {
   [super layout];
   if (!NSEqualSizes(self.bounds.size, self.lastSyncedSize)) {
-    [self syncLayersAnimated:NO isPressTransition:NO swapSymbol:NO];
+    [self syncLayersAnimated:NO];
   }
 }
 
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
-  [self syncLayersAnimated:NO isPressTransition:NO swapSymbol:NO];
+  [self syncLayersAnimated:NO];
 }
 
 - (void)viewDidChangeEffectiveAppearance {
   [super viewDidChangeEffectiveAppearance];
-  [self syncLayersAnimated:NO isPressTransition:NO swapSymbol:NO];
+  [self syncLayersAnimated:NO];
 }
 
 - (void)stateDidChangeAnimated:(BOOL)animated isPress:(BOOL)isPress {
-  [self syncLayersAnimated:animated isPressTransition:isPress swapSymbol:NO];
+  [self syncSurfaceAnimated:animated isPressTransition:isPress];
 }
 @end
 
@@ -156,7 +163,7 @@ int64_t SPLGlassButtonCreate(const char *symbol, double sizePt, bool prominent, 
                                 forOrientation:NSLayoutConstraintOrientationHorizontal];
   [btn.widthAnchor constraintEqualToConstant:btn.sizePt].active = YES;
   [btn.heightAnchor constraintEqualToConstant:btn.sizePt].active = YES;
-  [btn syncLayersAnimated:NO isPressTransition:NO swapSymbol:NO];
+  [btn syncLayersAnimated:NO];
   return SPLPutHandle(btn);
 }
 
@@ -172,7 +179,7 @@ void SPLGlassButtonSetSymbol(int64_t handle, const char *symbol) {
   }
   BOOL swap = btn.symbolName.length > 0 && nextSym.length > 0;
   btn.symbolName = nextSym;
-  [btn syncLayersAnimated:YES isPressTransition:NO swapSymbol:swap];
+  [btn syncGlyphSwapAnimated:swap];
 }
 
 void SPLGlassButtonSetTint(int64_t handle, int32_t colorRole) {
@@ -185,7 +192,7 @@ void SPLGlassButtonSetTint(int64_t handle, int32_t colorRole) {
     return;
   }
   btn.tintRole = colorRole;
-  [btn syncLayersAnimated:YES isPressTransition:NO swapSymbol:NO];
+  [btn syncGlyphSwapAnimated:NO];
 }
 
 void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
@@ -198,7 +205,16 @@ void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
     return;
   }
   btn.glyphOffsetX = offsetX;
-  [btn syncLayersAnimated:NO isPressTransition:NO swapSymbol:NO];
+  [btn syncGlyphSwapAnimated:NO];
+}
+
+static NSFont *PillLabelFont(void) {
+  static NSFont *font = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+  });
+  return font;
 }
 
 @interface SaplingGlassPill : SaplingInteractiveControlView
@@ -207,15 +223,29 @@ void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
 @property(nonatomic, assign) BOOL stripHovered;
 @property(nonatomic, strong) CALayer *surfaceLayer;
 @property(nonatomic, strong) NSTextField *labelView;
+@property(nonatomic, assign) CGFloat cachedTitleWidth;
+@property(nonatomic, assign) NSSize lastSyncedSize;
+@property(nonatomic, assign) BOOL lastInStrip;
 @end
 
 @implementation SaplingGlassPill
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self != nil) {
+    _cachedTitleWidth = -1.0;
+  }
+  return self;
+}
+
 - (NSSize)intrinsicContentSize {
-  NSString *str = self.title != nil ? self.title : @"";
-  NSSize textSize = [str sizeWithAttributes:@{
-    NSFontAttributeName : [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium]
-  }];
-  return NSMakeSize(fmax(44.0, ceil(textSize.width) + 20.0), 28.0);
+  if (self.cachedTitleWidth < 0.0) {
+    NSString *str = self.title != nil ? self.title : @"";
+    self.cachedTitleWidth =
+        str.length > 0
+            ? ceil([str sizeWithAttributes:@{NSFontAttributeName : PillLabelFont()}].width)
+            : 0.0;
+  }
+  return NSMakeSize(fmax(44.0, self.cachedTitleWidth + 20.0), 28.0);
 }
 
 - (void)ensureLayers {
@@ -234,7 +264,7 @@ void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
     NSTextField *lbl = [NSTextField labelWithString:@""];
     lbl.translatesAutoresizingMaskIntoConstraints = NO;
     lbl.alignment = NSTextAlignmentCenter;
-    lbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    lbl.font = PillLabelFont();
     lbl.drawsBackground = NO;
     lbl.bordered = NO;
     lbl.usesSingleLineMode = YES;
@@ -260,8 +290,13 @@ void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
 
 - (void)syncLayersAnimated:(BOOL)animated isPressTransition:(BOOL)isPress {
   [self ensureLayers];
-  self.labelView.stringValue = self.title != nil ? self.title : @"";
+  NSString *nextTitle = self.title != nil ? self.title : @"";
+  if (![self.labelView.stringValue isEqualToString:nextTitle]) {
+    self.labelView.stringValue = nextTitle;
+  }
   BOOL inStrip = SPLHasPillStripFlag(self.superview);
+  self.lastSyncedSize = self.bounds.size;
+  self.lastInStrip = inStrip;
   BOOL lit = inStrip ? self.stripHovered : self.hovered;
   NSColor *textColor = nil;
   if (self.active) {
@@ -344,7 +379,10 @@ void SPLGlassButtonSetGlyphOffset(int64_t handle, double offsetX) {
 
 - (void)layout {
   [super layout];
-  [self syncLayersAnimated:NO isPressTransition:NO];
+  BOOL inStrip = SPLHasPillStripFlag(self.superview);
+  if (!NSEqualSizes(self.bounds.size, self.lastSyncedSize) || self.lastInStrip != inStrip) {
+    [self syncLayersAnimated:NO isPressTransition:NO];
+  }
 }
 
 - (void)viewDidMoveToSuperview {
@@ -393,6 +431,7 @@ void SPLGlassPillSetTitle(int64_t handle, const char *title) {
     return;
   }
   pill.title = nextTitle;
+  pill.cachedTitleWidth = -1.0;
   [pill invalidateIntrinsicContentSize];
   [pill syncLayersAnimated:NO isPressTransition:NO];
 }

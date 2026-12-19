@@ -2,17 +2,40 @@ import * as Arrays from "std/array"
 import * as Fs from "std/fs"
 import * as Int from "std/int"
 import * as Json from "std/json"
+import * as Maps from "std/map"
 import * as Path from "std/path"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Library from "app/library"
-import { Playlist, PlaylistsData, Track } from "app/types"
+import * as Storage from "app/library/storage"
+import { LOCAL_PLATFORM, Playlist, PlaylistsData, Track } from "app/types"
+import * as Urls from "app/urls"
+
+function sanitizePlaylists(raw: PlaylistsData, dataDir: string): PlaylistsData uses alloc {
+  let cleanLists: Array<Playlist> = Arrays.withCapacity(Arrays.length(raw.playlists))
+  let minNextId = raw.nextId > 0 ? raw.nextId : 1
+  for (const pl of raw.playlists) {
+    if (Str.startsWith(pl.id, "pl-")) {
+      if (Int.parse(Str.sliceFrom(pl.id, 3), 10) is Ok(numId)) {
+        if (numId >= minNextId) {
+          minNextId = numId + 1
+        }
+      }
+    }
+    Arrays.push(mutable cleanLists, Playlist {
+      id: pl.id,
+      name: pl.name,
+      tracks: Urls.sanitizeTracks(pl.tracks, dataDir),
+    })
+  }
+  return PlaylistsData { playlists: cleanLists, nextId: minNextId }
+}
 
 export function loadPlaylists(dataDir: string): PlaylistsData uses io, alloc {
   const path = Path.join(dataDir, "playlists.json")
   if (Fs.readText(path) is Ok(raw)) {
     if (Json.decode<PlaylistsData>(raw) is Ok(parsed)) {
-      return parsed
+      return sanitizePlaylists(parsed, dataDir)
     }
   }
   return PlaylistsData {}
@@ -21,7 +44,7 @@ export function loadPlaylists(dataDir: string): PlaylistsData uses io, alloc {
 export function savePlaylists(dataDir: string, data: PlaylistsData) uses io, alloc {
   const _ = Fs.createDirAll(dataDir)
   const path = Path.join(dataDir, "playlists.json")
-  const _w = Fs.writeText(path, Json.encode(data))
+  const _w = Storage.writeTextAtomic(path, Json.encode(data))
 }
 
 export function findPlaylist(data: PlaylistsData, playlistId: string): Option<Playlist> {
@@ -147,6 +170,30 @@ export function moveTrack(
   return false
 }
 
+export function applyHydratedToPlaylists(data: PlaylistsData, byId: Map<string, Track>): #[
+  PlaylistsData,
+  bool,
+] uses alloc {
+  if (Maps.size(byId) == 0 || Arrays.length(data.playlists) == 0) {
+    return #[copy(data), false]
+  }
+  let anyChanged = false
+  let nextLists: Array<Playlist> = Arrays.withCapacity(Arrays.length(data.playlists))
+  for (const pl of data.playlists) {
+    const #[nextTracks, changed] = Library.mergeHydratedTracksById(pl.tracks, byId)
+    if (changed) {
+      anyChanged = true
+      Arrays.push(mutable nextLists, Playlist { id: pl.id, name: pl.name, tracks: nextTracks })
+    } else {
+      Arrays.push(mutable nextLists, copy(pl))
+    }
+  }
+  if (!anyChanged) {
+    return #[copy(data), false]
+  }
+  return #[PlaylistsData { playlists: nextLists, nextId: data.nextId }, true]
+}
+
 test "playlists CRUD, deduplication, and track reordering work cleanly" {
   let data = PlaylistsData {}
   if (createPlaylist(mutable data, "  夜跑精选 ") is Some(pl)) {
@@ -172,5 +219,34 @@ test "playlists CRUD, deduplication, and track reordering work cleanly" {
     Test.eq(Arrays.length(data.playlists), 0)
   } else {
     panic("expected created playlist")
+  }
+
+  let hydData = PlaylistsData {}
+  if (createPlaylist(mutable hydData, "Local") is Some(lpl)) {
+    const skel = Track {
+      platform: LOCAL_PLATFORM,
+      id: "/a.flac",
+      title: "a",
+      artist: "X",
+      raw: "unhydrated",
+    }
+    const fresh = Track {
+      platform: LOCAL_PLATFORM,
+      id: "/a.flac",
+      title: "Song A",
+      artist: "Artist A",
+      duration: 200,
+      raw: "",
+    }
+    let byId: Map<string, Track> = Map {}
+    byId["/a.flac"] = fresh
+    const _added = addTracks(mutable hydData, lpl.id, [skel])
+    const #[updated, changed] = applyHydratedToPlaylists(hydData, byId)
+    assert(changed)
+    Test.eq(updated.playlists[0].tracks[0].title, "Song A")
+    const #[_same, changedAgain] = applyHydratedToPlaylists(updated, byId)
+    assert(!changedAgain)
+  } else {
+    panic("expected created local playlist")
   }
 }

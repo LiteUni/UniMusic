@@ -1,9 +1,9 @@
-import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
 import { AppState } from "app/player/state"
 import * as ChartsView from "app/ui/charts/view"
+import { SectionPane } from "app/ui/components/section_pane"
 import * as LibraryView from "app/ui/library_view"
 import * as QueueDrawer from "app/ui/mini_bar/queue_drawer"
 import * as TransportBar from "app/ui/mini_bar/transport_bar"
@@ -12,9 +12,10 @@ import * as SearchPane from "app/ui/spotlight/search_pane"
 import * as SearchState from "app/ui/spotlight/search_state"
 import * as TopBar from "app/ui/spotlight/top_bar"
 import * as App from "sapling/app"
+import * as Flow from "sapling/flow"
 import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
-import { Scope } from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
 import * as Views from "sapling/views"
 import { Alignment, ColorRole, FontStyle, Insets, View } from "sapling/views"
 import * as ViewsComponents from "sapling/views/components"
@@ -63,6 +64,37 @@ function buildNoticeToast(ui: Scope, state: AppState): #[
   const wrap = Layout.vstack(ui, alignment: Alignment.Center, children: [capsule])
   Modifiers.setToastVisible(ui, wrap, noticeVisible)
   return #[wrap, noticeVisible]
+}
+
+function mountLazySection(
+  ui: Scope,
+  modeIdx: int,
+  activeMode: Accessor<int>,
+  searchVisible: Accessor<bool>,
+  escaping build: (secScope: Scope, sectionActive: Accessor<bool>) => SectionPane uses (io, alloc),
+): SectionPane uses io, alloc {
+  const sectionActive = Ui.memo(ui, (): bool => searchVisible() && activeMode() == modeIdx)
+  const #[mounted, setMounted] = Ui.signal(ui, Ui.untrack(ui, activeMode) == modeIdx)
+  Ui.effect(ui, sectionActive, (isAct) => {
+    if (isAct && !Ui.untrack(ui, mounted)) {
+      setMounted(true)
+    }
+  })
+  const zeroHeight: Accessor<f64> = () => 0.0
+  const heightCell: Cell<Accessor<f64>> = Cells.create(zeroHeight)
+  const #[mountedRev, setMountedRev] = Ui.signal(ui, 0)
+  const view = Flow.show(ui, when: mounted, child: (secScope) => {
+    const pane = build(secScope, sectionActive)
+    Cells.set(heightCell, pane.height)
+    Ui.batch(secScope, () => setMountedRev(Ui.untrack(secScope, mountedRev) + 1))
+    return pane.view
+  })
+  Modifiers.setHidden(ui, view, () => activeMode() != modeIdx)
+  const height = Ui.memo(ui, (): f64 => {
+    const _rev = mountedRev()
+    return (Cells.get(heightCell))()
+  })
+  return SectionPane { view, height }
 }
 
 export function buildSearchUI(
@@ -149,20 +181,51 @@ export function buildSearchUI(
   const libraryFilter = Ui.memo(ui, () => activeMode() == 2 ? search.query() : "")
   const playlistsFilter = Ui.memo(ui, () => activeMode() == 3 ? search.query() : "")
 
-  const chartsPane = ChartsView.buildChartsSection(
+  const stCharts = copy(st)
+  const chartsPane = mountLazySection(
     ui,
-    st,
-    listMaxHeight,
-    chartsFilter,
-    openSettingsPanel,
+    1,
+    activeMode,
+    st.ui.searchVisible,
+    (secScope, sectionActive) => ChartsView.buildChartsSection(
+      secScope,
+      stCharts,
+      listMaxHeight,
+      chartsFilter,
+      sectionActive,
+      openSettingsPanel,
+    ),
   )
-  Modifiers.setHidden(ui, chartsPane.view, () => activeMode() != 1)
 
-  const libraryPane = LibraryView.buildLibrarySection(ui, st, listMaxHeight, libraryFilter)
-  Modifiers.setHidden(ui, libraryPane.view, () => activeMode() != 2)
+  const stLib = copy(st)
+  const libraryPane = mountLazySection(
+    ui,
+    2,
+    activeMode,
+    st.ui.searchVisible,
+    (secScope, sectionActive) => LibraryView.buildLibrarySection(
+      secScope,
+      stLib,
+      listMaxHeight,
+      libraryFilter,
+      sectionActive,
+    ),
+  )
 
-  const playlistsPane = PlaylistsView.buildPlaylistsSection(ui, st, listMaxHeight, playlistsFilter)
-  Modifiers.setHidden(ui, playlistsPane.view, () => activeMode() != 3)
+  const stPl = copy(st)
+  const playlistsPane = mountLazySection(
+    ui,
+    3,
+    activeMode,
+    st.ui.searchVisible,
+    (secScope, sectionActive) => PlaylistsView.buildPlaylistsSection(
+      secScope,
+      stPl,
+      listMaxHeight,
+      playlistsFilter,
+      sectionActive,
+    ),
+  )
 
   const queueDrawer = QueueDrawer.buildQueueDrawer(ui, st, queueOpen, setQueueOpen)
   const miniBar = TransportBar.buildMiniBar(ui, st, queueOpen, setQueueOpen)
@@ -222,8 +285,7 @@ export function buildSearchUI(
     if (!queueOpen() || st.playback.currentTrack() is None) {
       return 0.0
     }
-    const qListH =
-      Float.fromInt(Arrays.length(st.playback.queue().tracks)) * QueueDrawer.QUEUE_ROW_HEIGHT
+    const qListH = Float.fromInt(st.playback.queueCount()) * QueueDrawer.QUEUE_ROW_HEIGHT
     const clampedQH = qListH > QueueDrawer.QUEUE_MAX_HEIGHT ? QueueDrawer.QUEUE_MAX_HEIGHT : qListH
     return QueueDrawer.QUEUE_HEADER_BLOCK_HEIGHT + clampedQH + DIVIDER_BLOCK_HEIGHT
   })

@@ -1,20 +1,26 @@
-use std::fs;
+use std::fs::File;
 use std::hint::likely;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use plugin_http::RequestCancelHandle;
 use plugin_types::MediaSourceResponse;
 
+pub(crate) const MAX_PLUGIN_FETCH_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_SUBSCRIPTION_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_AUDIO_STREAM_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PREALLOC_BYTES: usize = 256 * 1024;
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-static CORE_PROXY_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-static CORE_DIRECT_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+const USER_AGENT_VALUE: &str = concat!("UniMusic/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn is_http_url(input: &str) -> bool {
-    input.starts_with("http://") || input.starts_with("https://")
+    input
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || input
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
 }
 
 pub(crate) fn normalize_http_url(raw: &str) -> String {
@@ -93,52 +99,63 @@ fn looks_like_html(bytes: &[u8]) -> bool {
         || starts_with_ignore_ascii_case(tail, b"<html")
 }
 
-fn build_core_http_agent(bypass_proxy: bool) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder().tls_config(plugin_http::default_tls_config());
-    if bypass_proxy {
-        builder = builder.proxy(None);
+pub(crate) fn fetch_http_bytes_limited(
+    raw_url: &str,
+    bust_cache: bool,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let trimmed = raw_url.trim();
+    if !is_http_url(trimmed) {
+        return Err(format!("invalid HTTP URL: {trimmed}"));
     }
-    ureq::Agent::new_with_config(builder.build())
-}
-
-fn core_http_agent(target_url: &str) -> &'static ureq::Agent {
-    if plugin_http::is_loopback_url_str(target_url) {
-        CORE_DIRECT_AGENT.get_or_init(|| build_core_http_agent(true))
-    } else {
-        CORE_PROXY_AGENT.get_or_init(|| build_core_http_agent(false))
-    }
-}
-
-pub(crate) fn fetch_http_bytes(raw_url: &str, bust_cache: bool) -> Result<Vec<u8>, String> {
-    let url = normalize_http_url(raw_url.trim());
+    let url = normalize_http_url(trimmed);
     let fetch_url = if bust_cache {
         with_cache_buster(&url)
     } else {
         url.clone()
     };
-    let agent = core_http_agent(&fetch_url);
-    let mut resp = agent
-        .get(&fetch_url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .header(
-            "User-Agent",
-            concat!("UniMusic/", env!("CARGO_PKG_VERSION")),
-        )
-        .header("Cache-Control", "no-cache")
-        .call()
-        .map_err(|e| format!("download {url}: {e}"))?;
-    let mut bytes = Vec::new();
+    let (mut resp, _) = plugin_http::open_safe_get(
+        &fetch_url,
+        &[
+            ("User-Agent", USER_AGENT_VALUE),
+            ("Cache-Control", "no-cache"),
+        ],
+        Duration::from_secs(30),
+        cfg!(test),
+    )
+    .map_err(|e| format!("download {url}: {e}"))?;
+
+    let declared_len = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    if let Some(len) = declared_len
+        && len > max_bytes
+    {
+        return Err(format!("response {url} exceeds maximum {max_bytes} bytes"));
+    }
+
+    let initial_cap = declared_len
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(MAX_PREALLOC_BYTES));
+    let mut bytes = Vec::with_capacity(initial_cap);
     resp.body_mut()
         .as_reader()
-        .take(32 * 1024 * 1024)
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("read response {url}: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("response {url} exceeds maximum {max_bytes} bytes"));
+    }
     if looks_like_html(&bytes) {
         return Err("目标地址返回了 HTML 网页而非插件或订阅源码".to_owned());
     }
     Ok(bytes)
+}
+
+pub(crate) fn fetch_http_bytes(raw_url: &str, bust_cache: bool) -> Result<Vec<u8>, String> {
+    fetch_http_bytes_limited(raw_url, bust_cache, MAX_PLUGIN_FETCH_BYTES)
 }
 
 pub(crate) struct MediaHttpStream {
@@ -202,31 +219,56 @@ pub(crate) fn detect_audio_ext(content_type: Option<&str>, url: &str) -> &'stati
 }
 
 pub(crate) fn open_media_stream(media: &MediaSourceResponse) -> Result<MediaHttpStream, String> {
-    let dl_url = normalize_http_url(media.url.trim());
-    let agent = core_http_agent(&dl_url);
-    let mut req = agent
-        .get(&dl_url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .build();
+    open_media_stream_with(media, None)
+}
+
+pub(crate) fn open_media_stream_cancellable(
+    media: &MediaSourceResponse,
+    cancel: &RequestCancelHandle,
+) -> Result<MediaHttpStream, String> {
+    open_media_stream_with(media, Some(cancel))
+}
+
+fn open_media_stream_with(
+    media: &MediaSourceResponse,
+    cancel: Option<&RequestCancelHandle>,
+) -> Result<MediaHttpStream, String> {
+    let trimmed = media.url.trim();
+    if !is_http_url(trimmed) {
+        return Err("媒体链接必须是 http:// 或 https://".to_owned());
+    }
+    let dl_url = normalize_http_url(trimmed);
+    let mut header_pairs: Vec<(&str, &str)> = Vec::with_capacity(media.headers.len() + 1);
     let mut has_ua = false;
     for (k, v) in &media.headers {
         if k.eq_ignore_ascii_case("user-agent") {
             has_ua = true;
         }
-        req = req.header(k, v);
+        header_pairs.push((k.as_str(), v.as_str()));
     }
     if let Some(ref ua) = media.user_agent
         && !ua.is_empty()
     {
-        req = req.header("User-Agent", ua);
+        header_pairs.retain(|(k, _)| !k.eq_ignore_ascii_case("user-agent"));
+        header_pairs.push(("User-Agent", ua.as_str()));
     } else if !has_ua {
-        req = req.header(
-            "User-Agent",
-            concat!("UniMusic/", env!("CARGO_PKG_VERSION")),
-        );
+        header_pairs.push(("User-Agent", USER_AGENT_VALUE));
     }
-    let resp = req.call().map_err(|e| format!("download track: {e}"))?;
+
+    let timeout = Duration::from_secs(120);
+    let res = cancel.map_or_else(
+        || plugin_http::open_safe_get(&dl_url, &header_pairs, timeout, cfg!(test)),
+        |handle| {
+            plugin_http::open_safe_get_cancellable(
+                &dl_url,
+                &header_pairs,
+                timeout,
+                cfg!(test),
+                handle,
+            )
+        },
+    );
+    let (resp, final_url) = res.map_err(|e| format!("download track: {e}"))?;
     let content_type = resp
         .headers()
         .get("content-type")
@@ -237,7 +279,7 @@ pub(crate) fn open_media_stream(media: &MediaSourceResponse) -> Result<MediaHttp
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok());
-    let ext = detect_audio_ext(content_type.as_deref(), &dl_url);
+    let ext = detect_audio_ext(content_type.as_deref(), &final_url);
     Ok(MediaHttpStream {
         response: resp,
         content_type,
@@ -248,12 +290,11 @@ pub(crate) fn open_media_stream(media: &MediaSourceResponse) -> Result<MediaHttp
 
 pub(crate) fn copy_audio_stream_to_file(
     reader: impl std::io::Read,
-    part_path: &Path,
+    part_file: &mut File,
     max_bytes: u64,
     should_abort: impl Fn() -> bool,
 ) -> Result<u64, String> {
-    let mut file = fs::File::create(part_path).map_err(|e| format!("create audio file: {e}"))?;
-    let mut limited = reader.take(max_bytes);
+    let mut limited = reader.take(max_bytes.saturating_add(1));
     let mut buf = vec![0_u8; 32 * 1024].into_boxed_slice();
     let mut checked_header = false;
     let mut written = 0_u64;
@@ -279,16 +320,45 @@ pub(crate) fn copy_audio_stream_to_file(
         if next_written > max_bytes {
             return Err("音频文件超出大小限制".to_owned());
         }
-        file.write_all(&buf[..n])
+        part_file
+            .write_all(&buf[..n])
             .map_err(|e| format!("write audio: {e}"))?;
         written = next_written;
     }
 
-    file.flush().map_err(|e| format!("flush audio: {e}"))?;
+    part_file.flush().map_err(|e| format!("flush audio: {e}"))?;
     if written == 0 {
         return Err("音频文件为空".to_owned());
     }
     Ok(written)
+}
+
+pub(crate) fn read_bounded_local_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "file {} exceeds maximum {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!(
+            "file {} exceeds maximum {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn read_source_bytes(url_or_path: &str) -> Result<Vec<u8>, String> {
@@ -298,5 +368,5 @@ pub(crate) fn read_source_bytes(url_or_path: &str) -> Result<Vec<u8>, String> {
     }
 
     let path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-    fs::read(path).map_err(|e| format!("read {path}: {e}"))
+    read_bounded_local_file(Path::new(path), MAX_PLUGIN_FETCH_BYTES)
 }

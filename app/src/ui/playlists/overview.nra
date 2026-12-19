@@ -100,12 +100,13 @@ export function importIntoPlaylist(
 }
 
 export function filterPlaylists(list: Array<Playlist>, query: string): Array<Playlist> uses alloc {
-  if (Str.trim(query) == "") {
+  const needle = Library.normalizeFilterQuery(query)
+  if (needle == "") {
     return copy(list)
   }
   let out: Array<Playlist> = []
   for (const pl of list) {
-    if (Library.matchesTextFilter(pl.name, query)) {
+    if (Library.containsNormalizedFilter(pl.name, needle)) {
       Arrays.push(mutable out, copy(pl))
     }
   }
@@ -160,19 +161,23 @@ export function buildPlaylistsOverview(
     trailing: [importNewBtn, createBtn],
   )
 
-  const playlistsList = Flow.each(
+  const vlist = Flow.virtualScrollList(
     ui,
     items: filteredPlaylists,
     key: (pl) => pl.id,
-    render: (rowScope, plAcc, _idx) => {
-      const pid = Ui.untrack(rowScope, () => plAcc().id)
+    rowHeight: PLAYLIST_ROW_HEIGHT,
+    maxHeight: 340.0,
+    hoverRadius: 10.0,
+    overscanBehind: 6,
+    overscanAhead: 10,
+    render: (rowScope, plAcc, _idx, _hovered) => {
       const playBtn = Glass.glassIconButton(
         rowScope,
         symbol: () => "play.fill",
         onClick: () => {
           const pl = plAcc()
           if (Arrays.length(pl.tracks) > 0) {
-            Transport.playTrack(st, copy(pl.tracks[0]), copy(pl.tracks))
+            Transport.playTrackAt(st, copy(pl.tracks), 0)
           }
         },
         size: 28.0,
@@ -186,20 +191,20 @@ export function buildPlaylistsOverview(
         title: I18n.lazy(copy(st.tr), "common.rename"),
         style: ButtonStyle.Borderless,
         onClick: () => {
-          const cur = plAcc().name
+          const curPl = plAcc()
           if (
             Dialogs.promptText(
               I18n.t(st.tr, "playlists.rename_title"),
               message: I18n.t(st.tr, "playlists.rename_message"),
-              placeholder: cur,
-              initial: cur,
+              placeholder: curPl.name,
+              initial: curPl.name,
               confirmLabel: I18n.t(st.tr, "common.save"),
               cancelLabel: I18n.t(st.tr, "common.cancel"),
             ) is Some(raw)
           ) {
             const nextName = Str.trim(raw)
             if (nextName != "") {
-              LibraryActions.renamePlaylist(st, pid, nextName)
+              LibraryActions.renamePlaylist(st, curPl.id, nextName)
             }
           }
         },
@@ -208,7 +213,7 @@ export function buildPlaylistsOverview(
         rowScope,
         title: I18n.lazy(copy(st.tr), "common.delete"),
         style: ButtonStyle.Borderless,
-        onClick: () => LibraryActions.deletePlaylist(st, pid),
+        onClick: () => LibraryActions.deletePlaylist(st, plAcc().id),
       )
 
       const row = MediaRow.buildMediaRow(
@@ -223,14 +228,15 @@ export function buildPlaylistsOverview(
         rowHeight: PLAYLIST_ROW_HEIGHT,
         insets: Some(Insets { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }),
       )
-      Modifiers.onPress(rowScope, row, () => setActiveId(Some(pid)))
+      Modifiers.onPress(rowScope, row, () => setActiveId(Some(plAcc().id)))
       return row
     },
   )
-  Modifiers.enableFluidHover(playlistsList, cornerRadius: 10.0)
+  Modifiers.enableFluidHover(vlist.list.sliceStack, cornerRadius: 10.0)
 
+  const countAcc = vlist.list.itemCount
   const scrollHeight = Ui.memo(ui, (): f64 => {
-    const count = Arrays.length(filteredPlaylists())
+    const count = countAcc()
     if (count == 0) {
       return 0.0
     }
@@ -238,19 +244,13 @@ export function buildPlaylistsOverview(
     const needed = Float.fromInt(count) * PLAYLIST_ROW_HEIGHT
     return needed > maxH ? maxH : needed
   })
-  const overviewScroll = Layout.scroll(ui, child: playlistsList, maxHeight: 340.0)
-  Layout.bindScrollHeight(ui, overviewScroll, scrollHeight)
+  Layout.bindScrollHeight(ui, vlist.scroll, scrollHeight)
 
   const emptyBox = SectionPane.buildEmptyBox(ui, () => I18n.t(
     st.tr,
     Str.trim(filterQuery()) != "" ? "playlists.empty_filtered" : "playlists.empty",
   ))
-  const body = Flow.switchView(
-    ui,
-    () => Arrays.length(filteredPlaylists()) > 0,
-    overviewScroll,
-    emptyBox,
-  )
+  const body = Flow.switchView(ui, () => countAcc() > 0, vlist.view, emptyBox)
   return PlaylistsOverview {
     view: Layout.vstack(ui, spacing: 8.0, children: [toolbar, body]),
     scrollHeight,

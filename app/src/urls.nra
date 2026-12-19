@@ -1,0 +1,243 @@
+import * as Arrays from "std/array"
+import * as Path from "std/path"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Unicode from "std/unicode"
+import * as Url from "std/url"
+import { LOCAL_PLATFORM, TopListGroup, TopListItem, Track } from "app/types"
+
+export function hasAsciiControlChars(text: string): bool {
+  const len = Str.length(text)
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(text, i)
+    if (b < 32 || b == 127) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function asciiLowerPrefix(text: string, count: int): string uses alloc {
+  return match (Str.slice(text, 0, count)) {
+    Some(prefix) => Unicode.toLowerCase(prefix)
+    None => ""
+  }
+}
+
+export function normalizeHttpUrl(raw: string): Option<string> uses alloc {
+  const trimmed = Str.trim(raw)
+  if (trimmed == "" || hasAsciiControlChars(trimmed)) {
+    return None
+  }
+  let normalized = trimmed
+  const len = Str.length(trimmed)
+  if (len >= 7 && asciiLowerPrefix(trimmed, 7) == "http://") {
+    normalized = `http://${Str.sliceFrom(trimmed, 7)}`
+  } else if (len >= 8 && asciiLowerPrefix(trimmed, 8) == "https://") {
+    normalized = `https://${Str.sliceFrom(trimmed, 8)}`
+  } else {
+    return None
+  }
+  const probe = Str.contains(normalized, " ") ? Str.replace(normalized, " ", "%20") : normalized
+  if (Url.parse(probe) is Ok(parsed)) {
+    if (parsed.scheme is Some(scheme)) {
+      if (parsed.host is Some(host)) {
+        if ((scheme == "http" || scheme == "https") && host != "" && !Str.contains(host, "%20")) {
+          return Some(normalized)
+        }
+      }
+    }
+  }
+  return None
+}
+
+function isSchemeByte(b: int, first: bool): bool {
+  const isAlpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+  if (first) {
+    return isAlpha
+  }
+  const isDigit = b >= 48 && b <= 57
+  return isAlpha || isDigit || b == 43 || b == 45 || b == 46
+}
+
+export function hasDisallowedScheme(raw: string): bool uses alloc {
+  const trimmed = Str.trim(raw)
+  const len = Str.length(trimmed)
+  if (len == 0) {
+    return false
+  }
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(trimmed, i)
+    if (b == 58) {
+      if (i == 0) {
+        return false
+      }
+      const scheme = asciiLowerPrefix(trimmed, i)
+      return scheme != "http" && scheme != "https"
+    }
+    if (b == 47 || b == 63 || b == 35) {
+      return false
+    }
+    if (!isSchemeByte(b, i == 0)) {
+      return false
+    }
+    i = i + 1
+  }
+  return false
+}
+
+export function sanitizeLocalPath(raw: string): Option<string> uses alloc {
+  const trimmed = Str.trim(raw)
+  if (trimmed == "" || hasAsciiControlChars(trimmed) || !Str.startsWith(trimmed, "/")) {
+    return None
+  }
+  let cleanSegs: Array<string> = []
+  if (Str.split(trimmed, "/") is Some(parts)) {
+    for (const seg of parts) {
+      if (seg == "..") {
+        return None
+      }
+      if (seg != "" && seg != ".") {
+        Arrays.push(mutable cleanSegs, seg)
+      }
+    }
+  }
+  if (Arrays.length(cleanSegs) == 0) {
+    return Some("/")
+  }
+  return Some(`/${Str.join(cleanSegs, "/")}`)
+}
+
+export function isPathWithinDir(rawPath: string, rawBaseDir: string): bool uses alloc {
+  if (sanitizeLocalPath(rawPath) is Some(cleanPath)) {
+    if (sanitizeLocalPath(rawBaseDir) is Some(cleanBase)) {
+      if (cleanBase == "/") {
+        return false
+      }
+      return cleanPath == cleanBase || Str.startsWith(cleanPath, `${cleanBase}/`)
+    }
+  }
+  return false
+}
+
+export function sanitizeArtworkUrl(
+  raw: string,
+  platform: string,
+  dataDir: string,
+): string uses alloc {
+  const trimmed = Str.trim(raw)
+  if (trimmed == "") {
+    return ""
+  }
+  if (normalizeHttpUrl(trimmed) is Some(cleanUrl)) {
+    return cleanUrl
+  }
+  if (platform == LOCAL_PLATFORM && dataDir != "") {
+    if (isPathWithinDir(trimmed, Path.join(dataDir, "local-cache"))) {
+      return match (sanitizeLocalPath(trimmed)) { Some(p) => p, None => "" }
+    }
+  }
+  return ""
+}
+
+export function sanitizeTrack(track: Track, dataDir: string = ""): Track uses alloc {
+  const nextArt = sanitizeArtworkUrl(track.artwork, track.platform, dataDir)
+  let nextId = track.id
+  if (track.platform == LOCAL_PLATFORM) {
+    nextId = match (sanitizeLocalPath(track.id)) { Some(p) => p, None => "" }
+  }
+  if (nextArt == track.artwork && nextId == track.id) {
+    return copy(track)
+  }
+  return { ...track, id: nextId, artwork: nextArt }
+}
+
+export function sanitizeTracks(
+  tracks: Array<Track>,
+  dataDir: string = "",
+): Array<Track> uses alloc {
+  let out: Array<Track> = Arrays.withCapacity(Arrays.length(tracks))
+  for (const t of tracks) {
+    Arrays.push(mutable out, sanitizeTrack(t, dataDir))
+  }
+  return out
+}
+
+export function sanitizeTopListGroups(groups: Array<TopListGroup>): Array<TopListGroup> uses alloc {
+  let out: Array<TopListGroup> = Arrays.withCapacity(Arrays.length(groups))
+  for (const g of groups) {
+    let items: Array<TopListItem> = Arrays.withCapacity(Arrays.length(g.data))
+    for (const item of g.data) {
+      const cleanArt = sanitizeArtworkUrl(item.artwork, item.platform, "")
+      Arrays.push(
+        mutable items,
+        cleanArt == item.artwork ? copy(item) : { ...item, artwork: cleanArt },
+      )
+    }
+    Arrays.push(mutable out, TopListGroup { title: g.title, data: items })
+  }
+  return out
+}
+
+export function isAllowedMediaUrl(raw: string, platform: string, dataDir: string): bool uses alloc {
+  if (platform == LOCAL_PLATFORM) {
+    return sanitizeLocalPath(raw) is Some
+  }
+  if (normalizeHttpUrl(raw) is Some) {
+    return true
+  }
+  if (dataDir != "") {
+    return isPathWithinDir(raw, Path.join(dataDir, "audio-cache"))
+  }
+  return false
+}
+
+test "normalizeHttpUrl enforces http(s) allowlist and handles non-ascii paths" {
+  Test.eq(normalizeHttpUrl("  HTTPS://Example.com/p.js "), Some("https://Example.com/p.js"))
+  Test.eq(
+    normalizeHttpUrl("https://example.com/音源 春·清明.js?v=1"),
+    Some("https://example.com/音源 春·清明.js?v=1"),
+  )
+  assert(normalizeHttpUrl("file:///etc/passwd") is None)
+  assert(normalizeHttpUrl("javascript:alert(1)") is None)
+  assert(normalizeHttpUrl("smb://attacker/share") is None)
+  assert(normalizeHttpUrl("data:text/javascript,alert(1)") is None)
+  assert(normalizeHttpUrl("/Users/test/plugin.js") is None)
+  assert(normalizeHttpUrl("https:///etc/passwd") is None)
+  assert(normalizeHttpUrl("https://example.com/a\r\nb") is None)
+}
+
+test "hasDisallowedScheme distinguishes non-http schemes from local paths" {
+  assert(hasDisallowedScheme("file:///tmp/a.js"))
+  assert(hasDisallowedScheme("JavaScript:alert(1)"))
+  assert(hasDisallowedScheme("smb://evil/a.mp3"))
+  assert(!hasDisallowedScheme("https://example.com/a.js"))
+  assert(!hasDisallowedScheme("/Users/test/a.js"))
+}
+
+test "sanitizeLocalPath and isPathWithinDir block traversal and control chars" {
+  Test.eq(sanitizeLocalPath(" /Users/test//a/./b.flac "), Some("/Users/test/a/b.flac"))
+  assert(sanitizeLocalPath("/Users/test/../secret") is None)
+  assert(sanitizeLocalPath("/Users/test/a\nb.flac") is None)
+  assert(sanitizeLocalPath("relative/path.flac") is None)
+  assert(isPathWithinDir("/data/audio-cache/files/a.mp3", "/data/audio-cache"))
+  assert(!isPathWithinDir("/data/audio-cache/../secret.mp3", "/data/audio-cache"))
+  assert(!isPathWithinDir("/etc/passwd", "/data/audio-cache"))
+}
+
+test "sanitizeArtworkUrl and isAllowedMediaUrl guard plugin outputs" {
+  Test.eq(sanitizeArtworkUrl("file:///etc/passwd", "wy", "/data"), "")
+  Test.eq(sanitizeArtworkUrl("/Users/victim/a.png", "wy", "/data"), "")
+  Test.eq(
+    sanitizeArtworkUrl("/data/local-cache/abc.jpg", LOCAL_PLATFORM, "/data"),
+    "/data/local-cache/abc.jpg",
+  )
+  Test.eq(sanitizeArtworkUrl("/etc/passwd", LOCAL_PLATFORM, "/data"), "")
+  assert(isAllowedMediaUrl("https://cdn.example.com/1.mp3", "wy", "/data"))
+  assert(isAllowedMediaUrl("/data/audio-cache/files/1.mp3", "wy", "/data"))
+  assert(!isAllowedMediaUrl("file:///etc/passwd", "wy", "/data"))
+  assert(!isAllowedMediaUrl("/Users/victim/private.mp3", "wy", "/data"))
+}

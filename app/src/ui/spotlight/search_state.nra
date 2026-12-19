@@ -1,6 +1,8 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as Sets from "std/set"
+import { Set } from "std/set"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as I18n from "i18n"
@@ -37,7 +39,8 @@ export function mergeChunksByPluginOrder(
   orderedPlatforms: Array<string>,
   chunks: Map<string, Array<Track>>,
 ): Array<Track> uses alloc {
-  let seen: Map<string, bool> = Map {}
+  let seen: Set<string> = Sets.create()
+  let total = 0
   let lists: Array<Array<Track>> = []
   let maxLen = 0
   for (const platform of orderedPlatforms) {
@@ -45,19 +48,24 @@ export function mergeChunksByPluginOrder(
       let unique: Array<Track> = []
       for (const track of list) {
         const key = Library.trackKey(track)
-        if (seen[key] is None) {
-          seen[key] = true
+        if (Sets.add(mutable seen, key)) {
           Arrays.push(mutable unique, copy(track))
         }
       }
       const len = Arrays.length(unique)
-      if (len > maxLen) {
-        maxLen = len
+      if (len > 0) {
+        total = total + len
+        if (len > maxLen) {
+          maxLen = len
+        }
+        Arrays.push(mutable lists, unique)
       }
-      Arrays.push(mutable lists, unique)
     }
   }
-  let out: Array<Track> = []
+  if (Arrays.length(lists) == 1) {
+    return lists[0]
+  }
+  let out: Array<Track> = Arrays.withCapacity(total)
   let idx = 0
   while (idx < maxLen) {
     for (const list of lists) {
@@ -85,30 +93,74 @@ function selectTargetsWithMore(
   return targets
 }
 
+function collectOrderedResults(
+  activePlatforms: Array<string>,
+  chunks: Map<string, Array<Track>>,
+): Array<Track> uses alloc {
+  let nonEmptyCount = 0
+  let singlePlatform = ""
+  for (const platform of activePlatforms) {
+    if (chunks[platform] is Some(list)) {
+      if (Arrays.length(list) > 0) {
+        nonEmptyCount = nonEmptyCount + 1
+        singlePlatform = platform
+      }
+    }
+  }
+  if (nonEmptyCount == 0) {
+    return []
+  }
+  if (nonEmptyCount == 1) {
+    if (chunks[singlePlatform] is Some(onlyList)) {
+      return copy(onlyList)
+    }
+  }
+  return mergeChunksByPluginOrder(activePlatforms, chunks)
+}
+
 function applyChunkUpdate(
   chunksCell: Cell<Map<string, Array<Track>>>,
+  seenCell: Cell<Map<string, Set<string>>>,
   moreCell: Cell<Map<string, bool>>,
   chunk: SearchChunk,
   append: bool,
 ): int uses alloc {
   let addedCount = 0
-  Cells.update(chunksCell, (m) => {
-    let next = copy(m)
-    if (append) {
-      let list = match (next[chunk.platform]) { Some(existing) => copy(existing), None => [] }
-      addedCount = Library.appendUniqueTracks(mutable list, chunk.data)
-      next[chunk.platform] = list
-    } else {
-      addedCount = Arrays.length(chunk.data)
-      next[chunk.platform] = copy(chunk.data)
+  let chunks = copy(Cells.get(chunksCell))
+  Cells.set(chunksCell, Map<string, Array<Track>> {})
+  let seenMap = copy(Cells.get(seenCell))
+  Cells.set(seenCell, Map<string, Set<string>> {})
+
+  let list: Array<Track> = []
+  let seen: Set<string> = Sets.create()
+  if (append) {
+    if (chunks[chunk.platform] is Some(existing)) {
+      list = copy(existing)
     }
-    return copy(next)
-  })
-  Cells.update(moreCell, (m) => {
-    let next = copy(m)
-    next[chunk.platform] = !chunk.isEnd && Arrays.length(chunk.data) > 0
-    return next
-  })
+    if (seenMap[chunk.platform] is Some(existingSeen)) {
+      seen = copy(existingSeen)
+    }
+    chunks[chunk.platform] = []
+    seenMap[chunk.platform] = Sets.create()
+  } else {
+    list = Arrays.withCapacity(Arrays.length(chunk.data))
+  }
+  for (const track of chunk.data) {
+    const key = Library.trackKey(track)
+    if (Sets.add(mutable seen, key)) {
+      Arrays.push(mutable list, copy(track))
+      addedCount = addedCount + 1
+    }
+  }
+  chunks[chunk.platform] = list
+  seenMap[chunk.platform] = seen
+  Cells.set(chunksCell, chunks)
+  Cells.set(seenCell, seenMap)
+
+  let more = copy(Cells.get(moreCell))
+  Cells.set(moreCell, Map<string, bool> {})
+  more[chunk.platform] = !chunk.isEnd && Arrays.length(chunk.data) > 0
+  Cells.set(moreCell, more)
   return addedCount
 }
 
@@ -189,6 +241,8 @@ export function createSearchState(
   const failedErrors: Cell<Array<string>> = Cells.create(emptyErrList)
   const emptyChunkMap: Map<string, Array<Track>> = Map {}
   const chunksByPlatform: Cell<Map<string, Array<Track>>> = Cells.create(emptyChunkMap)
+  const emptySeenMap: Map<string, Set<string>> = Map {}
+  const seenKeysByPlatform: Cell<Map<string, Set<string>>> = Cells.create(emptySeenMap)
   const emptyMoreMap: Map<string, bool> = Map {}
   const hasMoreByPlatform: Cell<Map<string, bool>> = Cells.create(emptyMoreMap)
   const searchSlot: ScopeSlot = Ui.createSlot(ui)
@@ -221,6 +275,7 @@ export function createSearchState(
     Ui.resetSlot(loadMoreSlot)
     Cells.update(searchSeq, (n) => n + 1)
     Cells.set(chunksByPlatform, Map<string, Array<Track>> {})
+    Cells.set(seenKeysByPlatform, Map<string, Set<string>> {})
     Cells.set(hasMoreByPlatform, Map<string, bool> {})
     setPendingCount(0)
     setLoadingMore(false)
@@ -231,6 +286,7 @@ export function createSearchState(
   }
 
   const runSearch = (term: string, chosenTabIdx: int) => {
+    App.cancelDebounce(debouncer)
     let mySeq = 0
     Cells.update(searchSeq, (n) => {
       mySeq = n + 1
@@ -248,6 +304,7 @@ export function createSearchState(
     Ui.resetSlot(loadMoreSlot)
     Cells.set(searchPage, 1)
     Cells.set(chunksByPlatform, Map<string, Array<Track>> {})
+    Cells.set(seenKeysByPlatform, Map<string, Set<string>> {})
     Cells.set(hasMoreByPlatform, Map<string, bool> {})
     const resetErrs: Array<string> = []
     Cells.set(failedErrors, resetErrs)
@@ -282,9 +339,15 @@ export function createSearchState(
           setPendingCount(left > 0 ? left : 0)
           match (res) {
             Ok(chunk) => {
-              const _n = applyChunkUpdate(chunksByPlatform, hasMoreByPlatform, chunk, false)
+              const _n = applyChunkUpdate(
+                chunksByPlatform,
+                seenKeysByPlatform,
+                hasMoreByPlatform,
+                chunk,
+                false,
+              )
               refreshHasMore(activePlatforms)
-              const merged = mergeChunksByPluginOrder(activePlatforms, Cells.get(chunksByPlatform))
+              const merged = collectOrderedResults(activePlatforms, Cells.get(chunksByPlatform))
               setResults(merged)
               if (Arrays.length(merged) > 0) {
                 setSearchError(SearchError.NoError)
@@ -302,28 +365,38 @@ export function createSearchState(
               })
             }
           }
-          if (left <= 0 && Arrays.length(results()) == 0) {
-            const errs = Cells.get(failedErrors)
-            const failCount = Arrays.length(errs)
-            if (failCount > 0) {
-              let rawSummaries: Array<string> = []
-              for (const e of errs) {
-                Arrays.push(mutable rawSummaries, Errors.summarizeRawError(e))
-              }
-              setRawErrorDetail(Str.join(rawSummaries, "\n"))
-              if (target != "*") {
-                setSearchError(SearchError.Single(errs[0]))
-              } else {
-                const #[_p, body] = Errors.stripPlatformTag(errs[0])
-                setSearchError(
-                  failCount >= expected
-                    ? SearchError.AllFailed(body)
-                    : SearchError.Partial(failCount, body),
-                )
+          if (left <= 0) {
+            if (Arrays.length(results()) == 0) {
+              const errs = Cells.get(failedErrors)
+              const failCount = Arrays.length(errs)
+              if (failCount > 0) {
+                let rawSummaries: Array<string> = []
+                for (const e of errs) {
+                  Arrays.push(mutable rawSummaries, Errors.summarizeRawError(e))
+                }
+                setRawErrorDetail(Str.join(rawSummaries, "\n"))
+                if (target != "*") {
+                  setSearchError(SearchError.Single(errs[0]))
+                } else {
+                  const #[_p, body] = Errors.stripPlatformTag(errs[0])
+                  setSearchError(
+                    failCount >= expected
+                      ? SearchError.AllFailed(body)
+                      : SearchError.Partial(failCount, body),
+                  )
+                }
               }
             }
+            const clearErrs: Array<string> = []
+            Cells.set(failedErrors, clearErrs)
+            Ui.onPostFlush(app.scope, () => {
+              if (Cells.get(searchSeq) == currentSeq && pendingCount() == 0) {
+                Ui.resetSlot(searchSlot)
+              }
+            })
           }
         },
+        singleResponse: target != "*",
       )
       return 0
     })
@@ -371,11 +444,17 @@ export function createSearchState(
             }
             match (res) {
               Ok(chunk) => {
-                const addedNow = applyChunkUpdate(chunksByPlatform, hasMoreByPlatform, chunk, true)
+                const addedNow = applyChunkUpdate(
+                  chunksByPlatform,
+                  seenKeysByPlatform,
+                  hasMoreByPlatform,
+                  chunk,
+                  true,
+                )
                 if (addedNow > 0) {
                   Cells.update(pageAddedCount, (n) => n + addedNow)
+                  setResults(collectOrderedResults(activePlatforms, Cells.get(chunksByPlatform)))
                 }
-                setResults(mergeChunksByPluginOrder(activePlatforms, Cells.get(chunksByPlatform)))
               }
               Err(msg) => {
                 if (Cells.get(firstLoadMoreErr) == "") {
@@ -399,8 +478,14 @@ export function createSearchState(
                 Cells.set(searchPage, nextPage - 1)
                 State.showNotice(stCb, errNotice)
               }
+              Ui.onPostFlush(stMore.scope, () => {
+                if (Cells.get(searchSeq) == currentSeq && !loadingMore()) {
+                  Ui.resetSlot(loadMoreSlot)
+                }
+              })
             }
           },
+          singleResponse: true,
         )
       }
       return 0
@@ -424,8 +509,7 @@ export function createSearchState(
       clearSearchState()
       return
     }
-    const capturedTab = tabIndex()
-    App.scheduleDebounce(debouncer, () => runSearch(trimmed, capturedTab))
+    App.scheduleDebounce(debouncer, () => runSearch(trimmed, selectedTabIndex()))
   }
 
   const stepSelection = (delta: int, reveal: (int) => void uses (io, alloc)) => {

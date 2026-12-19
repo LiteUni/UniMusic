@@ -7,6 +7,7 @@ import { Shape, Value } from "std/shape"
 import * as Test from "std/test"
 import { cstrOrEmpty } from "app/native"
 import * as App from "sapling/app"
+import * as Urls from "app/urls"
 import {
   CacheStats,
   MediaSource,
@@ -163,14 +164,19 @@ export function decodeSubscriptionSyncReply(
 export function decodeMediaReply(payload: string): Result<Option<MediaSource>, string> uses alloc {
   return match (decodeReply<Option<MediaSourceRaw>>(payload)) {
     Ok(maybeRaw) => match (maybeRaw) {
-      Some(raw) => Ok(
-        Some(MediaSource {
-          url: raw.url,
-          headersJson: Json.encode(raw.headers),
-          userAgent: raw.userAgent,
-          quality: raw.quality,
-        }),
-      )
+      Some(raw) => {
+        if (Urls.hasAsciiControlChars(raw.url) || Urls.hasDisallowedScheme(raw.url)) {
+          return Err("invalid media url")
+        }
+        return Ok(
+          Some(MediaSource {
+            url: raw.url,
+            headersJson: Json.encode(raw.headers),
+            userAgent: raw.userAgent,
+            quality: raw.quality,
+          }),
+        )
+      }
       None => {
         const empty: Option<MediaSource> = None
         return Ok(empty)
