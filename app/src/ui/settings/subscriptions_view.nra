@@ -4,6 +4,7 @@ import * as Format from "app/format"
 import * as PluginActions from "app/player/plugin_actions"
 import { AppState } from "app/player/state"
 import { SubscriptionInfo } from "app/types"
+import * as I18n from "i18n"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
@@ -47,7 +48,7 @@ function renderSubscriptionRow(
 
   const syncBtn = Controls.button(
     rowScope,
-    title: () => "同步",
+    title: I18n.lazy(st.tr, "plugins.sub_sync"),
     style: ButtonStyle.Borderless,
     onClick: () => PluginActions.syncSubscriptions(st, initialUrl),
   )
@@ -55,7 +56,7 @@ function renderSubscriptionRow(
 
   const removeBtn = Controls.button(
     rowScope,
-    title: () => "删除",
+    title: I18n.lazy(st.tr, "plugins.remove"),
     style: ButtonStyle.Borderless,
     onClick: () => PluginActions.removeSubscription(st, initialUrl),
   )
@@ -83,14 +84,18 @@ export function buildSubscriptionsView(
   const st = copy(state)
   const backBtn = Controls.button(
     ui,
-    title: () => "← 插件",
+    title: I18n.lazy(st.tr, "plugins.sub_back"),
     style: ButtonStyle.Accessory,
     onClick: onBack,
   )
   const busyText = Controls.text(ui, value: st.plugins.busy, size: 12.0, color: ColorRole.Secondary)
-  const syncAllBtn = Controls.button(ui, title: () => "更新全部订阅", onClick: () => {
-    PluginActions.syncSubscriptions(st, "*")
-  })
+  const syncAllBtn = Controls.button(
+    ui,
+    title: I18n.lazy(st.tr, "plugins.sub_sync_all"),
+    onClick: () => {
+      PluginActions.syncSubscriptions(st, "*")
+    },
+  )
   Controls.setButtonEnabled(
     ui,
     syncAllBtn,
@@ -103,7 +108,12 @@ export function buildSubscriptionsView(
     alignment: Alignment.Center,
     children: [
       backBtn,
-      Controls.text(ui, value: () => "订阅管理", font: FontStyle.Semibold, size: 14.0),
+      Controls.text(
+        ui,
+        value: I18n.lazy(st.tr, "plugins.sub_title"),
+        font: FontStyle.Semibold,
+        size: 14.0,
+      ),
       busyText,
       Layout.spacer(ui),
       syncAllBtn,
@@ -130,24 +140,30 @@ export function buildSubscriptionsView(
 
   const nameField = Controls.textField(
     ui,
-    placeholder: "名称（可选）",
+    placeholder: I18n.t(st.tr, "plugins.sub_name_placeholder"),
     initial: "",
     onChange: (text) => setNameInput(text),
     onCommit: (_text) => submitAdd(),
   )
   Controls.bindTextField(ui, nameField, nameInput)
-  Modifiers.setSize(nameField, width: 115.0)
+  Controls.bindTextFieldPlaceholder(ui, nameField, I18n.lazy(st.tr, "plugins.sub_name_placeholder"))
+  Modifiers.setSize(nameField, width: 125.0)
 
   const urlField = Controls.textField(
     ui,
-    placeholder: "订阅 JSON 链接 (https://...)",
+    placeholder: I18n.t(st.tr, "plugins.sub_url_placeholder"),
     initial: "",
     onChange: (text) => setUrlInput(text),
     onCommit: (_text) => submitAdd(),
   )
   Controls.bindTextField(ui, urlField, urlInput)
+  Controls.bindTextFieldPlaceholder(ui, urlField, I18n.lazy(st.tr, "plugins.sub_url_placeholder"))
 
-  const addBtn = Controls.button(ui, title: () => "添加", onClick: () => submitAdd())
+  const addBtn = Controls.button(
+    ui,
+    title: I18n.lazy(st.tr, "plugins.sub_add"),
+    onClick: () => submitAdd(),
+  )
   Controls.setButtonEnabled(ui, addBtn, () => Str.trim(urlInput()) != "" && st.plugins.busy() == "")
 
   const quickAddRow = Layout.hstack(
@@ -169,7 +185,7 @@ export function buildSubscriptionsView(
     insets: Some(Views.padding(24.0)),
     alignment: Alignment.Center,
     children: [
-      Controls.text(ui, value: () => "暂无订阅源，粘贴订阅 JSON 链接并点击添加", color: ColorRole.Secondary),
+      Controls.text(ui, value: I18n.lazy(st.tr, "plugins.sub_empty"), color: ColorRole.Secondary),
     ],
   )
   const body = Flow.switchView(

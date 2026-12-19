@@ -1,7 +1,7 @@
 import * as Arrays from "std/array"
 import * as Float from "std/float"
-import * as Int from "std/int"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
@@ -36,11 +36,11 @@ export function importIntoPlaylist(
   escaping setBusy: (bool) => void uses (io, alloc),
 ) uses io, alloc {
   const inputOpt = Dialogs.promptText(
-    "导入外部歌单",
-    message: "请输入支持平台的歌单链接或歌单 ID（需已启用支持 importPlaylist 的音源）",
+    I18n.t(state.tr, "playlists.import_title"),
+    message: I18n.t(state.tr, "playlists.import_message"),
     placeholder: "https://...",
-    confirmLabel: "导入",
-    cancelLabel: "取消",
+    confirmLabel: I18n.t(state.tr, "playlists.import_confirm"),
+    cancelLabel: I18n.t(state.tr, "common.cancel"),
   )
   const input = match (inputOpt) { Some(s) => Str.trim(s), None => "" }
   if (input == "") {
@@ -54,30 +54,47 @@ export function importIntoPlaylist(
       Ok(tracks) => {
         const count = Arrays.length(tracks)
         if (count == 0) {
-          Dialogs.showAlert("导入失败", message: "未解析到任何歌曲")
+          Dialogs.showAlert(
+            I18n.t(st.tr, "playlists.import_failed_empty_title"),
+            message: I18n.t(st.tr, "playlists.import_failed_empty_message"),
+            buttonLabel: I18n.t(st.tr, "common.ok"),
+          )
           return
         }
         if (targetPlaylistId is Some(pid)) {
           const added = LibraryActions.addTracksToPlaylist(st, pid, tracks)
-          State.showNotice(st, `已成功导入 ${Int.toString(added)} 首歌曲`)
+          State.showNotice(st, I18n.tn(st.tr, "playlists.import_added_notice", added))
         } else {
+          const defaultName = I18n.t(st.tr, "playlists.import_default_name")
           const nameOpt = Dialogs.promptText(
-            "保存导入歌单",
-            message: `已解析 ${Int.toString(count)} 首歌曲，请为歌单命名：`,
-            placeholder: "导入的歌单",
-            initial: "导入的歌单",
-            confirmLabel: "保存",
-            cancelLabel: "取消",
+            I18n.t(st.tr, "playlists.import_save_title"),
+            message: I18n.tn(st.tr, "playlists.import_save_message", count),
+            placeholder: defaultName,
+            initial: defaultName,
+            confirmLabel: I18n.t(st.tr, "common.save"),
+            cancelLabel: I18n.t(st.tr, "common.cancel"),
           )
           const rawName = match (nameOpt) { Some(s) => Str.trim(s), None => "" }
-          const finalName = rawName == "" ? "导入的歌单" : rawName
+          const finalName = rawName == "" ? defaultName : rawName
           if (LibraryActions.createPlaylist(st, finalName) is Some(created)) {
             const added = LibraryActions.addTracksToPlaylist(st, created.id, tracks)
-            State.showNotice(st, `已创建歌单「${created.name}」并导入 ${Int.toString(added)} 首歌曲`)
+            State.showNotice(
+              st,
+              I18n.tn(
+                st.tr,
+                "playlists.import_created_notice",
+                added,
+                [I18n.param("name", created.name)],
+              ),
+            )
           }
         }
       }
-      Err(msg) => Dialogs.showAlert("导入外部歌单失败", message: Errors.formatUserError(msg))
+      Err(msg) => Dialogs.showAlert(
+        I18n.t(st.tr, "playlists.import_failed_title"),
+        message: Errors.formatUserError(msg, locale: st.locale()),
+        buttonLabel: I18n.t(st.tr, "common.ok"),
+      )
     }
   })
 }
@@ -108,16 +125,16 @@ export function buildPlaylistsOverview(
   const st = copy(state)
   const createBtn = Controls.button(
     ui,
-    title: () => "＋ 新建歌单",
+    title: I18n.lazy(copy(st.tr), "playlists.new_button"),
     style: ButtonStyle.Accessory,
     onClick: () => {
       if (
         Dialogs.promptText(
-          "新建歌单",
-          message: "请输入新歌单名称",
-          placeholder: "我的歌单",
-          confirmLabel: "确定",
-          cancelLabel: "取消",
+          I18n.t(st.tr, "playlists.new_title"),
+          message: I18n.t(st.tr, "playlists.new_message"),
+          placeholder: I18n.t(st.tr, "playlists.new_placeholder"),
+          confirmLabel: I18n.t(st.tr, "common.ok"),
+          cancelLabel: I18n.t(st.tr, "common.cancel"),
         ) is Some(raw)
       ) {
         const name = Str.trim(raw)
@@ -131,16 +148,17 @@ export function buildPlaylistsOverview(
   )
   const importNewBtn = Controls.button(
     ui,
-    title: () => importing() ? "正在导入…" : "导入外部歌单…",
+    title: () => I18n.t(st.tr, importing() ? "playlists.importing" : "playlists.import_button"),
     style: ButtonStyle.Borderless,
     onClick: () => importIntoPlaylist(ui, st, None, setImporting),
   )
   Controls.setButtonEnabled(ui, importNewBtn, () => !importing())
 
-  const toolbar = SectionPane.buildSectionToolbar(ui, title: () => "我的歌单", trailing: [
-    importNewBtn,
-    createBtn,
-  ])
+  const toolbar = SectionPane.buildSectionToolbar(
+    ui,
+    title: I18n.lazy(copy(st.tr), "playlists.title"),
+    trailing: [importNewBtn, createBtn],
+  )
 
   const playlistsList = Flow.each(
     ui,
@@ -161,22 +179,22 @@ export function buildPlaylistsOverview(
         glyphOffsetX: 1.0,
       )
       Modifiers.setHidden(rowScope, playBtn, () => Arrays.length(plAcc().tracks) == 0)
-      Modifiers.setTooltip(playBtn, "播放歌单")
+      Modifiers.bindTooltip(rowScope, playBtn, I18n.lazy(copy(st.tr), "playlists.play_tooltip"))
 
       const renameBtn = Controls.button(
         rowScope,
-        title: () => "重命名",
+        title: I18n.lazy(copy(st.tr), "common.rename"),
         style: ButtonStyle.Borderless,
         onClick: () => {
           const cur = plAcc().name
           if (
             Dialogs.promptText(
-              "重命名歌单",
-              message: "请输入新的歌单名称",
+              I18n.t(st.tr, "playlists.rename_title"),
+              message: I18n.t(st.tr, "playlists.rename_message"),
               placeholder: cur,
               initial: cur,
-              confirmLabel: "保存",
-              cancelLabel: "取消",
+              confirmLabel: I18n.t(st.tr, "common.save"),
+              cancelLabel: I18n.t(st.tr, "common.cancel"),
             ) is Some(raw)
           ) {
             const nextName = Str.trim(raw)
@@ -188,7 +206,7 @@ export function buildPlaylistsOverview(
       )
       const deleteBtn = Controls.button(
         rowScope,
-        title: () => "删除",
+        title: I18n.lazy(copy(st.tr), "common.delete"),
         style: ButtonStyle.Borderless,
         onClick: () => LibraryActions.deletePlaylist(st, pid),
       )
@@ -200,7 +218,7 @@ export function buildPlaylistsOverview(
         symbolSize: 20.0,
         cornerRadius: 6.0,
         title: () => plAcc().name,
-        subtitle: () => `${Int.toString(Arrays.length(plAcc().tracks))} 首歌曲`,
+        subtitle: () => I18n.tn(st.tr, "playlists.track_count", Arrays.length(plAcc().tracks)),
         trailing: [playBtn, renameBtn, deleteBtn],
         rowHeight: PLAYLIST_ROW_HEIGHT,
         insets: Some(Insets { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }),
@@ -223,10 +241,9 @@ export function buildPlaylistsOverview(
   const overviewScroll = Layout.scroll(ui, child: playlistsList, maxHeight: 340.0)
   Layout.bindScrollHeight(ui, overviewScroll, scrollHeight)
 
-  const emptyBox = SectionPane.buildEmptyBox(ui, () => (
-    Str.trim(filterQuery()) != ""
-      ? "没有匹配的歌单"
-      : "还没有自定义歌单，点击右上角新建，或直接导入外部歌单链接"
+  const emptyBox = SectionPane.buildEmptyBox(ui, () => I18n.t(
+    st.tr,
+    Str.trim(filterQuery()) != "" ? "playlists.empty_filtered" : "playlists.empty",
   ))
   const body = Flow.switchView(
     ui,

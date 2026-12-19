@@ -1,6 +1,7 @@
 import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as Queue from "app/player/queue"
@@ -24,10 +25,10 @@ export function playModeSymbol(mode: PlayMode): string {
   }
 }
 
-export function playModeMenuItems(): Array<string> uses alloc {
+export function playModeMenuItems(locale: string = "zh-Hans"): Array<string> uses alloc {
   let items: Array<string> = []
   for (const mode of Queue.allPlayModes()) {
-    Arrays.push(mutable items, Queue.modeLabel(mode))
+    Arrays.push(mutable items, Queue.playModeLabel(mode, locale: locale))
   }
   return items
 }
@@ -35,7 +36,12 @@ export function playModeMenuItems(): Array<string> uses alloc {
 export function selectPlayModeAt(state: AppState, idx: int) uses io, alloc {
   if (Queue.modeFromMenuIndex(idx) is Some(chosen)) {
     Transport.setMode(state, chosen)
-    State.showNotice(state, `播放模式：${Queue.modeLabel(chosen)}`)
+    State.showNotice(
+      state,
+      I18n.t(state.tr, "play_mode.notice", [
+        I18n.param("mode", Queue.playModeLabel(chosen, locale: state.locale())),
+      ]),
+    )
   }
 }
 
@@ -48,7 +54,7 @@ export function buildPlaylistMenuItems(state: AppState): Array<string> uses allo
   if (Arrays.length(items) > 0) {
     Arrays.push(mutable items, "-")
   }
-  Arrays.push(mutable items, "＋ 新建歌单并添加…")
+  Arrays.push(mutable items, I18n.t(state.tr, "playlists.new_and_add_menu"))
   return items
 }
 
@@ -58,25 +64,33 @@ export function applyPlaylistSelection(state: AppState, idx: int, track: Track) 
   if (idx >= 0 && idx < count) {
     const target = copy(playlists[idx])
     const added = LibraryActions.addTracksToPlaylist(state, target.id, [track])
-    State.showNotice(state, added > 0 ? `已加入歌单「${target.name}」` : `歌曲已在歌单「${target.name}」中`)
+    const noticeKey = added > 0 ? "playlists.added_notice" : "playlists.already_in_notice"
+    State.showNotice(state, I18n.t(state.tr, noticeKey, [I18n.param("name", target.name)]))
     return
   }
   const createIndex = count == 0 ? 0 : count + 1
   if (idx == createIndex) {
     if (
       Dialogs.promptText(
-        "新建歌单",
-        message: "请输入新歌单名称",
-        placeholder: "我的歌单",
-        confirmLabel: "确定",
-        cancelLabel: "取消",
+        I18n.t(state.tr, "playlists.new_title"),
+        message: I18n.t(state.tr, "playlists.new_message"),
+        placeholder: I18n.t(state.tr, "playlists.new_placeholder"),
+        confirmLabel: I18n.t(state.tr, "common.ok"),
+        cancelLabel: I18n.t(state.tr, "common.cancel"),
       ) is Some(raw)
     ) {
       const name = Str.trim(raw)
       if (name != "") {
         if (LibraryActions.createPlaylist(state, name) is Some(created)) {
           const _added = LibraryActions.addTracksToPlaylist(state, created.id, [track])
-          State.showNotice(state, `已新建并加入歌单「${created.name}」`)
+          State.showNotice(
+            state,
+            I18n.t(
+              state.tr,
+              "playlists.created_and_added_notice",
+              [I18n.param("name", created.name)],
+            ),
+          )
         }
       }
     }
@@ -115,7 +129,7 @@ export function favoriteIconButton(
     }
     return ColorRole.Secondary
   })
-  Modifiers.setTooltip(btn, "收藏 / 取消收藏")
+  Modifiers.bindTooltip(ui, btn, I18n.lazy(copy(st.tr), "track.favorite_tooltip"))
   return btn
 }
 
@@ -123,7 +137,7 @@ export function downloadIconButton(
   ui: Scope,
   state: AppState,
   escaping currentTrack: () => Option<Track> uses alloc,
-  tooltipText: string = "下载歌曲到本地",
+  tooltip: Option<() => string uses alloc> = None,
   size: f64 = 28.0,
 ): View uses io, alloc {
   const st = copy(state)
@@ -150,7 +164,11 @@ export function downloadIconButton(
     }
     return true
   })
-  Modifiers.setTooltip(btn, tooltipText)
+  const tip = match (tooltip) {
+    Some(fn) => fn
+    None => I18n.lazy(copy(st.tr), "track.download_tooltip")
+  }
+  Modifiers.bindTooltip(ui, btn, tip)
   return btn
 }
 
@@ -168,6 +186,6 @@ export function playlistMenuButton(
     onSelect: (idx) => applyPlaylistSelection(st, idx, trackAcc()),
     size: size,
   )
-  Modifiers.setTooltip(btn, "添加到歌单…")
+  Modifiers.bindTooltip(ui, btn, I18n.lazy(copy(st.tr), "track.add_to_playlist_tooltip"))
   return btn
 }

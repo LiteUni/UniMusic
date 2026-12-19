@@ -1,0 +1,11 @@
+[package]
+name = "i18n"
+version = "0.1.0"
+
+[exports]
+"i18n" = "src/index.nra"
+"i18n/locale" = "src/locale.nra"
+"i18n/plural" = "src/plural.nra"
+"i18n/template" = "src/template.nra"
+"i18n/flatten" = "src/flatten.nra"
+"i18n/bundle" = "src/bundle.nra"

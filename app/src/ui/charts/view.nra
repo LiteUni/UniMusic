@@ -2,6 +2,7 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
@@ -41,7 +42,12 @@ export function buildChartsSection(
   const #[detailIsEnd, setDetailIsEnd] = Ui.signal(ui, true)
   const #[loadingList, setLoadingList] = Ui.signal(ui, false)
   const #[loadingDetail, setLoadingDetail] = Ui.signal(ui, false)
-  const #[errorText, setErrorText] = Ui.signal(ui, "")
+  const #[rawError, setRawError] = Ui.signal(ui, "")
+  const errorText = Ui.memo(ui, (): string => (
+    rawError() == ""
+      ? ""
+      : Errors.formatUserError(rawError(), locale: st.locale())
+  ))
   const #[rawErrorDetail, setRawErrorDetail] = Ui.signal(ui, "")
   const #[selectedKey, setSelectedKey] = Ui.signal(ui, "")
   const reqSeq: Cell<int> = Cells.create(0)
@@ -61,7 +67,7 @@ export function buildChartsSection(
     setActiveChart(None)
     setDetailTracks([])
     setChartRows([])
-    setErrorText("")
+    setRawError("")
     setRawErrorDetail("")
     if (platform == "") {
       return
@@ -93,7 +99,7 @@ export function buildChartsSection(
         }
         Err(msg) => {
           setRawErrorDetail(Errors.summarizeRawError(msg))
-          setErrorText(Errors.formatUserError(msg))
+          setRawError(msg)
         }
       }
     })
@@ -108,7 +114,7 @@ export function buildChartsSection(
       setDetailTracks([])
       setDetailIsEnd(true)
       setSelectedKey("")
-      setErrorText("")
+      setRawError("")
       setRawErrorDetail("")
     }
     let mySeq = 0
@@ -140,9 +146,12 @@ export function buildChartsSection(
         Err(msg) => {
           if (page == 1) {
             setRawErrorDetail(Errors.summarizeRawError(msg))
-            setErrorText(Errors.formatUserError(msg))
+            setRawError(msg)
           } else {
-            State.showNotice(stChart, Errors.formatUserError(msg, chartCopy.platform))
+            State.showNotice(
+              stChart,
+              Errors.formatUserError(msg, chartCopy.platform, locale: stChart.locale()),
+            )
           }
         }
       }
@@ -154,7 +163,7 @@ export function buildChartsSection(
       setSelectedPlatform("")
       setChartRows([])
       setActiveChart(None)
-      setErrorText("")
+      setRawError("")
       setRawErrorDetail("")
       return
     }
@@ -181,7 +190,7 @@ export function buildChartsSection(
 
   const playChartBtn = Controls.button(
     ui,
-    title: () => "播放全部",
+    title: I18n.lazy(copy(st.tr), "common.play_all"),
     style: ButtonStyle.Accessory,
     onClick: () => {
       const list = filteredDetailTracks()
@@ -200,7 +209,7 @@ export function buildChartsSection(
       setActiveChart(None)
       setDetailTracks([])
     }),
-    backTitle: "← 榜单",
+    backTitle: Some(I18n.lazy(copy(st.tr), "charts.back")),
     trailing: [playChartBtn],
   )
 
@@ -219,7 +228,10 @@ export function buildChartsSection(
     loadMoreVisible: Some(
       () => ((!detailIsEnd() || loadingDetail()) && Str.trim(filterQuery()) == ""),
     ),
-    loadMoreTitle: Some(() => loadingDetail() ? "正在加载更多…" : "加载更多"),
+    loadMoreTitle: Some(() => I18n.t(
+      st.tr,
+      loadingDetail() ? "common.loading_more" : "common.load_more",
+    )),
     onLoadMore: Some(() => {
       if (activeChart() is Some(chart)) {
         if (!detailIsEnd() && !loadingDetail()) {
@@ -231,18 +243,21 @@ export function buildChartsSection(
 
   const statusMessage = () => {
     if (Arrays.length(chartPlatforms()) == 0) {
-      return "当前已启用的音源均不支持榜单，请先在设置中安装或启用"
+      return I18n.t(st.tr, "charts.no_plugins")
     }
     if (loadingList() || loadingDetail()) {
-      return "正在加载榜单…"
+      return I18n.t(st.tr, "charts.loading")
     }
     if (errorText() != "") {
       return errorText()
     }
     if (Str.trim(filterQuery()) != "") {
-      return activeChart() is Some ? "该榜单中没有匹配的歌曲" : "没有匹配的榜单"
+      return I18n.t(
+        st.tr,
+        activeChart() is Some ? "charts.empty_filtered_tracks" : "charts.empty_filtered",
+      )
     }
-    return "暂无榜单数据"
+    return I18n.t(st.tr, "charts.empty")
   }
 
   const makeStatusBox = (boxScope: Scope) => Sections.buildStatusRow(
@@ -258,7 +273,10 @@ export function buildChartsSection(
     },
     message: statusMessage,
     tooltip: rawErrorDetail,
-    actionTitle: () => Arrays.length(chartPlatforms()) == 0 ? "打开设置" : "重试",
+    actionTitle: () => I18n.t(
+      st.tr,
+      Arrays.length(chartPlatforms()) == 0 ? "common.open_settings" : "common.retry",
+    ),
     actionHidden: () =>
       (Arrays.length(chartPlatforms()) > 0 &&
         (errorText() == "" || loadingList() || loadingDetail())),

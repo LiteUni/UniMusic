@@ -3,6 +3,7 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Int from "std/int"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
@@ -68,19 +69,25 @@ export function buildLibrarySection(
 
   const localPill = Glass.glassPill(
     ui,
-    title: () => `本地音乐 (${Int.toString(Arrays.length(st.library.localTracks()))})`,
+    title: () => I18n.t(st.tr, "library.tab_local", [
+      I18n.intParam("count", Arrays.length(st.library.localTracks())),
+    ]),
     active: () => isSubTabSelected(0),
     onClick: () => switchSubTab(0),
   )
   const favPill = Glass.glassPill(
     ui,
-    title: () => `我的收藏 (${Int.toString(Arrays.length(st.library.favorites()))})`,
+    title: () => I18n.t(st.tr, "library.tab_favorites", [
+      I18n.intParam("count", Arrays.length(st.library.favorites())),
+    ]),
     active: () => isSubTabSelected(1),
     onClick: () => switchSubTab(1),
   )
   const recentPill = Glass.glassPill(
     ui,
-    title: () => `最近播放 (${Int.toString(Arrays.length(st.library.recent()))})`,
+    title: () => I18n.t(st.tr, "library.tab_recent", [
+      I18n.intParam("count", Arrays.length(st.library.recent())),
+    ]),
     active: () => isSubTabSelected(2),
     onClick: () => switchSubTab(2),
   )
@@ -94,7 +101,7 @@ export function buildLibrarySection(
 
   const playAllBtn = Controls.button(
     ui,
-    title: () => "播放全部",
+    title: I18n.lazy(copy(st.tr), "common.play_all"),
     style: ButtonStyle.Accessory,
     onClick: () => {
       const list = filteredTracks()
@@ -115,33 +122,41 @@ export function buildLibrarySection(
 
   const addFolderBtn = Controls.button(
     ui,
-    title: () => "添加文件夹…",
+    title: I18n.lazy(copy(st.tr), "library.add_folder"),
     style: ButtonStyle.Borderless,
     onClick: () => {
-      if (Dialogs.pickDirectory(title: "选择本地音乐目录", canCreate: false) is Some(dir)) {
+      if (
+        Dialogs.pickDirectory(
+          title: I18n.t(st.tr, "library.choose_folder_title"),
+          canCreate: false,
+        ) is Some(dir)
+      ) {
         LibraryActions.addLocalFolder(st, dir)
       }
     },
   )
   const addFilesBtn = Controls.button(
     ui,
-    title: () => "添加文件…",
+    title: I18n.lazy(copy(st.tr), "library.add_files"),
     style: ButtonStyle.Borderless,
     onClick: () => LibraryActions.addLocalFiles(
       st,
-      Dialogs.pickFiles(title: "选择音频文件", extensions: AUDIO_EXTENSIONS),
+      Dialogs.pickFiles(
+        title: I18n.t(st.tr, "library.choose_files_title"),
+        extensions: AUDIO_EXTENSIONS,
+      ),
     ),
   )
   const rescanBtn = Controls.button(
     ui,
-    title: () => st.library.localScanning() ? "扫描中…" : "刷新扫描",
+    title: () => I18n.t(st.tr, st.library.localScanning() ? "library.scanning" : "library.rescan"),
     style: ButtonStyle.Borderless,
     onClick: () => LibraryActions.refreshLocalTracks(st),
   )
   Controls.setButtonEnabled(ui, rescanBtn, () => !st.library.localScanning())
   const openDlBtn = Controls.button(
     ui,
-    title: () => "打开下载目录",
+    title: I18n.lazy(copy(st.tr), "library.open_downloads"),
     style: ButtonStyle.Borderless,
     onClick: () => {
       const _opened = Dialogs.revealInFinder(Library.effectiveDownloadDir(st.library.settings()))
@@ -169,16 +184,19 @@ export function buildLibrarySection(
 
   const emptyBox = Sections.buildEmptyBox(ui, () => {
     if (Str.trim(filterQuery()) != "") {
-      return "没有匹配的库内歌曲"
+      return I18n.t(st.tr, "library.empty_filtered")
     }
     const tab = subTab()
     if (tab == 0) {
-      return (st.library.localScanning() ? "正在后台扫描本地音乐…" : "暂无本地音频，可点击上方添加文件夹/文件，或下载在线歌曲")
+      return I18n.t(
+        st.tr,
+        st.library.localScanning() ? "library.local_scanning" : "library.local_empty",
+      )
     }
     if (tab == 1) {
-      return "暂无收藏歌曲，选中歌曲点击红心即可收藏"
+      return I18n.t(st.tr, "library.favorites_empty")
     }
-    return "暂无最近播放记录"
+    return I18n.t(st.tr, "library.recent_empty")
   })
 
   const body = Flow.switchView(

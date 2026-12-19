@@ -2,6 +2,9 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
+import * as Test from "std/test"
+import * as Format from "app/format"
+import * as AppI18n from "app/i18n"
 import * as Library from "app/library"
 import * as Lyrics from "app/lyrics"
 import { LyricLine, StatusLyricFrame } from "app/lyrics"
@@ -20,6 +23,7 @@ import * as App from "sapling/app"
 import * as Hot from "sapling/hot"
 import * as Ui from "sapling/ui"
 import { Accessor, ReactiveSet, Scope, ScopeSlot, Setter } from "sapling/ui"
+import * as I18n from "i18n"
 
 export struct PlaybackState {
   queue: Accessor<QueueState>
@@ -89,6 +93,9 @@ export struct UiState {
 export struct AppState {
   scope: Scope
   dataDir: string
+  systemLocale: string
+  locale: Accessor<string>
+  tr: I18n.Translator
   playback: PlaybackState
   library: LibraryState
   plugins: PluginState
@@ -109,7 +116,7 @@ export function syncNowPlaying(state: AppState) uses alloc {
   if (pb.currentTrack() is Some(track)) {
     Native.playerSetNowPlaying(
       track.title,
-      track.artist,
+      Format.displayArtist(track.artist, locale: state.locale()),
       track.album,
       pb.durationSec(),
       pb.positionSec(),
@@ -263,8 +270,15 @@ export function createState(
   initialSettings: AppSettings,
   initialLibrary: LibraryData,
   initialPlaylists: PlaylistsData,
+  systemLocale: string = "",
 ): AppState uses io, alloc {
+  const effectiveSystemLocale = systemLocale == "" ? Native.systemLocale() : systemLocale
   const #[settings, setSettings] = Ui.signal(ui, initialSettings)
+  const locale = Ui.memo(ui, (): string => AppI18n.resolveLocale(
+    settings().language,
+    effectiveSystemLocale,
+  ))
+  const tr = AppI18n.createTranslator(locale)
   const playback = buildPlaybackState(ui, initialSettings, settings)
   const library = buildLibraryState(ui, settings, setSettings, initialLibrary, initialPlaylists)
 
@@ -279,6 +293,9 @@ export function createState(
   return AppState {
     scope: copy(ui),
     dataDir,
+    systemLocale: effectiveSystemLocale,
+    locale,
+    tr,
     playback,
     library,
     plugins: PluginState {
@@ -297,4 +314,44 @@ export function createState(
       setSearchVisible,
     },
   }
+}
+
+test "AppState derives reactive locale and translator from settings and systemLocale" {
+  const rootUi = Ui.root((s) => {
+    const state = createState(
+      s,
+      "/tmp",
+      AppSettings {},
+      LibraryData { favorites: [], recent: [] },
+      PlaylistsData {},
+      systemLocale: "zh-TW",
+    )
+    Test.eq(state.systemLocale, "zh-TW")
+    Test.eq(state.locale(), "zh-Hans")
+    Test.eq(I18n.t(state.tr, "settings.window_title"), "UniMusic 设置")
+
+    let enSettings = copy(state.library.settings())
+    enSettings.language = "en"
+    state.library.setSettings(enSettings)
+    Test.eq(state.locale(), "en")
+    Test.eq(I18n.t(state.tr, "settings.window_title"), "UniMusic Settings")
+
+    let sysSettings = copy(state.library.settings())
+    sysSettings.language = "system"
+    state.library.setSettings(sysSettings)
+    Test.eq(state.locale(), "zh-Hans")
+
+    const defaultState = createState(
+      s,
+      "/tmp",
+      AppSettings {},
+      LibraryData { favorites: [], recent: [] },
+      PlaylistsData {},
+    )
+    assert(defaultState.systemLocale != "")
+    assert(
+      defaultState.locale() == AppI18n.LOCALE_ZH_HANS || defaultState.locale() == AppI18n.LOCALE_EN,
+    )
+  })
+  Ui.dispose(rootUi)
 }

@@ -1,0 +1,240 @@
+import * as Arrays from "std/array"
+import * as Char from "std/char"
+import * as Ranges from "std/range"
+import * as Str from "std/string"
+import * as Test from "std/test"
+
+function allChars(text: string, check: (char) => bool): bool {
+  for (const ch of Str.chars(text)) {
+    if (!check(ch)) {
+      return false
+    }
+  }
+  return Str.length(text) > 0
+}
+
+function toLowerChar(ch: char): char {
+  if (Char.isUpper(ch)) {
+    if (Char.fromCode(Char.code(ch) + 32) is Some(lower)) {
+      return lower
+    }
+  }
+  return ch
+}
+
+function toUpperChar(ch: char): char {
+  if (Char.isLower(ch)) {
+    if (Char.fromCode(Char.code(ch) - 32) is Some(upper)) {
+      return upper
+    }
+  }
+  return ch
+}
+
+function mapAscii(text: string, convert: (char) => char): string {
+  let out = Str.builder()
+  for (const ch of Str.chars(text)) {
+    Str.appendChar(mutable out, convert(ch))
+  }
+  return Str.build(out)
+}
+
+function asciiTitle(text: string): string {
+  let out = Str.builder()
+  for (const #[idx, ch] of Arrays.entries(Str.chars(text))) {
+    Str.appendChar(mutable out, idx == 0 ? toUpperChar(ch) : toLowerChar(ch))
+  }
+  return Str.build(out)
+}
+
+function isScriptSubtag(part: string): bool {
+  return Str.length(part) == 4 && allChars(part, Char.isLetter)
+}
+
+function isRegionSubtag(part: string): bool {
+  const len = Str.length(part)
+  return (len == 2 && allChars(part, Char.isLetter)) || (len == 3 && allChars(part, Char.isDigit))
+}
+
+function formatSubtag(part: string, index: int): string {
+  if (index == 0) {
+    return mapAscii(part, toLowerChar)
+  }
+  if (isScriptSubtag(part)) {
+    return asciiTitle(part)
+  }
+  if (isRegionSubtag(part)) {
+    return mapAscii(part, toUpperChar)
+  }
+  return mapAscii(part, toLowerChar)
+}
+
+function stripFrom(text: string, marker: string): string {
+  if (Str.indexOf(text, marker) is Some(idx)) {
+    if (Str.slice(text, 0, idx) is Some(head)) {
+      return head
+    }
+  }
+  return text
+}
+
+export function normalize(tag: string): string uses alloc {
+  const clean = stripFrom(stripFrom(Str.trim(tag), "@"), ".")
+  if (clean == "") {
+    return ""
+  }
+  const split = Str.split(Str.replace(clean, "_", "-"), "-")
+  if (split is None) {
+    return ""
+  }
+  let formatted: Array<string> = []
+  let idx = 0
+  for (const rawPart of split.value) {
+    const part = Str.trim(rawPart)
+    if (part == "") {
+      continue
+    }
+    Arrays.push(mutable formatted, formatSubtag(part, idx))
+    idx++
+  }
+  return Str.join(formatted, "-")
+}
+
+function pushUnique(mutable chain: Array<string>, item: string) {
+  if (item != "" && !Arrays.contains(chain, item)) {
+    Arrays.push(mutable chain, item)
+  }
+}
+
+function containsAny(items: Array<string>, targets: Array<string>): bool {
+  for (const target of targets) {
+    if (Arrays.contains(items, target)) {
+      return true
+    }
+  }
+  return false
+}
+
+function addChineseAliases(mutable chain: Array<string>) {
+  const hasSimplifiedRegion = containsAny(chain, ["zh-CN", "zh-SG"])
+  const hasTraditionalRegion = containsAny(chain, ["zh-TW", "zh-HK", "zh-MO"])
+  if (hasSimplifiedRegion) {
+    pushUnique(mutable chain, "zh-Hans")
+  }
+  if (hasTraditionalRegion) {
+    pushUnique(mutable chain, "zh-Hant")
+  }
+  if (Arrays.contains(chain, "zh-Hans") && !hasSimplifiedRegion) {
+    pushUnique(mutable chain, "zh-CN")
+    pushUnique(mutable chain, "zh-SG")
+  }
+  if (Arrays.contains(chain, "zh-Hant") && !hasTraditionalRegion) {
+    pushUnique(mutable chain, "zh-TW")
+    pushUnique(mutable chain, "zh-HK")
+    pushUnique(mutable chain, "zh-MO")
+  }
+}
+
+function appendTagCandidates(mutable chain: Array<string>, normTag: string) {
+  if (normTag == "") {
+    return
+  }
+  const split = Str.split(normTag, "-")
+  if (split is None) {
+    return
+  }
+  const parts = split.value
+  const count = Arrays.length(parts)
+  pushUnique(mutable chain, normTag)
+  if (count >= 3) {
+    for (const end of Ranges.stepped(count - 1, 1, -1)) {
+      if (Arrays.slice(parts, 0, end) is Some(prefix)) {
+        pushUnique(mutable chain, Str.join(prefix, "-"))
+      }
+    }
+    if (isScriptSubtag(parts[1]) && isRegionSubtag(parts[2])) {
+      pushUnique(mutable chain, `${parts[0]}-${parts[2]}`)
+    }
+  }
+  addChineseAliases(mutable chain)
+  pushUnique(mutable chain, parts[0])
+}
+
+export function fallbackChain(tag: string, fallback: string = "en"): Array<string> uses alloc {
+  let chain: Array<string> = []
+  appendTagCandidates(mutable chain, normalize(tag))
+  pushUnique(mutable chain, normalize(fallback))
+  return chain
+}
+
+export function negotiate(
+  preferred: Array<string>,
+  supported: Array<string>,
+  fallback: string,
+): string uses alloc {
+  let supportedCanonical: Array<string> = []
+  for (const item of supported) {
+    pushUnique(mutable supportedCanonical, normalize(item))
+  }
+  for (const pref of preferred) {
+    for (const candidate of fallbackChain(pref, "")) {
+      if (Arrays.contains(supportedCanonical, candidate)) {
+        return candidate
+      }
+    }
+  }
+  return normalize(fallback)
+}
+
+test "normalize handles empty whitespace encoding modifier and casing" {
+  Test.eq(normalize(""), "")
+  Test.eq(normalize("   \t\n "), "")
+  Test.eq(normalize(".UTF-8"), "")
+  Test.eq(normalize("@euro"), "")
+  Test.eq(normalize("zh_CN.UTF-8"), "zh-CN")
+  Test.eq(normalize("zh_CN.utf8"), "zh-CN")
+  Test.eq(normalize("ZH_cn.utf-8@hans"), "zh-CN")
+  Test.eq(normalize("zh-hans-cn"), "zh-Hans-CN")
+  Test.eq(normalize("ZH_HANT_hk.UTF-8"), "zh-Hant-HK")
+  Test.eq(normalize("  en _ us  "), "en-US")
+  Test.eq(normalize("--en--gb--"), "en-GB")
+  Test.eq(normalize("es_419"), "es-419")
+  Test.eq(normalize("zh-yue"), "zh-yue")
+  Test.eq(normalize("de-DE-1996"), "de-DE-1996")
+}
+
+test "fallbackChain orders specificity chinese aliases and fallback" {
+  Test.eq(fallbackChain("zh_CN.UTF-8"), ["zh-CN", "zh-Hans", "zh", "en"])
+  Test.eq(fallbackChain("zh-SG"), ["zh-SG", "zh-Hans", "zh", "en"])
+  Test.eq(fallbackChain("zh-TW"), ["zh-TW", "zh-Hant", "zh", "en"])
+  Test.eq(fallbackChain("zh-HK"), ["zh-HK", "zh-Hant", "zh", "en"])
+  Test.eq(fallbackChain("zh-MO"), ["zh-MO", "zh-Hant", "zh", "en"])
+  Test.eq(fallbackChain("zh-Hans-CN"), ["zh-Hans-CN", "zh-Hans", "zh-CN", "zh", "en"])
+  Test.eq(fallbackChain("zh-Hant-TW"), ["zh-Hant-TW", "zh-Hant", "zh-TW", "zh", "en"])
+  Test.eq(fallbackChain("zh-Hans"), ["zh-Hans", "zh-CN", "zh-SG", "zh", "en"])
+  Test.eq(fallbackChain("zh-Hans-US"), [
+    "zh-Hans-US",
+    "zh-Hans",
+    "zh-US",
+    "zh-CN",
+    "zh-SG",
+    "zh",
+    "en",
+  ])
+  Test.eq(fallbackChain("zh-Hant"), ["zh-Hant", "zh-TW", "zh-HK", "zh-MO", "zh", "en"])
+  Test.eq(fallbackChain("en-US", "en"), ["en-US", "en"])
+  Test.eq(fallbackChain("zh-CN", "zh-Hans"), ["zh-CN", "zh-Hans", "zh"])
+  Test.eq(fallbackChain("zh-CN", ""), ["zh-CN", "zh-Hans", "zh"])
+  Test.eq(fallbackChain("", "en"), ["en"])
+  Test.eq(fallbackChain("", ""), [])
+}
+
+test "negotiate picks canonical match or normalized fallback" {
+  Test.eq(negotiate(["zh_CN.UTF-8"], ["zh-Hans", "en"], "en"), "zh-Hans")
+  Test.eq(negotiate(["zh-Hans"], ["zh-CN", "en"], "en"), "zh-CN")
+  Test.eq(negotiate(["zh-Hant-HK", "en-US"], ["zh-Hant", "en"], "en"), "zh-Hant")
+  Test.eq(negotiate(["zh-TW", "en-US"], ["zh-Hans", "en"], "en"), "en")
+  Test.eq(negotiate(["ja-JP"], ["zh-Hans", "en"], "en_US"), "en-US")
+  Test.eq(negotiate(["en-US"], ["en_US.UTF-8", "zh-Hans"], "en"), "en-US")
+  Test.eq(negotiate([], ["en"], "zh_CN"), "zh-CN")
+}

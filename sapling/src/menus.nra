@@ -28,6 +28,15 @@ export function header(ui: Scope, title: string): MenuItem uses alloc {
   return MenuItem { handle }
 }
 
+export function bindHeaderTitle(
+  ui: Scope,
+  menuItem: MenuItem,
+  escaping title: () => string uses alloc,
+) uses io, alloc {
+  const handle = menuItem.handle
+  Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
+}
+
 export function separator(ui: Scope): MenuItem uses alloc {
   const handle = Native.menuSeparatorCreate()
   Ui.onCleanup(ui, () => NativeApp.release(handle))

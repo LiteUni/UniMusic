@@ -2,6 +2,7 @@ import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Random from "std/random"
 import * as Test from "std/test"
+import * as AppI18n from "app/i18n"
 import * as Library from "app/library"
 import { PlayMode, Track } from "app/types"
 
@@ -80,13 +81,14 @@ export function cycleMode(mode: PlayMode): PlayMode {
   }
 }
 
-export function modeLabel(mode: PlayMode): string {
-  return match (mode) {
-    PlayMode.Sequential => "顺序播放"
-    PlayMode.RepeatAll => "列表循环"
-    PlayMode.RepeatOne => "单曲循环"
-    PlayMode.Shuffle => "随机播放"
+export function playModeLabel(mode: PlayMode, locale: string = "zh-Hans"): string uses alloc {
+  const key = match (mode) {
+    PlayMode.Sequential => "play_mode.sequential"
+    PlayMode.RepeatAll => "play_mode.repeat_all"
+    PlayMode.RepeatOne => "play_mode.repeat_one"
+    PlayMode.Shuffle => "play_mode.shuffle"
   }
+  return AppI18n.t(locale, key)
 }
 
 export function allPlayModes(): Array<PlayMode> uses alloc {
@@ -311,4 +313,16 @@ test "appendTrack, removeAt, moveTrack, and cycleMode maintain currentIndex clea
     Test.eq(modeFromMenuIndex(idx), Some(m))
   }
   assert(modeFromMenuIndex(99) is None)
+}
+
+test "playModeLabel returns localized labels for zh-Hans and en" {
+  Test.eq(playModeLabel(PlayMode.Sequential), "顺序播放")
+  Test.eq(playModeLabel(PlayMode.RepeatAll), "列表循环")
+  Test.eq(playModeLabel(PlayMode.RepeatOne), "单曲循环")
+  Test.eq(playModeLabel(PlayMode.Shuffle), "随机播放")
+
+  Test.eq(playModeLabel(PlayMode.Sequential, locale: "en"), "Sequential")
+  Test.eq(playModeLabel(PlayMode.RepeatAll, locale: "en"), "Repeat All")
+  Test.eq(playModeLabel(PlayMode.RepeatOne, locale: "en"), "Repeat One")
+  Test.eq(playModeLabel(PlayMode.Shuffle, locale: "en"), "Shuffle")
 }

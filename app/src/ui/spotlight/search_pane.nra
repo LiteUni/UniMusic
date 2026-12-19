@@ -3,6 +3,7 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Maps from "std/map"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Library from "app/library"
 import * as Transport from "app/player/transport"
 import * as SectionPane from "app/ui/components/section_pane"
@@ -115,7 +116,10 @@ export function buildSearchPane(
     },
     onDoubleClick: (track) => Transport.playTrack(search.app, track, search.results()),
     loadMoreVisible: Some(() => search.hasMore() || search.loadingMore()),
-    loadMoreTitle: Some(() => search.loadingMore() ? "正在加载下一页…" : "加载更多结果"),
+    loadMoreTitle: Some(() => I18n.t(
+      search.app.tr,
+      search.loadingMore() ? "spotlight.loading_next" : "spotlight.load_more_results",
+    )),
     onLoadMore: Some(search.loadMoreSearch),
   )
 
@@ -124,13 +128,13 @@ export function buildSearchPane(
       return ""
     }
     if (search.pendingCount() > 0) {
-      return "正在搜索..."
+      return I18n.t(search.app.tr, "spotlight.searching")
     }
     if (search.errorText() != "") {
       return search.errorText()
     }
     if (Str.trim(search.query()) != "") {
-      return "没有找到相关歌曲"
+      return I18n.t(search.app.tr, "spotlight.no_results")
     }
     return ""
   })
@@ -149,7 +153,10 @@ export function buildSearchPane(
         },
         message: statusText,
         tooltip: search.rawErrorDetail,
-        actionTitle: () => search.noPluginsError() ? "打开设置" : "重试",
+        actionTitle: () => I18n.t(
+          search.app.tr,
+          search.noPluginsError() ? "common.open_settings" : "common.retry",
+        ),
         actionHidden: () => search.errorText() == "" || search.pendingCount() > 0,
         onAction: () => {
           if (search.noPluginsError()) {

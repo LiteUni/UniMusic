@@ -1,6 +1,7 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as I18n from "i18n"
 import * as Format from "app/format"
 import * as Queue from "app/player/queue"
 import * as State from "app/player/state"
@@ -97,8 +98,20 @@ export function buildMiniBar(
         barScope,
         value: () => {
           if (st.playback.currentTrack() is Some(track)) {
+            const loc = st.locale()
+            const artist = Format.displayArtist(track.artist, locale: loc)
             const fb = st.playback.fallbackPlatform()
-            return fb != "" ? `换源 ${fb} · ${track.artist}` : track.artist
+            if (fb != "") {
+              return I18n.t(
+                st.tr,
+                "player.fallback_subtitle",
+                [
+                  I18n.param("platform", Format.displayPlatform(fb, locale: loc)),
+                  I18n.param("artist", artist),
+                ],
+              )
+            }
+            return artist
           }
           return ""
         },
@@ -118,7 +131,7 @@ export function buildMiniBar(
         barScope,
         st,
         st.playback.currentTrack,
-        tooltipText: "下载当前歌曲",
+        tooltip: Some(I18n.lazy(copy(st.tr), "player.download_current_tooltip")),
       )
       const trackActions = Layout.hstack(
         barScope,
@@ -141,7 +154,7 @@ export function buildMiniBar(
         onClick: () => Transport.prev(st),
         size: 32.0,
       )
-      Modifiers.setTooltip(prevBtn, "上一首")
+      Modifiers.bindTooltip(barScope, prevBtn, I18n.lazy(copy(st.tr), "player.prev_tooltip"))
 
       const playBtn = Glass.glassIconButton(
         barScope,
@@ -156,7 +169,7 @@ export function buildMiniBar(
           ? 0.0
           : 1.0
       ))
-      Modifiers.setTooltip(playBtn, "播放 / 暂停")
+      Modifiers.bindTooltip(barScope, playBtn, I18n.lazy(copy(st.tr), "player.play_pause_tooltip"))
 
       const nextBtn = Glass.glassIconButton(
         barScope,
@@ -164,7 +177,7 @@ export function buildMiniBar(
         onClick: () => Transport.next(st, true),
         size: 32.0,
       )
-      Modifiers.setTooltip(nextBtn, "下一首")
+      Modifiers.bindTooltip(barScope, nextBtn, I18n.lazy(copy(st.tr), "player.next_tooltip"))
 
       const centerZone = Layout.vstack(
         barScope,
@@ -205,13 +218,13 @@ export function buildMiniBar(
         barScope,
         title: () => {
           if (activePlatform() == LOCAL_PLATFORM) {
-            return "本地"
+            return I18n.t(st.tr, "quality.local")
           }
           const activeQ = st.playback.activeQuality()
           if (activeQ != "") {
-            return Quality.shortQualityLabel(activeQ)
+            return Quality.shortQualityLabel(activeQ, locale: st.locale())
           }
-          return "音质"
+          return I18n.t(st.tr, "quality.short_fallback")
         },
         active: () => st.playback.tempQualityOverride() is Some,
         onClick: () => {
@@ -221,19 +234,27 @@ export function buildMiniBar(
           }
           const avail = Quality.pluginSupportedQualities(st.plugins.list(), plat)
           if (Arrays.length(avail) == 0) {
-            State.showNotice(st, "该音源未声明可选音质档位")
+            State.showNotice(st, I18n.t(st.tr, "player.no_declared_qualities"))
             return
           }
+          const loc = st.locale()
           const defaultQ = Quality.resolveTrackQuality(
             st.library.settings(),
             st.plugins.list(),
             plat,
           )
-          let items = [`跟随音源设置 (${Quality.qualityLabel(defaultQ)})`, "-"]
+          let items = [
+            I18n.t(
+              st.tr,
+              "player.follow_source_quality",
+              [I18n.param("quality", Quality.qualityLabel(defaultQ, locale: loc))],
+            ),
+            "-",
+          ]
           let checked = 0
           const curOverride = st.playback.tempQualityOverride()
           for (const #[i, q] of Arrays.entries(avail)) {
-            Arrays.push(mutable items, Quality.qualityLabel(q))
+            Arrays.push(mutable items, Quality.qualityLabel(q, locale: loc))
             if (curOverride is Some(overQ)) {
               if (Quality.normalizeQuality(overQ) == q) {
                 checked = i + 2
@@ -246,12 +267,12 @@ export function buildMiniBar(
         },
       )
       Cells.set(qualityPillRef, Some(copy(qualityPill)))
-      Modifiers.setTooltip(qualityPill, "临时切换当前歌曲音质")
+      Modifiers.bindTooltip(barScope, qualityPill, I18n.lazy(copy(st.tr), "player.quality_tooltip"))
 
       const modeBtn = ViewsComponents.glassMenuIconButton(
         barScope,
         symbol: () => TrackActions.playModeSymbol(st.playback.queue().mode),
-        items: () => TrackActions.playModeMenuItems(),
+        items: () => TrackActions.playModeMenuItems(st.locale()),
         checkedIndex: Some(() => Queue.modeMenuIndex(st.playback.queue().mode)),
         onSelect: (idx) => TrackActions.selectPlayModeAt(st, idx),
         size: 28.0,
@@ -262,7 +283,7 @@ export function buildMiniBar(
           ? ColorRole.Secondary
           : ColorRole.Accent
       ))
-      Modifiers.setTooltip(modeBtn, "选择播放模式")
+      Modifiers.bindTooltip(barScope, modeBtn, I18n.lazy(copy(st.tr), "player.play_mode_tooltip"))
 
       const muteBtn = Glass.glassIconButton(
         barScope,
@@ -270,7 +291,7 @@ export function buildMiniBar(
         onClick: () => Transport.toggleMute(st),
         size: 28.0,
       )
-      Modifiers.setTooltip(muteBtn, "静音 / 取消静音")
+      Modifiers.bindTooltip(barScope, muteBtn, I18n.lazy(copy(st.tr), "player.mute_tooltip"))
 
       const volumeScrubber = Glass.scrubber(
         barScope,
@@ -278,7 +299,11 @@ export function buildMiniBar(
         onChange: (frac) => Transport.setVolume(st, frac),
       )
       Modifiers.setSize(volumeScrubber, width: 54.0)
-      Modifiers.setTooltip(volumeScrubber, "调节音量")
+      Modifiers.bindTooltip(
+        barScope,
+        volumeScrubber,
+        I18n.lazy(copy(st.tr), "player.volume_tooltip"),
+      )
 
       const volumeGroup = Layout.hstack(
         barScope,
@@ -298,7 +323,7 @@ export function buildMiniBar(
           ? ColorRole.Accent
           : ColorRole.Secondary
       ))
-      Modifiers.setTooltip(queueBtn, "展开 / 收起播放列表")
+      Modifiers.bindTooltip(barScope, queueBtn, I18n.lazy(copy(st.tr), "player.queue_tooltip"))
 
       const rightZone = Layout.hstack(
         barScope,

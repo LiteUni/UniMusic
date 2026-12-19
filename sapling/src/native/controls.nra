@@ -41,6 +41,8 @@ extern {
   function spl_shortcut_recorder_create(prompt: Ptr<u8>, handler: u64): int
   @extern("SPLShortcutRecorderSetDisplay")
   function spl_shortcut_recorder_set_display(handle: int, text: Ptr<u8>)
+  @extern("SPLShortcutRecorderSetPrompt")
+  function spl_shortcut_recorder_set_prompt(handle: int, prompt: Ptr<u8>)
   @extern("SPLSearchFieldCreate")
   function spl_search_field_create(
     placeholder: Ptr<u8>,
@@ -61,6 +63,8 @@ extern {
   ): int
   @extern("SPLTextFieldSetText")
   function spl_text_field_set_text(handle: int, text: Ptr<u8>)
+  @extern("SPLTextFieldSetPlaceholder")
+  function spl_text_field_set_placeholder(handle: int, placeholder: Ptr<u8>)
   @extern("SPLToggleCreate")
   function spl_toggle_create(initial: bool, handler: u64): int
   @extern("SPLToggleSetState")
@@ -221,6 +225,14 @@ export function shortcutRecorderSetDisplay(handle: int, text: string) {
 }
 
 @trusted
+export function shortcutRecorderSetPrompt(handle: int, prompt: string) {
+  const cPrompt = Ffi.cstrOrEmpty(prompt)
+  unsafe {
+    spl_shortcut_recorder_set_prompt(handle, CStrings.pointer(cPrompt))
+  }
+}
+
+@trusted
 export function searchFieldCreate(
   placeholder: string,
   fontSize: f64,
@@ -282,6 +294,14 @@ export function textFieldSetText(handle: int, text: string) {
   const cText = Ffi.cstrOrEmpty(text)
   unsafe {
     spl_text_field_set_text(handle, CStrings.pointer(cText))
+  }
+}
+
+@trusted
+export function textFieldSetPlaceholder(handle: int, placeholder: string) {
+  const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
+  unsafe {
+    spl_text_field_set_placeholder(handle, CStrings.pointer(cPlaceholder))
   }
 }
 

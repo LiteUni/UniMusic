@@ -18,6 +18,7 @@ void UNIStatusLyricViewUpdate(int64_t handle, int32_t lineIndex, const char *tex
 
 const char *UNIDataDir(void);
 const char *UNIDefaultMusicDir(void);
+const char *UNISystemLocale(void);
 bool UNILaunchAtLoginGet(void);
 bool UNILaunchAtLoginSet(bool enabled);
 

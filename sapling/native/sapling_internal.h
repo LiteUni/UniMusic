@@ -120,9 +120,11 @@ bool SPLPanelIsVisible(int64_t panelHandle);
 int64_t SPLWindowCreate(const char *title, double width, double height, bool resizable,
                         uint64_t closeHandler);
 void SPLWindowSetContent(int64_t winHandle, int64_t viewHandle);
+void SPLWindowSetTitle(int64_t winHandle, const char *title);
 int64_t SPLWindowCreateSettings(const char *title, double width, double height);
 void SPLWindowAddTab(int64_t winHandle, const char *title, const char *symbolName,
                      int64_t viewHandle);
+void SPLSettingsWindowSetTabTitle(int64_t winHandle, int32_t tabIndex, const char *title);
 void SPLWindowShow(int64_t winHandle);
 void SPLWindowHide(int64_t winHandle);
 
@@ -152,6 +154,7 @@ void SPLButtonSetEnabled(int64_t handle, bool enabled);
 
 int64_t SPLShortcutRecorderCreate(const char *prompt, uint64_t handler);
 void SPLShortcutRecorderSetDisplay(int64_t handle, const char *text);
+void SPLShortcutRecorderSetPrompt(int64_t handle, const char *prompt);
 
 int64_t SPLSearchFieldCreate(const char *placeholder, double fontSize, uint64_t changeHandler,
                              uint64_t commandHandler);
@@ -161,6 +164,7 @@ void SPLSearchFieldSetPlaceholder(int64_t handle, const char *placeholder);
 int64_t SPLTextFieldCreate(const char *placeholder, const char *initial, uint64_t changeHandler,
                            uint64_t commitHandler);
 void SPLTextFieldSetText(int64_t handle, const char *text);
+void SPLTextFieldSetPlaceholder(int64_t handle, const char *placeholder);
 
 int64_t SPLToggleCreate(bool initial, uint64_t handler);
 void SPLToggleSetState(int64_t handle, bool on);

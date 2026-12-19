@@ -1,5 +1,6 @@
 import * as Arrays from "std/array"
 import * as Test from "std/test"
+import * as AppI18n from "app/i18n"
 import { AppSettings, PluginInfo } from "app/types"
 
 const QUALITY_LADDER = [
@@ -36,104 +37,57 @@ export function normalizeQuality(quality: string): string {
   return quality
 }
 
-export function qualityLabel(quality: string): string {
+function qualityLabelKey(norm: string): Option<string> {
+  return match (norm) {
+    "32k" => Some("quality.32k")
+    "64k" => Some("quality.64k")
+    "96k" => Some("quality.96k")
+    "128k" => Some("quality.128k")
+    "192k" => Some("quality.192k")
+    "256k" => Some("quality.256k")
+    "320k" => Some("quality.320k")
+    "flac" => Some("quality.flac")
+    "flac24bit" => Some("quality.flac24bit")
+    "hires" => Some("quality.hires")
+    "vinyl" => Some("quality.vinyl")
+    "dolby" => Some("quality.dolby")
+    "atmos" => Some("quality.atmos")
+    "atmos_plus" => Some("quality.atmos_plus")
+    "master" => Some("quality.master")
+    _ => None
+  }
+}
+
+export function qualityLabel(quality: string, locale: string = "zh-Hans"): string uses alloc {
   const norm = normalizeQuality(quality)
-  if (norm == "32k") {
-    return "流畅 32K"
-  }
-  if (norm == "64k") {
-    return "流畅 64K"
-  }
-  if (norm == "96k") {
-    return "流畅 96K"
-  }
-  if (norm == "128k") {
-    return "标准 128K"
-  }
-  if (norm == "192k") {
-    return "中等 192K"
-  }
-  if (norm == "256k") {
-    return "高品 256K"
-  }
-  if (norm == "320k") {
-    return "高清 320K"
-  }
-  if (norm == "flac") {
-    return "无损 FLAC"
-  }
-  if (norm == "flac24bit") {
-    return "超清 24bit"
-  }
-  if (norm == "hires") {
-    return "高解析 Hi-Res"
-  }
-  if (norm == "vinyl") {
-    return "黑胶 Vinyl"
-  }
-  if (norm == "dolby") {
-    return "空间音频 Dolby"
-  }
-  if (norm == "atmos") {
-    return "空间音频 Atmos"
-  }
-  if (norm == "atmos_plus") {
-    return "空间音频 Atmos 2.0"
-  }
-  if (norm == "master") {
-    return "臻品母带 Master"
+  if (qualityLabelKey(norm) is Some(key)) {
+    return AppI18n.t(locale, key)
   }
   return norm
 }
 
-export function shortQualityLabel(quality: string): string {
+export function shortQualityLabel(quality: string, locale: string = "zh-Hans"): string uses alloc {
   const norm = normalizeQuality(quality)
-  if (norm == "32k") {
-    return "32K"
+  return match (norm) {
+    "32k" => "32K"
+    "64k" => "64K"
+    "96k" => "96K"
+    "128k" => "128K"
+    "192k" => "192K"
+    "256k" => "256K"
+    "320k" => "320K"
+    "flac" => "FLAC"
+    "flac24bit" => "24bit"
+    "hires" => "Hi-Res"
+    "vinyl" => "Vinyl"
+    "dolby" => "Dolby"
+    "atmos" => "Atmos"
+    "atmos_plus" => "Atmos+"
+    "master" => AppI18n.t(locale, "quality.short_master")
+    "本地" => AppI18n.t(locale, "quality.local")
+    "" => AppI18n.t(locale, "quality.short_fallback")
+    _ => norm
   }
-  if (norm == "64k") {
-    return "64K"
-  }
-  if (norm == "96k") {
-    return "96K"
-  }
-  if (norm == "128k") {
-    return "128K"
-  }
-  if (norm == "192k") {
-    return "192K"
-  }
-  if (norm == "256k") {
-    return "256K"
-  }
-  if (norm == "320k") {
-    return "320K"
-  }
-  if (norm == "flac") {
-    return "FLAC"
-  }
-  if (norm == "flac24bit") {
-    return "24bit"
-  }
-  if (norm == "hires") {
-    return "Hi-Res"
-  }
-  if (norm == "vinyl") {
-    return "Vinyl"
-  }
-  if (norm == "dolby") {
-    return "Dolby"
-  }
-  if (norm == "atmos") {
-    return "Atmos"
-  }
-  if (norm == "atmos_plus") {
-    return "Atmos+"
-  }
-  if (norm == "master") {
-    return "母带"
-  }
-  return norm == "" ? "音质" : norm
 }
 
 export function pluginSupportedQualities(
@@ -333,4 +287,34 @@ test "resolveActualQuality prefers non-empty reported quality and normalizes ali
   Test.eq(resolveActualQuality(Some("standard"), "master"), "320k")
   Test.eq(resolveActualQuality(Some(""), "high"), "flac")
   Test.eq(resolveActualQuality(None, "high"), "flac")
+}
+
+test "qualityLabel and shortQualityLabel localize all tiers for zh-Hans and en" {
+  Test.eq(qualityLabel("32k"), "流畅 32K")
+  Test.eq(qualityLabel("standard"), "高清 320K")
+  Test.eq(qualityLabel("master"), "臻品母带 Master")
+  Test.eq(shortQualityLabel("master"), "母带")
+  Test.eq(shortQualityLabel(""), "音质")
+
+  Test.eq(qualityLabel("32k", "en"), "32K Smooth")
+  Test.eq(qualityLabel("64k", "en"), "64K Smooth")
+  Test.eq(qualityLabel("96k", "en"), "96K Smooth")
+  Test.eq(qualityLabel("low", "en"), "128K Standard")
+  Test.eq(qualityLabel("192k", "en"), "192K Medium")
+  Test.eq(qualityLabel("256k", "en"), "256K HQ")
+  Test.eq(qualityLabel("standard", "en"), "320K High")
+  Test.eq(qualityLabel("high", "en"), "Lossless FLAC")
+  Test.eq(qualityLabel("super", "en"), "24-bit FLAC")
+  Test.eq(qualityLabel("hires", "en"), "Hi-Res")
+  Test.eq(qualityLabel("vinyl", "en"), "Vinyl")
+  Test.eq(qualityLabel("dolby", "en"), "Dolby Audio")
+  Test.eq(qualityLabel("atmos", "en"), "Dolby Atmos")
+  Test.eq(qualityLabel("atmos_plus", "en"), "Dolby Atmos 2.0")
+  Test.eq(qualityLabel("master", "en"), "Master")
+  Test.eq(qualityLabel("custom", "en"), "custom")
+
+  Test.eq(shortQualityLabel("flac24bit", "en"), "24bit")
+  Test.eq(shortQualityLabel("master", "en"), "Master")
+  Test.eq(shortQualityLabel("本地", "en"), "Local")
+  Test.eq(shortQualityLabel("", "en"), "Quality")
 }

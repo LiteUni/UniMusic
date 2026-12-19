@@ -1,6 +1,7 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
+import * as I18n from "i18n"
 import * as Transport from "app/player/transport"
 import { SearchState } from "app/ui/spotlight/search_state"
 import { Accessor, Scope } from "sapling/ui"
@@ -32,7 +33,7 @@ export function buildTopBar(
 
   const searchInput = Controls.searchField(
     ui,
-    placeholder: "搜索歌曲、歌手或专辑...",
+    placeholder: I18n.t(search.app.tr, "spotlight.search_placeholder"),
     fontSize: 19.0,
     onChange: (raw) => (search.scheduleSearch)(raw, activeMode() == 0),
     onCommand: (cmd) => {
@@ -74,30 +75,24 @@ export function buildTopBar(
     Controls.setSearchText(searchInput, search.query())
   }
   Controls.setSearchPlaceholder(ui, searchInput, () => {
-    const m = activeMode()
-    if (m == 1) {
-      return "筛选榜单或歌曲..."
+    const key = match (activeMode()) {
+      1 => "spotlight.filter_charts_placeholder"
+      2 => "spotlight.filter_library_placeholder"
+      3 => "spotlight.filter_playlists_placeholder"
+      _ => "spotlight.search_placeholder"
     }
-    if (m == 2) {
-      return "筛选本地、收藏或最近播放..."
-    }
-    if (m == 3) {
-      return "筛选歌单或歌单内曲目..."
-    }
-    return "搜索歌曲、歌手或专辑..."
+    return I18n.t(search.app.tr, key)
   })
 
   const scopePill = Glass.glassPill(
     ui,
     title: () => {
-      const m = activeMode()
-      if (m == 1) {
-        return "榜单 ×"
+      const key = match (activeMode()) {
+        1 => "spotlight.pill_charts"
+        2 => "spotlight.pill_library"
+        _ => "spotlight.pill_playlists"
       }
-      if (m == 2) {
-        return "音乐库 ×"
-      }
-      return "歌单 ×"
+      return I18n.t(search.app.tr, key)
     },
     active: () => true,
     onClick: () => onSwitchMode(0),
@@ -121,7 +116,11 @@ export function buildTopBar(
     size: 24.0,
   )
   Glass.setGlassButtonTint(ui, clearQueryBtn, () => ColorRole.Secondary)
-  Modifiers.setTooltip(clearQueryBtn, "清空输入")
+  Modifiers.bindTooltip(
+    ui,
+    clearQueryBtn,
+    I18n.lazy(copy(search.app.tr), "spotlight.clear_input_tooltip"),
+  )
   const clearQueryReveal = Glass.fadeReveal(ui, clearQueryBtn, () => search.query() != "")
 
   const searchCapsuleInner = Layout.hstack(
@@ -146,7 +145,7 @@ export function buildTopBar(
     onClick: () => onSwitchMode(activeMode() == 1 ? 0 : 1),
     size: 48.0,
   )
-  Modifiers.setTooltip(chartsOrb, "榜单 (⌘1)")
+  Modifiers.bindTooltip(ui, chartsOrb, I18n.lazy(copy(search.app.tr), "spotlight.charts_tooltip"))
   Modifiers.setPanelEntranceOrder(chartsOrb, 0)
 
   const libOrb = Glass.glassOrb(
@@ -156,7 +155,7 @@ export function buildTopBar(
     onClick: () => onSwitchMode(activeMode() == 2 ? 0 : 2),
     size: 48.0,
   )
-  Modifiers.setTooltip(libOrb, "音乐库 (⌘2)")
+  Modifiers.bindTooltip(ui, libOrb, I18n.lazy(copy(search.app.tr), "spotlight.library_tooltip"))
   Modifiers.setPanelEntranceOrder(libOrb, 1)
 
   const playlistsOrb = Glass.glassOrb(
@@ -166,7 +165,11 @@ export function buildTopBar(
     onClick: () => onSwitchMode(activeMode() == 3 ? 0 : 3),
     size: 48.0,
   )
-  Modifiers.setTooltip(playlistsOrb, "歌单 (⌘3)")
+  Modifiers.bindTooltip(
+    ui,
+    playlistsOrb,
+    I18n.lazy(copy(search.app.tr), "spotlight.playlists_tooltip"),
+  )
   Modifiers.setPanelEntranceOrder(playlistsOrb, 2)
 
   const settingsOrb = Glass.glassOrb(
@@ -176,7 +179,11 @@ export function buildTopBar(
     onClick: onOpenSettings,
     size: 48.0,
   )
-  Modifiers.setTooltip(settingsOrb, "设置 (⌘,)")
+  Modifiers.bindTooltip(
+    ui,
+    settingsOrb,
+    I18n.lazy(copy(search.app.tr), "spotlight.settings_tooltip"),
+  )
   Modifiers.setPanelEntranceOrder(settingsOrb, 3)
 
   const view = Layout.hstack(

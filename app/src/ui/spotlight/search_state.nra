@@ -2,8 +2,8 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Str from "std/string"
-import * as Int from "std/int"
 import * as Test from "std/test"
+import * as I18n from "i18n"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
@@ -112,6 +112,14 @@ function applyChunkUpdate(
   return addedCount
 }
 
+enum SearchError derives Equatable {
+  NoError
+  NoPlugins
+  Single(raw: string)
+  AllFailed(rawBody: string)
+  Partial(failCount: int, rawBody: string)
+}
+
 export struct SearchState {
   app: AppState
   query: Accessor<string>
@@ -151,9 +159,29 @@ export function createSearchState(
   const #[pendingCount, setPendingCount] = Ui.signal(ui, 0)
   const #[loadingMore, setLoadingMore] = Ui.signal(ui, false)
   const #[hasMore, setHasMore] = Ui.signal(ui, false)
-  const #[errorText, setErrorText] = Ui.signal(ui, "")
+  const #[searchError, setSearchError] = Ui.signal(ui, SearchError.NoError)
   const #[rawErrorDetail, setRawErrorDetail] = Ui.signal(ui, "")
-  const #[noPluginsError, setNoPluginsError] = Ui.signal(ui, false)
+  const stErr = copy(app)
+  const noPluginsError = Ui.memo(ui, (): bool => searchError() is SearchError.NoPlugins)
+  const errorText = Ui.memo(ui, (): string => {
+    const loc = stErr.locale()
+    return match (searchError()) {
+      SearchError.NoError => ""
+      SearchError.NoPlugins => I18n.t(stErr.tr, "spotlight.no_plugins")
+      SearchError.Single(raw) => Errors.formatUserError(raw, "", loc)
+      SearchError.AllFailed(rawBody) => I18n.t(
+        stErr.tr,
+        "spotlight.all_sources_failed",
+        [I18n.param("error", Errors.formatUserError(rawBody, "", loc))],
+      )
+      SearchError.Partial(failCount, rawBody) => I18n.tn(
+        stErr.tr,
+        "spotlight.no_results_partial_error",
+        failCount,
+        [I18n.param("error", Errors.formatUserError(rawBody, "", loc))],
+      )
+    }
+  })
 
   const searchSeq: Cell<int> = Cells.create(0)
   const searchPage: Cell<int> = Cells.create(1)
@@ -169,7 +197,7 @@ export function createSearchState(
 
   const stTabs = copy(app)
   const tabLabels = Ui.memo(ui, (): Array<string> => {
-    let labels = ["全部"]
+    let labels = [I18n.t(stTabs.tr, "common.all")]
     for (const plugin of stTabs.plugins.list()) {
       if (plugin.enabled) {
         Arrays.push(mutable labels, plugin.platform)
@@ -197,7 +225,7 @@ export function createSearchState(
     setPendingCount(0)
     setLoadingMore(false)
     setHasMore(false)
-    setErrorText("")
+    setSearchError(SearchError.NoError)
     setResults([])
     setSelectedIndex(0)
   }
@@ -225,9 +253,8 @@ export function createSearchState(
     Cells.set(failedErrors, resetErrs)
     setResults([])
     setSelectedIndex(0)
-    setErrorText("")
+    setSearchError(SearchError.NoError)
     setRawErrorDetail("")
-    setNoPluginsError(false)
     setHasMore(false)
     setLoadingMore(false)
     resetScrollView()
@@ -235,8 +262,7 @@ export function createSearchState(
     if (expected <= 0) {
       Ui.resetSlot(searchSlot)
       setPendingCount(0)
-      setNoPluginsError(true)
-      setErrorText("没有已启用的音源插件，请先前往设置安装或启用")
+      setSearchError(SearchError.NoPlugins)
       return
     }
     setPendingCount(expected)
@@ -261,7 +287,7 @@ export function createSearchState(
               const merged = mergeChunksByPluginOrder(activePlatforms, Cells.get(chunksByPlatform))
               setResults(merged)
               if (Arrays.length(merged) > 0) {
-                setErrorText("")
+                setSearchError(SearchError.NoError)
                 setRawErrorDetail("")
                 if (selectedIndex() >= Arrays.length(merged)) {
                   setSelectedIndex(0)
@@ -286,14 +312,13 @@ export function createSearchState(
               }
               setRawErrorDetail(Str.join(rawSummaries, "\n"))
               if (target != "*") {
-                setErrorText(Errors.formatUserError(errs[0], ""))
+                setSearchError(SearchError.Single(errs[0]))
               } else {
                 const #[_p, body] = Errors.stripPlatformTag(errs[0])
-                const firstReason = Errors.formatUserError(body, "")
-                setErrorText(
+                setSearchError(
                   failCount >= expected
-                    ? `全部音源请求失败：${firstReason}`
-                    : `没有找到相关歌曲（${Int.toString(failCount)} 个音源请求失败：${firstReason}）`,
+                    ? SearchError.AllFailed(body)
+                    : SearchError.Partial(failCount, body),
                 )
               }
             }
@@ -354,7 +379,10 @@ export function createSearchState(
               }
               Err(msg) => {
                 if (Cells.get(firstLoadMoreErr) == "") {
-                  Cells.set(firstLoadMoreErr, Errors.formatUserError(msg, plat))
+                  Cells.set(
+                    firstLoadMoreErr,
+                    Errors.formatUserError(msg, plat, locale: stCb.locale()),
+                  )
                 }
               }
             }

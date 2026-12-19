@@ -1,3 +1,5 @@
+import * as Format from "app/format"
+import * as I18n from "i18n"
 import { AppState } from "app/player/state"
 import * as Transport from "app/player/transport"
 import { Track } from "app/types"
@@ -33,7 +35,7 @@ export function renderTrackRow(
     onClick: () => Transport.playNext(st, trackAcc()),
     size: 28.0,
   )
-  Modifiers.setTooltip(nextBtn, "下一首播放 (⌘↩)")
+  Modifiers.bindTooltip(rowScope, nextBtn, I18n.lazy(copy(st.tr), "track.play_next_tooltip"))
 
   const appendBtn = Glass.glassIconButton(
     rowScope,
@@ -41,7 +43,7 @@ export function renderTrackRow(
     onClick: () => Transport.appendToQueue(st, trackAcc()),
     size: 28.0,
   )
-  Modifiers.setTooltip(appendBtn, "加入播放列表末尾")
+  Modifiers.bindTooltip(rowScope, appendBtn, I18n.lazy(copy(st.tr), "track.append_queue_tooltip"))
 
   const plBtn = TrackActions.playlistMenuButton(rowScope, st, trackAcc)
   const dlBtn = TrackActions.downloadIconButton(rowScope, st, currentOpt)
@@ -53,7 +55,7 @@ export function renderTrackRow(
     size: 28.0,
   )
   Modifiers.setHidden(rowScope, rmBtn, () => !canRemove)
-  Modifiers.setTooltip(rmBtn, "从当前列表移除")
+  Modifiers.bindTooltip(rowScope, rmBtn, I18n.lazy(copy(st.tr), "track.remove_tooltip"))
 
   const actionsBar = Layout.hstack(
     rowScope,
@@ -65,7 +67,7 @@ export function renderTrackRow(
 
   const sourceBadge = Controls.text(
     rowScope,
-    value: () => trackAcc().platform,
+    value: () => Format.displayPlatform(trackAcc().platform, locale: st.locale()),
     font: FontStyle.Regular,
     size: 11.5,
     color: ColorRole.Tertiary,
@@ -81,7 +83,8 @@ export function renderTrackRow(
     title: () => trackAcc().title,
     subtitle: () => {
       const t = trackAcc()
-      return t.album != "" ? `${t.artist} · ${t.album}` : t.artist
+      const artist = Format.displayArtist(t.artist, locale: st.locale())
+      return t.album != "" ? `${artist} · ${t.album}` : artist
     },
     trailing: [actionsReveal, sourceBadge],
     rowHeight: ROW_HEIGHT,

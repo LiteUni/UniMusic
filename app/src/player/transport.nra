@@ -17,6 +17,7 @@ import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
 import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
 import * as Ui from "sapling/ui"
+import * as I18n from "i18n"
 
 function nextRandomSeed(): int uses io {
   let rng = Random.fromSystem()
@@ -54,9 +55,10 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
 
   if (track.platform == LOCAL_PLATFORM) {
     if (!Fs.exists(track.id)) {
-      handleTrackFailure(state, false, "本地文件不存在或已被移动")
+      handleTrackFailure(state, false, I18n.t(state.tr, "player.local_missing"))
       return
     }
+    // Sentinel token matched by Quality.shortQualityLabel
     state.playback.setActiveQuality("本地")
     Native.playerPlayUrl(track.id, "", "")
     if (track.raw == "unhydrated") {
@@ -87,16 +89,21 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
       if (Cells.get(stMedia.playback.requestSeq) != mySeq) {
         return
       }
+      const loc = stMedia.locale()
       if (res is Ok(Some(source))) {
         const ua = match (source.userAgent) { Some(text) => text, None => "" }
         const actualQ = Quality.resolveActualQuality(source.quality, quality)
         stMedia.playback.setActiveQuality(actualQ)
         if (actualQ != Quality.normalizeQuality(quality)) {
-          State.showNotice(stMedia, `目标音质不可用，已自动降级至 ${Quality.qualityLabel(actualQ)}`)
+          const qLabel = Quality.qualityLabel(actualQ, locale: loc)
+          State.showNotice(
+            stMedia,
+            I18n.t(stMedia.tr, "player.quality_fallback", [I18n.param("quality", qLabel)]),
+          )
         }
         Native.playerPlayUrl(source.url, source.headersJson, ua)
       } else {
-        const reason = match (res) { Err(msg) => Errors.formatUserError(msg), _ => "" }
+        const reason = match (res) { Err(msg) => Errors.formatUserError(msg, locale: loc), _ => "" }
         if (!Cells.get(stMedia.playback.fallbackAttempted)) {
           const stExhaust = copy(stMedia)
           Fallback.tryCrossSourceFallback(stMedia, track, mySeq, reason, (
@@ -108,6 +115,19 @@ function playAtIndex(state: AppState, index: int, resetFailed: bool) uses io, al
       }
     },
   )
+}
+
+function failureNotice(
+  tr: I18n.Translator,
+  title: string,
+  reason: string,
+  withReasonKey: string,
+  withoutReasonKey: string,
+): string uses alloc {
+  if (reason != "") {
+    return I18n.t(tr, withReasonKey, [I18n.param("title", title), I18n.param("reason", reason)])
+  }
+  return I18n.t(tr, withoutReasonKey, [I18n.param("title", title)])
 }
 
 export function handleTrackFailure(
@@ -140,12 +160,21 @@ export function handleTrackFailure(
     mode: q.mode,
     failedCount: nextFailed,
   })
-  const stopNotice = reason != "" ? `「${failedTitle}」无法播放：${reason}` : `「${failedTitle}」音源暂不可用`
+  const stopNotice = failureNotice(
+    state.tr,
+    failedTitle,
+    reason,
+    "player.cannot_play",
+    "player.source_unavailable",
+  )
   if (nextFailed >= total) {
     Native.playerStop()
     state.playback.setPlaying(false)
     State.syncNowPlaying(state)
-    State.showNotice(state, (total == 1 && failedTitle != "") ? stopNotice : "当前列表中的歌曲均暂时无法播放")
+    State.showNotice(
+      state,
+      (total == 1 && failedTitle != "") ? stopNotice : I18n.t(state.tr, "player.all_failed"),
+    )
     return
   }
   if (nextFailed == 1 && failedTitle != "") {
@@ -155,7 +184,13 @@ export function handleTrackFailure(
     if (advancesNext) {
       State.showNotice(
         state,
-        reason != "" ? `「${failedTitle}」${reason}，已跳至下一首` : `「${failedTitle}」音源不可用，已跳至下一首`,
+        failureNotice(
+          state.tr,
+          failedTitle,
+          reason,
+          "player.skipped_with_reason",
+          "player.skipped_unavailable",
+        ),
       )
     } else {
       State.showNotice(state, stopNotice)
@@ -208,7 +243,10 @@ export function playNext(state: AppState, track: Track) uses io, alloc {
     mode: q.mode,
     failedCount: q.failedCount,
   })
-  State.showNotice(state, `下一首播放：${track.title}`)
+  State.showNotice(
+    state,
+    I18n.t(state.tr, "player.play_next_notice", [I18n.param("title", track.title)]),
+  )
 }
 
 export function appendToQueue(state: AppState, track: Track) uses io, alloc {
@@ -218,7 +256,10 @@ export function appendToQueue(state: AppState, track: Track) uses io, alloc {
     return
   }
   state.playback.setQueue(Queue.appendTrack(q, track))
-  State.showNotice(state, `已加入播放列表：${track.title}`)
+  State.showNotice(
+    state,
+    I18n.t(state.tr, "player.added_queue_notice", [I18n.param("title", track.title)]),
+  )
 }
 
 export function removeFromQueue(state: AppState, index: int) uses io, alloc {
@@ -383,6 +424,7 @@ export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses
       if (Cells.get(st.playback.requestSeq) != mySeq) {
         return
       }
+      const loc = st.locale()
       match (res) {
         Ok(Some(source)) => {
           const actualQ = Quality.resolveActualQuality(source.quality, targetQuality)
@@ -394,14 +436,23 @@ export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses
           Cells.set(st.playback.pendingStartPaused, wasPaused)
           const ua = match (source.userAgent) { Some(text) => text, None => "" }
           Native.playerPlayUrl(source.url, source.headersJson, ua)
-          if (actualQ != Quality.normalizeQuality(targetQuality)) {
-            State.showNotice(st, `所选音质不可用，已自动降级至 ${Quality.qualityLabel(actualQ)}`)
-          } else {
-            State.showNotice(st, `当前音质：${Quality.qualityLabel(actualQ)}`)
-          }
+          const qLabel = Quality.qualityLabel(actualQ, locale: loc)
+          const key = (
+            actualQ != Quality.normalizeQuality(targetQuality)
+              ? "player.selected_quality_fallback"
+              : "player.current_quality"
+          )
+          State.showNotice(st, I18n.t(st.tr, key, [I18n.param("quality", qLabel)]))
         }
-        Ok(None) => State.showNotice(st, "该歌曲暂不支持所选音质")
-        Err(msg) => State.showNotice(st, `音质切换失败：${Errors.formatUserError(msg)}`)
+        Ok(None) => State.showNotice(st, I18n.t(st.tr, "player.quality_unsupported"))
+        Err(msg) => State.showNotice(
+          st,
+          I18n.t(
+            st.tr,
+            "player.quality_switch_failed",
+            [I18n.param("error", Errors.formatUserError(msg, locale: loc))],
+          ),
+        )
       }
     },
   )

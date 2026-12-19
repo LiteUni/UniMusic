@@ -7,6 +7,7 @@ import * as PluginActions from "app/player/plugin_actions"
 import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
 import { PluginInfo, VarEntry } from "app/types"
+import * as I18n from "i18n"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
@@ -103,7 +104,7 @@ export function renderPluginRow(
 
   const updateBtn = Controls.button(
     rowScope,
-    title: () => "更新",
+    title: I18n.lazy(st.tr, "plugins.update"),
     style: ButtonStyle.Borderless,
     onClick: () => PluginActions.updatePlugin(st, initialPlatform),
   )
@@ -117,7 +118,7 @@ export function renderPluginRow(
   )
   const removeBtn = Controls.button(
     rowScope,
-    title: () => "删除",
+    title: I18n.lazy(st.tr, "plugins.remove"),
     style: ButtonStyle.Borderless,
     onClick: () => PluginActions.removePlugin(st, initialPlatform),
   )
@@ -145,7 +146,7 @@ export function renderPluginRow(
       const label = Controls.text(
         errScope,
         value: () => match (pluginAcc().error) {
-          Some(err) => Errors.formatUserError(err)
+          Some(err) => Errors.formatUserError(err, locale: st.locale())
           None => ""
         },
         size: 11.0,
@@ -170,14 +171,21 @@ export function renderPluginRow(
       const qPopup = Controls.popup(
         qScope,
         items: () => {
+          const loc = st.locale()
           const common = commonAcc()
           const effectiveDefault = Quality.resolveEffectiveDefault(
             st.library.settings().defaultQuality,
             common,
           )
-          let labels = [`跟随默认 (${Quality.qualityLabel(effectiveDefault)})`]
+          let labels = [
+            I18n.t(
+              st.tr,
+              "plugins.follow_default_quality",
+              [I18n.param("quality", Quality.qualityLabel(effectiveDefault, locale: loc))],
+            ),
+          ]
           for (const q of sortedQualities()) {
-            Arrays.push(mutable labels, Quality.qualityLabel(q))
+            Arrays.push(mutable labels, Quality.qualityLabel(q, locale: loc))
           }
           return labels
         },
@@ -208,7 +216,12 @@ export function renderPluginRow(
         spacing: 8.0,
         alignment: Alignment.Center,
         children: [
-          Controls.text(qScope, value: () => "音源音质", size: 12.0, color: ColorRole.Secondary),
+          Controls.text(
+            qScope,
+            value: I18n.lazy(st.tr, "plugins.source_quality"),
+            size: 12.0,
+            color: ColorRole.Secondary,
+          ),
           Layout.spacer(qScope),
           qPopup,
         ],
@@ -250,9 +263,13 @@ export function renderPluginRow(
           saveDraft(text)
         },
       )
+      Controls.bindTextFieldPlaceholder(varScope, field, () => {
+        const d = defAcc()
+        return match (d.hint) { Some(h) => h, None => d.key }
+      })
       const saveBtn = Controls.button(
         varScope,
-        title: () => "保存",
+        title: I18n.lazy(st.tr, "common.save"),
         style: ButtonStyle.Accessory,
         onClick: () => saveDraft(Cells.get(draft)),
       )

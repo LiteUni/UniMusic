@@ -45,6 +45,17 @@ const char *UNIDefaultMusicDir(void) {
   return ReturnTempCString(dir);
 }
 
+const char *UNISystemLocale(void) {
+  NSString *lang = [NSLocale preferredLanguages].firstObject;
+  if (lang.length == 0) {
+    lang = [NSLocale currentLocale].localeIdentifier;
+  }
+  if (lang.length == 0) {
+    lang = @"en";
+  }
+  return ReturnTempCString(lang);
+}
+
 bool UNILaunchAtLoginGet(void) {
   return [SMAppService mainAppService].status == SMAppServiceStatusEnabled;
 }

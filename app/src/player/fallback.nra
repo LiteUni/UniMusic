@@ -5,13 +5,15 @@ import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
 import * as Core from "app/core"
+import * as Format from "app/format"
 import * as Lyrics from "app/lyrics"
 import * as Native from "app/native"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
-import { PluginInfo, Track } from "app/types"
+import { PluginInfo, Track, UNKNOWN_ARTIST } from "app/types"
 import * as Ui from "sapling/ui"
+import * as I18n from "i18n"
 
 function normalizeMatchText(raw: string): string uses alloc {
   const folded = Unicode.foldCase(Str.trim(raw))
@@ -34,7 +36,7 @@ export function scoreTrackMatch(target: Track, candidate: Track): int uses alloc
   }
   const aTarget = normalizeMatchText(target.artist)
   const aCand = normalizeMatchText(candidate.artist)
-  if (aTarget != "" && aCand != "" && aTarget != "未知歌手" && aCand != "未知歌手") {
+  if (aTarget != "" && aCand != "" && aTarget != UNKNOWN_ARTIST && aCand != UNKNOWN_ARTIST) {
     if (aCand == aTarget) {
       score = score + 6
     } else if (Str.contains(aCand, aTarget) || Str.contains(aTarget, aCand)) {
@@ -134,7 +136,12 @@ function tryFallbackCandidates(
         st.playback.setFallbackPlatform(cand.platform)
         const actualQ = Quality.resolveActualQuality(source.quality, quality)
         st.playback.setActiveQuality(actualQ)
-        State.showNotice(st, `原音源不可用，已换源：${cand.platform}`)
+        State.showNotice(
+          st,
+          I18n.t(st.tr, "player.source_switched", [
+            I18n.param("platform", Format.displayPlatform(cand.platform, locale: st.locale())),
+          ]),
+        )
         Native.playerPlayUrl(source.url, source.headersJson, ua)
         if (Arrays.length(st.playback.lyricLines()) == 0) {
           loadOnlineLyricsForTrack(st, cand, mySeq)
@@ -162,7 +169,7 @@ export function tryCrossSourceFallback(
   }
 
   let query = target.title
-  if (target.artist != "" && target.artist != "未知歌手") {
+  if (target.artist != "" && target.artist != UNKNOWN_ARTIST) {
     query = `${target.title} ${target.artist}`
   }
   const pending: Cell<int> = Cells.create(expected)

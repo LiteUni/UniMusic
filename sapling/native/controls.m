@@ -244,6 +244,31 @@ void SPLShortcutRecorderSetDisplay(int64_t handle, const char *text) {
   }
 }
 
+void SPLShortcutRecorderSetPrompt(int64_t handle, const char *prompt) {
+  id obj = SPLGetHandle(handle);
+  if (![obj isKindOfClass:[SaplingShortcutRecorder class]]) {
+    return;
+  }
+  SaplingShortcutRecorder *rec = (SaplingShortcutRecorder *)obj;
+  rec.promptTitle = SPLStringFromUTF8(prompt);
+  if (rec.recording) {
+    rec.title = rec.promptTitle;
+  }
+}
+
+void SPLTextFieldSetPlaceholder(int64_t handle, const char *placeholder) {
+  id obj = SPLGetHandle(handle);
+  if (![obj isKindOfClass:[NSTextField class]]) {
+    return;
+  }
+  NSTextField *field = (NSTextField *)obj;
+  NSString *val = SPLStringFromUTF8(placeholder);
+  NSString *cur = field.placeholderString != nil ? field.placeholderString : @"";
+  if (![cur isEqualToString:val]) {
+    field.placeholderString = val;
+  }
+}
+
 int64_t SPLToggleCreate(bool initial, uint64_t handler) {
   NSSwitch *sw = [[NSSwitch alloc] init];
   sw.translatesAutoresizingMaskIntoConstraints = NO;

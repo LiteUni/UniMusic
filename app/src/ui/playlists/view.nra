@@ -1,5 +1,6 @@
 import * as Arrays from "std/array"
 import * as Str from "std/string"
+import * as I18n from "i18n"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as State from "app/player/state"
@@ -64,7 +65,10 @@ export function buildPlaylistsSection(
 
   const detailImportBtn = Controls.button(
     ui,
-    title: () => importing() ? "导入中…" : "导入追加…",
+    title: () => I18n.t(
+      st.tr,
+      importing() ? "playlists.detail_importing" : "playlists.detail_import_button",
+    ),
     style: ButtonStyle.Borderless,
     onClick: () => Overview.importIntoPlaylist(ui, st, activeId(), setImporting),
   )
@@ -72,7 +76,7 @@ export function buildPlaylistsSection(
 
   const detailPlayAll = Controls.button(
     ui,
-    title: () => "播放全部",
+    title: I18n.lazy(copy(st.tr), "common.play_all"),
     style: ButtonStyle.Accessory,
     onClick: () => {
       const list = filteredDetailTracks()
@@ -87,8 +91,11 @@ export function buildPlaylistsSection(
     ui,
     title: () => match (activePlaylist()) { Some(pl) => pl.name, None => "" },
     onBack: Some(() => setActiveId(None)),
-    backTitle: "← 歌单",
-    hint: Some(() => Str.trim(filterQuery()) != "" ? "筛选中 · 清空搜索可拖动排序" : "可拖动排序"),
+    backTitle: Some(I18n.lazy(copy(st.tr), "playlists.back")),
+    hint: Some(() => I18n.t(
+      st.tr,
+      Str.trim(filterQuery()) != "" ? "playlists.hint_filtered" : "playlists.hint_reorder",
+    )),
     trailing: [detailImportBtn, detailPlayAll],
   )
 
@@ -122,7 +129,7 @@ export function buildPlaylistsSection(
     }),
     onReorder: Some((fromIdx, toIdx) => {
       if (Str.trim(filterQuery()) != "") {
-        State.showNotice(st, "筛选结果中不支持拖动排序，请先清空搜索词")
+        State.showNotice(st, I18n.t(st.tr, "playlists.reorder_filtered_notice"))
         return
       }
       if (activeId() is Some(pid)) {
@@ -131,10 +138,9 @@ export function buildPlaylistsSection(
     }),
   )
 
-  const detailEmpty = Sections.buildEmptyBox(ui, () => (
-    Str.trim(filterQuery()) != ""
-      ? "该歌单中没有匹配的曲目"
-      : "该歌单暂无曲目，可在搜索或榜单行点击「添加到歌单」加入"
+  const detailEmpty = Sections.buildEmptyBox(ui, () => I18n.t(
+    st.tr,
+    Str.trim(filterQuery()) != "" ? "playlists.detail_empty_filtered" : "playlists.detail_empty",
   ))
   const detailBody = Flow.switchView(
     ui,

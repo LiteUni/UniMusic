@@ -1,0 +1,372 @@
+import * as Arrays from "std/array"
+import * as Cells from "std/cell"
+import * as Maps from "std/map"
+import * as Options from "std/option"
+import { Shape } from "std/shape"
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Flatten from "i18n/flatten"
+import { Dict } from "i18n/flatten"
+import * as Locale from "i18n/locale"
+import * as Plural from "i18n/plural"
+import * as Template from "i18n/template"
+import { Params } from "i18n/template"
+
+export struct Bundle {
+  fallbackLocale: string
+  locales: Array<string>
+  dicts: Map<string, Dict>
+}
+
+export struct Translator {
+  bundle: Bundle
+  locale: () => string uses alloc
+  prefix: string = ""
+}
+
+export function createBundle(fallbackLocale: string = "en"): Bundle uses alloc {
+  return Bundle {
+    fallbackLocale: Locale.normalize(fallbackLocale),
+    locales: [],
+    dicts: Map<string, Dict> {},
+  }
+}
+
+export function addDict(mutable bundle: Bundle, locale: string, dict: Dict) uses alloc {
+  const norm = Locale.normalize(locale)
+  if (bundle.dicts[norm] is Some(existing)) {
+    let merged = copy(existing)
+    for (const #[key, value] of Maps.entries(dict)) {
+      merged[key] = value
+    }
+    bundle.dicts[norm] = merged
+  } else {
+    if (!Arrays.contains(bundle.locales, norm)) {
+      Arrays.push(mutable bundle.locales, norm)
+    }
+    bundle.dicts[norm] = copy(dict)
+  }
+}
+
+export function addCatalog<T: Shape>(
+  mutable bundle: Bundle,
+  locale: string,
+  catalog: T,
+): Result<int, string> uses alloc {
+  return match (Flatten.flatten(catalog)) {
+    Ok(dict) => {
+      const count = Maps.size(dict)
+      addDict(mutable bundle, locale, dict)
+      return Ok(count)
+    }
+    Err(msg) => Err(msg)
+  }
+}
+
+export function mustAddCatalog<T: Shape>(
+  mutable bundle: Bundle,
+  locale: string,
+  catalog: T,
+) uses alloc {
+  addDict(mutable bundle, locale, Flatten.mustFlatten(catalog))
+}
+
+export function translate(
+  bundle: Bundle,
+  locale: string,
+  key: string,
+  params: Params = [],
+): string uses alloc {
+  for (const cand of Locale.fallbackChain(locale, bundle.fallbackLocale)) {
+    if (bundle.dicts[cand] is Some(dict)) {
+      if (dict[key] is Some(tmpl)) {
+        return Template.resolve(tmpl, params)
+      }
+    }
+  }
+  return Template.resolve(key, params)
+}
+
+function withCountParam(count: int, params: Params): Params {
+  for (const #[paramKey, _] of params) {
+    if (paramKey == "count") {
+      return copy(params)
+    }
+  }
+  let effective: Params = [Template.intParam("count", count)]
+  for (const entry of params) {
+    Arrays.push(mutable effective, entry)
+  }
+  return effective
+}
+
+export function translatePlural(
+  bundle: Bundle,
+  locale: string,
+  key: string,
+  count: int,
+  params: Params = [],
+): string uses alloc {
+  const effectiveParams = withCountParam(count, params)
+  for (const cand of Locale.fallbackChain(locale, bundle.fallbackLocale)) {
+    if (bundle.dicts[cand] is Some(dict)) {
+      const cat = Plural.selectCardinal(cand, count)
+      const candidates = [`${key}_${Plural.categorySuffix(cat)}`, `${key}_other`, key]
+      for (const candidateKey of candidates) {
+        if (dict[candidateKey] is Some(tmpl)) {
+          return Template.resolve(tmpl, effectiveParams)
+        }
+      }
+    }
+  }
+  return Template.resolve(key, effectiveParams)
+}
+
+const PLURAL_SUFFIXES = ["_zero", "_one", "_two", "_few", "_many"]
+
+function pluralBase(key: string): Option<string> {
+  const keyLen = Str.length(key)
+  for (const suffix of PLURAL_SUFFIXES) {
+    const suffixLen = Str.length(suffix)
+    if (keyLen > suffixLen && Str.endsWith(key, suffix)) {
+      return Str.slice(key, 0, keyLen - suffixLen)
+    }
+  }
+  return None
+}
+
+export function missingKeys(
+  bundle: Bundle,
+  referenceLocale: string,
+  targetLocale: string,
+): Array<string> uses alloc {
+  const refNorm = Locale.normalize(referenceLocale)
+  const targetNorm = Locale.normalize(targetLocale)
+  const refDictOpt = bundle.dicts[refNorm]
+  if (refDictOpt is None) {
+    return []
+  }
+  const refDict = refDictOpt.value
+  const targetDict = bundle.dicts[targetNorm] is Some(found) ? found : Map<string, string> {}
+  let missing: Array<string> = []
+  for (const key of Maps.keys(refDict)) {
+    if (targetDict[key] is Some(_)) {
+      continue
+    }
+    if (pluralBase(key) is Some(base)) {
+      if (targetDict[`${base}_other`] is Some(_) || targetDict[base] is Some(_)) {
+        continue
+      }
+    }
+    Arrays.push(mutable missing, key)
+  }
+  return missing
+}
+
+function joinKey(prefix: string, suffix: string): string {
+  if (prefix == "") {
+    return suffix
+  }
+  if (suffix == "") {
+    return prefix
+  }
+  if (Str.endsWith(prefix, ".")) {
+    return `${prefix}${suffix}`
+  }
+  return `${prefix}.${suffix}`
+}
+
+export function translator(
+  bundle: Bundle,
+  escaping locale: () => string uses alloc,
+): Translator uses alloc {
+  return Translator { bundle: copy(bundle), locale, prefix: "" }
+}
+
+export function scoped(tr: Translator, scopePrefix: string): Translator uses alloc {
+  return Translator {
+    bundle: copy(tr.bundle),
+    locale: tr.locale,
+    prefix: joinKey(tr.prefix, scopePrefix),
+  }
+}
+
+export function t(tr: Translator, key: string, params: Params = []): string uses alloc {
+  return translate(tr.bundle, tr.locale(), joinKey(tr.prefix, key), params)
+}
+
+export function tn(
+  tr: Translator,
+  key: string,
+  count: int,
+  params: Params = [],
+): string uses alloc {
+  return translatePlural(tr.bundle, tr.locale(), joinKey(tr.prefix, key), count, params)
+}
+
+export function lazy(tr: Translator, key: string, params: Params = []): () => string uses alloc {
+  const savedTr = copy(tr)
+  const savedParams = copy(params)
+  return (): string => t(savedTr, key, savedParams)
+}
+
+struct TestNav derives Shape {
+  home: string
+}
+
+struct TestCatalog derives Shape {
+  title: string
+  nav: TestNav
+}
+
+struct BadTestCatalog derives Shape {
+  count: int
+}
+
+test "createBundle addDict addCatalog and mustAddCatalog" {
+  let bundle = createBundle("en_US.UTF-8")
+  Test.eq(bundle.fallbackLocale, "en-US")
+  addDict(mutable bundle, "zh_CN.UTF-8", Map { "a": "1", "b": "2" })
+  addDict(mutable bundle, "zh-CN", Map { "b": "2b", "c": "3" })
+  Test.eq(bundle.locales, ["zh-CN"])
+  Test.eq(
+    Options.map(bundle.dicts["zh-CN"], (d) => Maps.entries(d)),
+    Some([#["a", "1"], #["b", "2b"], #["c", "3"]]),
+  )
+
+  const res = addCatalog(mutable bundle, "en_US", TestCatalog {
+    title: "UniMusic",
+    nav: TestNav { home: "Home" },
+  })
+  Test.eq(res, Ok(2))
+  Test.eq(bundle.locales, ["zh-CN", "en-US"])
+  Test.eq(
+    addCatalog(mutable bundle, "fr", BadTestCatalog { count: 1 }),
+    Err("count: expected string or nested record"),
+  )
+
+  mustAddCatalog(mutable bundle, "de", TestCatalog {
+    title: "UniMusic DE",
+    nav: TestNav { home: "Start" },
+  })
+  Test.eq(translate(bundle, "de", "nav.home"), "Start")
+  Test.panicsWith(
+    () => {
+      let b = createBundle()
+      mustAddCatalog(mutable b, "fr", BadTestCatalog { count: 1 })
+    },
+    "count: expected string or nested record",
+  )
+}
+
+test "translate walks fallbackChain and resolves missing key templates" {
+  let bundle = createBundle("en")
+  addDict(mutable bundle, "en", Map {
+    "greeting": "Hello {{ name }}",
+    "onlyEn": "English only",
+    "empty": "Non-empty",
+  })
+  addDict(mutable bundle, "zh-Hans", Map { "greeting": "你好 {{ name }}", "empty": "" })
+
+  Test.eq(translate(bundle, "zh_CN.UTF-8", "greeting", [Template.param("name", "Lili")]), "你好 Lili")
+  Test.eq(translate(bundle, "zh_CN.UTF-8", "onlyEn"), "English only")
+  Test.eq(translate(bundle, "zh-Hans", "empty"), "")
+  Test.eq(translate(bundle, "fr", "missing.{{ id }}", [Template.intParam("id", 7)]), "missing.7")
+}
+
+test "translatePlural handles CLDR forms count injection and fallback" {
+  let bundle = createBundle("en")
+  addDict(mutable bundle, "en", Map {
+    "songs_one": "{{ count }} song by {{ artist }}",
+    "songs_other": "{{ count }} songs by {{ artist }}",
+    "plain": "Total {{ count }}",
+  })
+  addDict(mutable bundle, "zh-Hans", Map { "songs_other": "{{ count }} 首歌曲（{{ artist }}）" })
+  addDict(mutable bundle, "ru", Map {
+    "songs_one": "{{ count }} песня",
+    "songs_few": "{{ count }} песни",
+    "songs_many": "{{ count }} песен",
+    "songs_other": "{{ count }} песен (other)",
+  })
+
+  Test.eq(translatePlural(bundle, "en", "songs", 1, [Template.param("artist", "A")]), "1 song by A")
+  Test.eq(
+    translatePlural(bundle, "en", "songs", 3, [Template.param("artist", "A")]),
+    "3 songs by A",
+  )
+  Test.eq(
+    translatePlural(bundle, "en", "songs", 1000, [
+      Template.param("count", "1,000"),
+      Template.param("artist", "A"),
+    ]),
+    "1,000 songs by A",
+  )
+  Test.eq(
+    translatePlural(bundle, "zh_CN", "songs", 1, [Template.param("artist", "周杰伦")]),
+    "1 首歌曲（周杰伦）",
+  )
+  Test.eq(translatePlural(bundle, "ru", "songs", 21), "21 песня")
+  Test.eq(translatePlural(bundle, "ru", "songs", 22), "22 песни")
+  Test.eq(translatePlural(bundle, "ru", "songs", 11), "11 песен")
+  Test.eq(translatePlural(bundle, "en", "plain", 5), "Total 5")
+  Test.eq(translatePlural(bundle, "fr", "missing.{{ count }}", 4), "missing.4")
+}
+
+test "missingKeys skips plural variants covered by other or base in order" {
+  let bundle = createBundle("en")
+  addDict(
+    mutable bundle,
+    "en",
+    Flatten.fromEntries([
+      #["app.title", "UniMusic"],
+      #["tracks_one", "{{ count }} track"],
+      #["tracks_other", "{{ count }} tracks"],
+      #["albums_one", "{{ count }} album"],
+      #["albums_other", "{{ count }} albums"],
+      #["queue_few", "{{ count }} queued"],
+      #["settings.theme", "Theme"],
+    ]),
+  )
+  addDict(
+    mutable bundle,
+    "zh-Hans",
+    Flatten.fromEntries([
+      #["app.title", "UniMusic"],
+      #["tracks_other", "{{ count }} 首歌曲"],
+      #["albums", "{{ count }} 张专辑"],
+    ]),
+  )
+
+  Test.eq(missingKeys(bundle, "en", "zh-Hans"), ["albums_other", "queue_few", "settings.theme"])
+  Test.eq(missingKeys(bundle, "missing", "zh-Hans"), [])
+  Test.eq(missingKeys(bundle, "zh-Hans", "missing"), ["app.title", "tracks_other", "albums"])
+}
+
+test "translator scoped t tn and lazy track reactive locale" {
+  let bundle = createBundle("en")
+  addDict(mutable bundle, "en", Map {
+    "ui.player.play": "Play {{ title }}",
+    "ui.player.tracks_one": "{{ count }} track",
+    "ui.player.tracks_other": "{{ count }} tracks",
+  })
+  addDict(mutable bundle, "zh-Hans", Map {
+    "ui.player.play": "播放 {{ title }}",
+    "ui.player.tracks_other": "{{ count }} 首曲目",
+  })
+
+  const currentLocale = Cells.create("en")
+  const tr = translator(bundle, () => Cells.get(currentLocale))
+  const uiTr = scoped(tr, "ui")
+  const playerTr = scoped(uiTr, "player")
+  const emptyScoped = scoped(playerTr, "")
+  const getPlayLabel = lazy(playerTr, "play", [Template.param("title", "Blue")])
+
+  Test.eq(t(playerTr, "play", [Template.param("title", "Dune")]), "Play Dune")
+  Test.eq(tn(emptyScoped, "tracks", 1), "1 track")
+  Test.eq(getPlayLabel(), "Play Blue")
+
+  Cells.set(currentLocale, "zh_CN.UTF-8")
+  Test.eq(t(playerTr, "play", [Template.param("title", "Dune")]), "播放 Dune")
+  Test.eq(tn(playerTr, "tracks", 1), "1 首曲目")
+  Test.eq(getPlayLabel(), "播放 Blue")
+}

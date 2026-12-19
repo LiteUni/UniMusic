@@ -37,6 +37,8 @@ extern {
   function uni_data_dir(): Ptr<u8>
   @extern("UNIDefaultMusicDir")
   function uni_default_music_dir(): Ptr<u8>
+  @extern("UNISystemLocale")
+  function uni_system_locale(): Ptr<u8>
   @extern("UNILaunchAtLoginGet")
   function uni_launch_at_login_get(): bool
   @extern("UNILaunchAtLoginSet")
@@ -177,6 +179,19 @@ export function defaultMusicDir(): string uses alloc {
     }
   }
   return path
+}
+
+@trusted
+export function systemLocale(): string uses alloc {
+  let locale = "en"
+  unsafe {
+    if (CStrings.read(uni_system_locale()) is Ok(readLocale)) {
+      if (readLocale != "") {
+        locale = readLocale
+      }
+    }
+  }
+  return locale
 }
 
 @trusted

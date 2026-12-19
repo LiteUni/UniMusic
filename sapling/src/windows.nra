@@ -81,6 +81,15 @@ export function hideWindow(window: Window) {
   Native.windowHide(window.handle)
 }
 
+export function bindWindowTitle(
+  ui: Scope,
+  window: Window,
+  escaping title: () => string uses alloc,
+) uses io, alloc {
+  const handle = window.handle
+  Ui.effect(ui, title, (nextTitle) => Native.windowSetTitle(handle, nextTitle))
+}
+
 export function settingsWindow(
   ui: Scope,
   title: string,
@@ -98,4 +107,23 @@ export function settingsWindow(
 
 export function showSettingsWindow(window: SettingsWindow) {
   Native.windowShow(window.handle)
+}
+
+export function bindSettingsWindowTitle(
+  ui: Scope,
+  window: SettingsWindow,
+  escaping title: () => string uses alloc,
+) uses io, alloc {
+  const handle = window.handle
+  Ui.effect(ui, title, (nextTitle) => Native.windowSetTitle(handle, nextTitle))
+}
+
+export function bindSettingsTabTitle(
+  ui: Scope,
+  window: SettingsWindow,
+  tabIndex: int,
+  escaping title: () => string uses alloc,
+) uses io, alloc {
+  const handle = window.handle
+  Ui.effect(ui, title, (nextTitle) => Native.settingsWindowSetTabTitle(handle, tabIndex, nextTitle))
 }

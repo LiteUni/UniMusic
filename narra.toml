@@ -1,5 +1,5 @@
 [workspace]
-members = ["sapling", "sapling/examples/*", "app"]
+members = ["i18n", "sapling", "sapling/examples/*", "app"]
 
 [fmt]
 printWidth = 100

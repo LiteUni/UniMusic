@@ -1,0 +1,117 @@
+import * as Int from "std/int"
+import * as Str from "std/string"
+import * as Test from "std/test"
+
+export type Params = Array<#[string, string]>
+
+export function param(key: string, value: string): #[string, string] {
+  return #[key, value]
+}
+
+export function intParam(key: string, value: int): #[string, string] uses alloc {
+  return #[key, Int.toString(value)]
+}
+
+const BYTE_BACKSLASH = 92
+const BYTE_LBRACE = 123
+const BYTE_RBRACE = 125
+
+function findCloseDelimiter(text: string, start: int, len: int): Option<int> {
+  let idx = start
+  while (idx + 1 < len) {
+    if (Str.byteAt(text, idx) == BYTE_RBRACE && Str.byteAt(text, idx + 1) == BYTE_RBRACE) {
+      return Some(idx)
+    }
+    idx++
+  }
+  return None
+}
+
+function appendSlice(mutable out: StringBuilder, text: string, start: int, end: int) {
+  if (end > start) {
+    if (Str.slice(text, start, end) is Some(chunk)) {
+      Str.append(mutable out, chunk)
+    }
+  }
+}
+
+export function resolveMap(template: string, params: Map<string, string>): string uses alloc {
+  if (!Str.contains(template, "{{")) {
+    return template
+  }
+  const len = Str.length(template)
+  let out = Str.builder()
+  let lastCopied = 0
+  let idx = 0
+  while (idx < len) {
+    const byte = Str.byteAt(template, idx)
+    if (
+      byte == BYTE_BACKSLASH &&
+        idx + 2 < len &&
+        Str.byteAt(template, idx + 1) == BYTE_LBRACE &&
+        Str.byteAt(template, idx + 2) == BYTE_LBRACE
+    ) {
+      appendSlice(mutable out, template, lastCopied, idx)
+      Str.append(mutable out, "{{")
+      idx = idx + 3
+      lastCopied = idx
+      continue
+    }
+    if (byte == BYTE_LBRACE && idx + 1 < len && Str.byteAt(template, idx + 1) == BYTE_LBRACE) {
+      if (findCloseDelimiter(template, idx + 2, len) is Some(closeIdx)) {
+        if (Str.slice(template, idx + 2, closeIdx) is Some(rawKey)) {
+          const key = Str.trim(rawKey)
+          if (params[key] is Some(val)) {
+            appendSlice(mutable out, template, lastCopied, idx)
+            Str.append(mutable out, val)
+            idx = closeIdx + 2
+            lastCopied = idx
+            continue
+          }
+        }
+        idx = closeIdx + 2
+        continue
+      }
+      break
+    }
+    idx++
+  }
+  appendSlice(mutable out, template, lastCopied, len)
+  return Str.build(out)
+}
+
+export function resolve(template: string, params: Params = []): string uses alloc {
+  if (!Str.contains(template, "{{")) {
+    return template
+  }
+  let map = Map<string, string> {}
+  for (const #[key, value] of params) {
+    map[key] = value
+  }
+  return resolveMap(template, map)
+}
+
+test "resolve handles trimming duplicates escapes unknown and utf8" {
+  Test.eq(resolve("plain text", [param("a", "1")]), "plain text")
+  Test.eq(resolve("Hi {{name}}!", [param("name", "Ana")]), "Hi Ana!")
+  Test.eq(resolve("Hi {{  name  }}!", [param("name", "Ana")]), "Hi Ana!")
+  Test.eq(resolve("{{x}}", [param("x", "first"), param("x", "last")]), "last")
+  Test.eq(resolve("\\{{name}} and {{name}}", [param("name", "Bo")]), "{{name}} and Bo")
+  Test.eq(resolve("\\{{escaped}}"), "{{escaped}}")
+  Test.eq(resolve("Keep {{ unknown }} verbatim", [param("a", "1")]), "Keep {{ unknown }} verbatim")
+  Test.eq(resolve("Unclosed {{ name", [param("name", "Ana")]), "Unclosed {{ name")
+  Test.eq(resolve("a\\b {{n}}", [intParam("n", -3)]), "a\\b -3")
+  Test.eq(resolve("{{a}} {{b}}", [param("a", "{{b}}"), param("b", "2")]), "{{b}} 2")
+  Test.eq(
+    resolve("正在播放 {{ title }}（{{ count }} 首）", [param("title", "稻香"), intParam("count", 3)]),
+    "正在播放 稻香（3 首）",
+  )
+}
+
+test "resolveMap resolves from map" {
+  const m: Map<string, string> = Map { "user": "Bo", "count": "4" }
+  Test.eq(
+    resolveMap("{{ user }}: {{count}} / \\{{keep}} / {{other}}", m),
+    "Bo: 4 / {{keep}} / {{other}}",
+  )
+}

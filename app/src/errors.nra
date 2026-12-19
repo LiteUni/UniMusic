@@ -1,6 +1,10 @@
 import * as Char from "std/char"
 import * as Str from "std/string"
+import * as Test from "std/test"
 import * as Unicode from "std/unicode"
+import * as Format from "app/format"
+import * as AppI18n from "app/i18n"
+import { LOCAL_PLATFORM } from "app/types"
 
 const CJK_MIN_CODE = 19968
 const CJK_MAX_CODE = 40959
@@ -159,123 +163,160 @@ export function summarizeRawError(raw: string): string uses alloc {
   return truncateText(Str.trim(raw), MAX_RAW_SUMMARY_CHARS)
 }
 
-function classifyHttpStatus(folded: string): Option<string> uses alloc {
-  if (containsAny(folded, ["status code 401", "status code 403", "http 401", "http 403"])) {
-    return Some("音源鉴权失败或访问受限（HTTP 401/403），请检查插件配置或登录凭证")
-  }
-  if (containsAny(folded, ["status code 404", "http 404"])) {
-    return Some("音源接口或资源不存在（HTTP 404），可能需要更新插件")
-  }
-  if (containsAny(folded, ["status code 429", "http 429"])) {
-    return Some("请求过于频繁，已被音源暂时限流（HTTP 429），请稍后重试")
-  }
-  if (containsAny(folded, ["status code 5", "http 50"])) {
-    return Some("音源服务器暂时不可用（HTTP 5xx），请稍后重试")
-  }
-  const code = extractStatusCode(folded, "request failed with status code ")
-  if (code != "") {
-    return Some(`音源请求失败（HTTP ${code}）`)
+function matchCoreChineseError(clean: string): Option<string> {
+  const rules: Array<#[string, string]> = [
+    #["缓存上限不能为负数", "errors.cache_negative_limit"],
+    #["请输入歌单链接或歌单 ID", "errors.playlist_empty_input"],
+    #["当前没有支持导入外部歌单的已启用音源", "errors.playlist_no_importer"],
+    #["未能从该链接或 ID 解析出歌单曲目", "errors.playlist_no_tracks"],
+    #["无法获取该歌曲的下载链接", "errors.download_no_url"],
+    #["本地文件无需下载", "errors.download_local_file"],
+    #["目标地址返回的不是音频流", "errors.download_not_audio_stream"],
+    #["检测到订阅 JSON 清单，请点击「订阅管理」添加订阅", "errors.install_subscription_json"],
+    #["该插件没有可用的远程更新地址", "errors.plugin_no_update_url"],
+    #["目标地址返回了 HTML 网页而非插件或订阅源码", "errors.net_html_not_plugin"],
+    #["目标地址返回了网页而非音频文件", "errors.net_html_not_audio"],
+    #["音频文件超出大小限制", "errors.net_audio_too_large"],
+    #["音频文件为空", "errors.net_audio_empty"],
+    #["无效的订阅 JSON（缺少 plugins 数组）", "errors.sub_invalid_json"],
+    #["订阅清单中没有可用的插件地址", "errors.sub_no_plugin_urls"],
+    #["请输入以 http:// 或 https:// 开头的订阅 JSON 链接", "errors.sub_invalid_url_prefix"],
+    #["请输入有效的 http:// 或 https:// 订阅地址", "errors.sub_invalid_http_url"],
+    #["当前没有可同步的订阅源", "errors.sub_none_to_sync"],
+    #[
+      "检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件",
+      "errors.plugin_lx_unsupported",
+    ],
+    #["本地文件不存在或已被移动", "player.local_missing"],
+  ]
+  for (const #[needle, key] of rules) {
+    if (Str.contains(clean, needle)) {
+      return Some(key)
+    }
   }
   return None
 }
 
-function classifyError(rawClean: string): string uses alloc {
+function classifyHttpStatus(folded: string, locale: string): Option<string> uses alloc {
+  if (containsAny(folded, ["status code 401", "status code 403", "http 401", "http 403"])) {
+    return Some(AppI18n.t(locale, "errors.auth_failed"))
+  }
+  if (containsAny(folded, ["status code 404", "http 404"])) {
+    return Some(AppI18n.t(locale, "errors.not_found"))
+  }
+  if (containsAny(folded, ["status code 429", "http 429"])) {
+    return Some(AppI18n.t(locale, "errors.rate_limited"))
+  }
+  if (containsAny(folded, ["status code 5", "http 50"])) {
+    return Some(AppI18n.t(locale, "errors.server_error"))
+  }
+  const code = extractStatusCode(folded, "request failed with status code ")
+  if (code != "") {
+    return Some(AppI18n.t(locale, "errors.http_status", [AppI18n.param("code", code)]))
+  }
+  return None
+}
+
+function matchAnyRule(haystack: string, rules: Array<#[Array<string>, string]>): Option<string> {
+  for (const #[needles, key] of rules) {
+    if (containsAny(haystack, needles)) {
+      return Some(key)
+    }
+  }
+  return None
+}
+
+function matchFoldedRule(folded: string): Option<string> {
+  return matchAnyRule(folded, [
+    #[["is disabled", "unknown plugin"], "errors.plugin_unavailable"],
+    #[["is not allowed", "err_host_not_allowed"], "errors.host_not_allowed"],
+    #[["proxy failed", "connect proxy", "proxy server"], "errors.proxy_failed"],
+    #[
+      ["connection refused", "os error 61", "os error 111", "econnrefused"],
+      "errors.connection_refused",
+    ],
+    #[
+      ["timed out", "timeout", "econnaborted", "etimedout", "execution interrupted"],
+      "errors.timeout",
+    ],
+    #[["certificate", "tls", "ssl", "handshake", "rustls", "webpki"], "errors.tls_failed"],
+    #[
+      [
+        "dns",
+        "failed to lookup",
+        "nodename nor servname",
+        "name or service not known",
+        "enotfound",
+        "network is unreachable",
+        "no route to host",
+        "os error 50",
+        "os error 51",
+        "connection reset",
+        "econnreset",
+        "broken pipe",
+        "unexpected eof",
+      ],
+      "errors.network_error",
+    ],
+  ])
+}
+
+function matchPostHttpRule(folded: string): Option<string> {
+  return matchAnyRule(folded, [
+    #[["invalid url", "invalid media url"], "errors.invalid_url"],
+    #[
+      [
+        "invalid plugin json",
+        "invalid json",
+        "invalid raw item json",
+        "decode ",
+        "expected value",
+        "eof while parsing",
+        "missing field",
+        "invalid type",
+      ],
+      "errors.invalid_response",
+    ],
+    #[
+      [
+        "typeerror",
+        "referenceerror",
+        "syntaxerror",
+        "rangeerror",
+        "cannot read properties",
+        "undefined is not",
+        "not a function",
+        "wasm trap",
+        "unreachable executed",
+        "out of bounds memory",
+      ],
+      "errors.plugin_runtime",
+    ],
+    #[["permission denied", "os error 13"], "errors.permission_denied"],
+    #[["no space left", "os error 28"], "errors.disk_full"],
+    #[["no such file", "os error 2"], "errors.file_not_found"],
+    #[["playback failed", "playback error"], "errors.playback_failed"],
+  ])
+}
+
+function classifyError(rawClean: string, locale: string): string uses alloc {
   const clean = stripTransportWrapper(rawClean)
   if (clean == "") {
-    return "操作失败，请稍后重试"
+    return AppI18n.t(locale, "errors.generic")
+  }
+  if (matchCoreChineseError(clean) is Some(coreKey)) {
+    return AppI18n.t(locale, coreKey)
   }
   const folded = Unicode.foldCase(clean)
 
-  if (containsAny(folded, ["is disabled", "unknown plugin"])) {
-    return "音源插件未启用或不存在"
+  if (matchFoldedRule(folded) is Some(netKey)) {
+    return AppI18n.t(locale, netKey)
   }
-  if (containsAny(folded, ["is not allowed", "err_host_not_allowed"])) {
-    return "请求的目标域名未在插件白名单中"
-  }
-  if (containsAny(folded, ["proxy failed", "connect proxy", "proxy server"])) {
-    return "网络代理连接失败，请检查系统或终端代理设置"
-  }
-  if (containsAny(folded, ["connection refused", "os error 61", "os error 111", "econnrefused"])) {
-    return "无法连接服务器（连接被拒绝），请检查网络代理或音源服务状态"
-  }
-  if (
-    containsAny(folded, [
-      "timed out",
-      "timeout",
-      "econnaborted",
-      "etimedout",
-      "execution interrupted",
-    ])
-  ) {
-    return "请求超时，请检查网络后重试"
-  }
-  if (containsAny(folded, ["certificate", "tls", "ssl", "handshake", "rustls", "webpki"])) {
-    return "安全连接失败（TLS 证书校验异常），请检查网络或代理环境"
-  }
-  if (
-    containsAny(folded, [
-      "dns",
-      "failed to lookup",
-      "nodename nor servname",
-      "name or service not known",
-      "enotfound",
-      "network is unreachable",
-      "no route to host",
-      "os error 50",
-      "os error 51",
-      "connection reset",
-      "econnreset",
-      "broken pipe",
-      "unexpected eof",
-    ])
-  ) {
-    return "网络连接异常，请检查当前网络或代理设置"
-  }
-  if (classifyHttpStatus(folded) is Some(httpMsg)) {
+  if (classifyHttpStatus(folded, locale) is Some(httpMsg)) {
     return httpMsg
   }
-
-  if (Str.contains(folded, "invalid url")) {
-    return "请求地址格式无效，请检查链接或插件配置"
-  }
-  if (
-    containsAny(folded, [
-      "invalid plugin json",
-      "invalid json",
-      "invalid raw item json",
-      "decode ",
-      "expected value",
-      "eof while parsing",
-      "missing field",
-      "invalid type",
-    ])
-  ) {
-    return "音源返回的数据格式异常，可能需要更新插件"
-  }
-  if (
-    containsAny(folded, [
-      "typeerror",
-      "referenceerror",
-      "syntaxerror",
-      "rangeerror",
-      "cannot read properties",
-      "undefined is not",
-      "not a function",
-      "wasm trap",
-      "unreachable executed",
-      "out of bounds memory",
-    ])
-  ) {
-    return "插件运行异常，请尝试更新该插件"
-  }
-  if (containsAny(folded, ["permission denied", "os error 13"])) {
-    return "没有文件读写权限，请检查目录权限设置"
-  }
-  if (containsAny(folded, ["no space left", "os error 28"])) {
-    return "磁盘空间不足，无法写入文件"
-  }
-  if (containsAny(folded, ["no such file", "os error 2"])) {
-    return "找不到对应的本地文件"
+  if (matchPostHttpRule(folded) is Some(postKey)) {
+    return AppI18n.t(locale, postKey)
   }
 
   if (containsCjk(clean)) {
@@ -284,13 +325,23 @@ function classifyError(rawClean: string): string uses alloc {
   return truncateText(clean, MAX_ASCII_FALLBACK_CHARS)
 }
 
-export function formatUserError(raw: string, platform: string = ""): string uses alloc {
+export function formatUserError(
+  raw: string,
+  platform: string = "",
+  locale: string = "zh-Hans",
+): string uses alloc {
   const #[taggedPlatform, body] = stripPlatformTag(raw)
   const effectivePlatform = platform != "" ? platform : taggedPlatform
   const clean = summarizeRawError(body)
-  const friendly = classifyError(clean)
-  if (effectivePlatform != "" && !Str.contains(friendly, effectivePlatform)) {
-    return `「${effectivePlatform}」${friendly}`
+  const friendly = classifyError(clean, locale)
+  if (effectivePlatform != "") {
+    const displayPlat = Format.displayPlatform(effectivePlatform, locale)
+    if (!Str.contains(friendly, effectivePlatform) && !Str.contains(friendly, displayPlat)) {
+      return AppI18n.t(locale, "errors.with_platform", [
+        AppI18n.param("platform", displayPlat),
+        AppI18n.param("message", friendly),
+      ])
+    }
   }
   return friendly
 }
@@ -319,4 +370,76 @@ test "formatUserError keeps clear Chinese plugin messages intact" {
   const nativeMsg = "目标地址返回了 HTML 网页而非插件或订阅源码"
   assert(formatUserError(nativeMsg) == nativeMsg)
   assert(formatUserError("wasm search failed: 会员/无版权") == "会员/无版权")
+}
+
+test "formatUserError translates network, HTTP, runtime, and platform tags to English" {
+  const tagged403 = "[NetEase] AxiosError: Request failed with status code 403\n    at AxiosError (<input>:1:1)"
+  Test.eq(
+    formatUserError(tagged403, "", "en"),
+    "[NetEase] Source authentication failed or access denied (HTTP 401/403). Check plugin settings or credentials.",
+  )
+  Test.eq(
+    formatUserError("timeout exceeded", "QQ Music", "en"),
+    "[QQ Music] Request timed out. Check your network and try again.",
+  )
+  Test.eq(
+    formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "en"),
+    "[Local Music] Local file not found",
+  )
+  Test.eq(
+    formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "zh-Hans"),
+    "「本地音乐」找不到对应的本地文件",
+  )
+  Test.eq(
+    formatUserError(`[${LOCAL_PLATFORM}] os error 13`, "", "en"),
+    "[Local Music] Permission denied. Check folder read/write permissions.",
+  )
+  Test.eq(
+    formatUserError("Request failed with status code 418", "", "en"),
+    "Source request failed (HTTP 418)",
+  )
+  Test.eq(
+    formatUserError("TypeError: undefined is not an object", "", "en"),
+    "Plugin runtime error. Try updating this plugin.",
+  )
+}
+
+test "formatUserError translates all 19 core and JS runtime Chinese errors" {
+  const cases: Array<#[string, string]> = [
+    #["缓存上限不能为负数", "Cache limit cannot be negative"],
+    #["请输入歌单链接或歌单 ID", "Enter a playlist link or ID"],
+    #["当前没有支持导入外部歌单的已启用音源", "No enabled source supports importing playlists"],
+    #["未能从该链接或 ID 解析出歌单曲目", "Could not extract any tracks from this link or ID"],
+    #["无法获取该歌曲的下载链接", "Unable to get a download URL for this track"],
+    #["本地文件无需下载", "Local files do not need to be downloaded"],
+    #["目标地址返回的不是音频流", "Target URL did not return an audio stream"],
+    #[
+      "检测到订阅 JSON 清单，请点击「订阅管理」添加订阅",
+      "Detected a subscription JSON feed. Add it in Subscriptions instead.",
+    ],
+    #["该插件没有可用的远程更新地址", "This plugin has no remote update URL"],
+    #[
+      "目标地址返回了 HTML 网页而非插件或订阅源码",
+      "Target URL returned an HTML webpage instead of plugin or subscription source",
+    ],
+    #["目标地址返回了网页而非音频文件", "Target URL returned a webpage instead of an audio file"],
+    #["音频文件超出大小限制", "Audio file exceeds the size limit"],
+    #["音频文件为空", "Audio file is empty"],
+    #["无效的订阅 JSON（缺少 plugins 数组）", "Invalid subscription JSON (missing plugins array)"],
+    #["订阅清单中没有可用的插件地址", "No valid plugin URLs found in subscription"],
+    #[
+      "请输入以 http:// 或 https:// 开头的订阅 JSON 链接",
+      "Enter a subscription JSON URL starting with http:// or https://",
+    ],
+    #["请输入有效的 http:// 或 https:// 订阅地址", "Enter a valid http:// or https:// subscription URL"],
+    #["当前没有可同步的订阅源", "No subscriptions available to sync"],
+    #[
+      "检测到洛雪音乐（LX Music）音源脚本；UniMusic 仅支持 MusicFree JS 插件与 WASM 插件",
+      "Detected an LX Music script; UniMusic only supports MusicFree JS and WASM plugins",
+    ],
+  ]
+  for (const #[zhRaw, enExpected] of cases) {
+    Test.eq(formatUserError(zhRaw, "", "zh-Hans"), zhRaw)
+    Test.eq(formatUserError(zhRaw, "", "en"), enExpected)
+  }
 }

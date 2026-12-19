@@ -1,0 +1,208 @@
+import * as Cells from "std/cell"
+import * as Maps from "std/map"
+import * as Results from "std/result"
+import { Shape, Value } from "std/shape"
+import * as Test from "std/test"
+import * as BundleMod from "i18n/bundle"
+import * as FlattenMod from "i18n/flatten"
+import * as LocaleMod from "i18n/locale"
+import * as PluralMod from "i18n/plural"
+import * as TemplateMod from "i18n/template"
+
+export type PluralCategory = PluralMod.PluralCategory
+export type Params = TemplateMod.Params
+export type Dict = FlattenMod.Dict
+export type Bundle = BundleMod.Bundle
+export type Translator = BundleMod.Translator
+
+export function normalize(tag: string): string uses alloc {
+  return LocaleMod.normalize(tag)
+}
+
+export function fallbackChain(tag: string, fallback: string = "en"): Array<string> uses alloc {
+  return LocaleMod.fallbackChain(tag, fallback)
+}
+
+export function negotiate(
+  preferred: Array<string>,
+  supported: Array<string>,
+  fallback: string,
+): string uses alloc {
+  return LocaleMod.negotiate(preferred, supported, fallback)
+}
+
+export function categorySuffix(category: PluralCategory): string {
+  return PluralMod.categorySuffix(category)
+}
+
+export function selectCardinal(locale: string, count: int): PluralCategory uses alloc {
+  return PluralMod.selectCardinal(locale, count)
+}
+
+export function param(key: string, value: string): #[string, string] {
+  return TemplateMod.param(key, value)
+}
+
+export function intParam(key: string, value: int): #[string, string] uses alloc {
+  return TemplateMod.intParam(key, value)
+}
+
+export function resolve(template: string, params: Params = []): string uses alloc {
+  return TemplateMod.resolve(template, params)
+}
+
+export function resolveMap(template: string, params: Map<string, string>): string uses alloc {
+  return TemplateMod.resolveMap(template, params)
+}
+
+export function flattenValue(value: Value): Result<Dict, string> uses alloc {
+  return FlattenMod.flattenValue(value)
+}
+
+export function flatten<T: Shape>(catalog: T): Result<Dict, string> uses alloc {
+  return FlattenMod.flatten(catalog)
+}
+
+export function mustFlatten<T: Shape>(catalog: T): Dict uses alloc {
+  return FlattenMod.mustFlatten(catalog)
+}
+
+export function fromEntries(entries: Array<#[string, string]>): Dict uses alloc {
+  return FlattenMod.fromEntries(entries)
+}
+
+export function fromJson(raw: string): Result<Dict, string> uses alloc {
+  return FlattenMod.fromJson(raw)
+}
+
+export function fromToml(raw: string): Result<Dict, string> uses alloc {
+  return FlattenMod.fromToml(raw)
+}
+
+export function createBundle(fallbackLocale: string = "en"): Bundle uses alloc {
+  return BundleMod.createBundle(fallbackLocale)
+}
+
+export function addDict(mutable bundle: Bundle, locale: string, dict: Dict) uses alloc {
+  BundleMod.addDict(mutable bundle, locale, dict)
+}
+
+export function addCatalog<T: Shape>(
+  mutable bundle: Bundle,
+  locale: string,
+  catalog: T,
+): Result<int, string> uses alloc {
+  return BundleMod.addCatalog(mutable bundle, locale, catalog)
+}
+
+export function mustAddCatalog<T: Shape>(
+  mutable bundle: Bundle,
+  locale: string,
+  catalog: T,
+) uses alloc {
+  BundleMod.mustAddCatalog(mutable bundle, locale, catalog)
+}
+
+export function translate(
+  bundle: Bundle,
+  locale: string,
+  key: string,
+  params: Params = [],
+): string uses alloc {
+  return BundleMod.translate(bundle, locale, key, params)
+}
+
+export function translatePlural(
+  bundle: Bundle,
+  locale: string,
+  key: string,
+  count: int,
+  params: Params = [],
+): string uses alloc {
+  return BundleMod.translatePlural(bundle, locale, key, count, params)
+}
+
+export function missingKeys(
+  bundle: Bundle,
+  referenceLocale: string,
+  targetLocale: string,
+): Array<string> uses alloc {
+  return BundleMod.missingKeys(bundle, referenceLocale, targetLocale)
+}
+
+export function translator(
+  bundle: Bundle,
+  escaping locale: () => string uses alloc,
+): Translator uses alloc {
+  return BundleMod.translator(bundle, locale)
+}
+
+export function scoped(tr: Translator, scopePrefix: string): Translator uses alloc {
+  return BundleMod.scoped(tr, scopePrefix)
+}
+
+export function t(tr: Translator, key: string, params: Params = []): string uses alloc {
+  return BundleMod.t(tr, key, params)
+}
+
+export function tn(
+  tr: Translator,
+  key: string,
+  count: int,
+  params: Params = [],
+): string uses alloc {
+  return BundleMod.tn(tr, key, count, params)
+}
+
+export function lazy(tr: Translator, key: string, params: Params = []): () => string uses alloc {
+  return BundleMod.lazy(tr, key, params)
+}
+
+struct IndexCatalog derives Shape {
+  greeting: string
+}
+
+test "index re-exports full public API" {
+  Test.eq(normalize("zh_CN.UTF-8"), "zh-CN")
+  Test.eq(fallbackChain("zh-CN"), ["zh-CN", "zh-Hans", "zh", "en"])
+  Test.eq(negotiate(["zh_CN"], ["zh-Hans", "en"], "en"), "zh-Hans")
+  Test.eq(categorySuffix(selectCardinal("ru", 2)), "few")
+
+  const p: Params = [param("name", "Ana"), intParam("n", 2)]
+  Test.eq(resolve("{{ name }} {{ n }}", p), "Ana 2")
+  Test.eq(resolveMap("{{ a }}", Map { "a": "ok" }), "ok")
+
+  Test.eq(
+    Results.map(flattenValue(Value.Record(Map { "k": Value.Text("v") })), (d) => Maps.entries(d)),
+    Ok([#["k", "v"]]),
+  )
+  Test.eq(Maps.entries(mustFlatten(IndexCatalog { greeting: "Hi" })), [#["greeting", "Hi"]])
+  Test.eq(Maps.entries(fromEntries([#["x", "y"]])), [#["x", "y"]])
+  Test.eq(Results.map(fromJson(`{"k":"v"}`), (d) => Maps.entries(d)), Ok([#["k", "v"]]))
+  Test.eq(Results.map(fromToml("k = \"v\"\n"), (d) => Maps.entries(d)), Ok([#["k", "v"]]))
+
+  let b: Bundle = createBundle("en")
+  addDict(mutable b, "en", Map {
+    "count_one": "{{ count }} item",
+    "count_other": "{{ count }} items",
+  })
+  Test.eq(addCatalog(mutable b, "zh-Hans", IndexCatalog { greeting: "你好" }), Ok(1))
+  mustAddCatalog(mutable b, "fr", IndexCatalog { greeting: "Salut" })
+  Test.eq(translate(b, "zh-CN", "greeting"), "你好")
+  Test.eq(translatePlural(b, "en", "count", 2), "2 items")
+  Test.eq(missingKeys(b, "en", "zh-Hans"), ["count_one", "count_other"])
+  addDict(mutable b, "zh-Hans", Map { "count_other": "{{ count }} 个" })
+  Test.eq(missingKeys(b, "en", "zh-Hans"), [])
+
+  const loc = Cells.create("zh-Hans")
+  const tr: Translator = translator(b, () => Cells.get(loc))
+  const s = scoped(tr, "")
+  const get = lazy(s, "greeting")
+  Test.eq(t(s, "greeting"), "你好")
+  Test.eq(tn(tr, "count", 1), "1 个")
+  Test.eq(get(), "你好")
+  Cells.set(loc, "en")
+  Test.eq(tn(tr, "count", 1), "1 item")
+  Cells.set(loc, "fr")
+  Test.eq(get(), "Salut")
+}

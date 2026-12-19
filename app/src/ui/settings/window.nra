@@ -1,8 +1,9 @@
 import { HotkeyBinding } from "app/hotkey"
 import { AppState } from "app/player/state"
-import { APP_VERSION } from "app/version"
 import * as GeneralTab from "app/ui/settings/general_tab"
 import * as PluginsTab from "app/ui/settings/plugins_tab"
+import { APP_VERSION } from "app/version"
+import * as I18n from "i18n"
 import { Scope } from "sapling/ui"
 import * as Views from "sapling/views"
 import { Alignment, ColorRole, FontStyle, View } from "sapling/views"
@@ -11,7 +12,8 @@ import * as Layout from "sapling/views/layout"
 import * as Windows from "sapling/windows"
 import { SettingsWindow, TabSpec } from "sapling/windows"
 
-function buildAboutTab(ui: Scope): View uses io, alloc {
+function buildAboutTab(ui: Scope, state: AppState): View uses io, alloc {
+  const st = copy(state)
   return Layout.vstack(
     ui,
     spacing: 10.0,
@@ -19,14 +21,19 @@ function buildAboutTab(ui: Scope): View uses io, alloc {
     insets: Some(Views.padding(32.0)),
     children: [
       Controls.imageSymbol(ui, () => "music.note", size: 44.0),
-      Controls.text(ui, value: () => "UniMusic", font: FontStyle.Bold, size: 20.0),
-      Controls.text(ui, value: () => `Version ${APP_VERSION}`, color: ColorRole.Secondary),
+      Controls.text(ui, value: I18n.lazy(st.tr, "app.name"), font: FontStyle.Bold, size: 20.0),
       Controls.text(
         ui,
-        value: () => "支持 MusicFree / BakaMusic JS 与 Extism WASM 动态音源的 macOS 状态栏播放器",
+        value: I18n.lazy(st.tr, "app.version", [I18n.param("version", APP_VERSION)]),
         color: ColorRole.Secondary,
       ),
-      Controls.text(ui, value: () => "MIT License", size: 11.0, color: ColorRole.Tertiary),
+      Controls.text(ui, value: I18n.lazy(st.tr, "app.about_tagline"), color: ColorRole.Secondary),
+      Controls.text(
+        ui,
+        value: I18n.lazy(st.tr, "app.license"),
+        size: 11.0,
+        color: ColorRole.Tertiary,
+      ),
     ],
   )
 }
@@ -36,17 +43,31 @@ export function buildSettingsWindow(
   state: AppState,
   hotkeys: HotkeyBinding,
 ): SettingsWindow uses io, alloc {
-  return Windows.settingsWindow(ui, title: "UniMusic 设置", tabs: [
-    TabSpec {
-      title: "通用",
-      symbol: "gearshape",
-      view: GeneralTab.buildGeneralTab(ui, state, hotkeys),
-    },
-    TabSpec {
-      title: "插件",
-      symbol: "puzzlepiece.extension",
-      view: PluginsTab.buildPluginsTab(ui, state),
-    },
-    TabSpec { title: "关于", symbol: "info.circle", view: buildAboutTab(ui) },
-  ])
+  const st = copy(state)
+  const win = Windows.settingsWindow(
+    ui,
+    title: I18n.t(st.tr, "settings.window_title"),
+    tabs: [
+      TabSpec {
+        title: I18n.t(st.tr, "settings.tab_general"),
+        symbol: "gearshape",
+        view: GeneralTab.buildGeneralTab(ui, st, hotkeys),
+      },
+      TabSpec {
+        title: I18n.t(st.tr, "settings.tab_plugins"),
+        symbol: "puzzlepiece.extension",
+        view: PluginsTab.buildPluginsTab(ui, st),
+      },
+      TabSpec {
+        title: I18n.t(st.tr, "settings.tab_about"),
+        symbol: "info.circle",
+        view: buildAboutTab(ui, st),
+      },
+    ],
+  )
+  Windows.bindSettingsWindowTitle(ui, win, I18n.lazy(st.tr, "settings.window_title"))
+  Windows.bindSettingsTabTitle(ui, win, 0, I18n.lazy(st.tr, "settings.tab_general"))
+  Windows.bindSettingsTabTitle(ui, win, 1, I18n.lazy(st.tr, "settings.tab_plugins"))
+  Windows.bindSettingsTabTitle(ui, win, 2, I18n.lazy(st.tr, "settings.tab_about"))
+  return win
 }

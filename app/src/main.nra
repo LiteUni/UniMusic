@@ -20,6 +20,7 @@ import { ReloadKind } from "sapling/hot"
 import * as Ui from "sapling/ui"
 import * as Windows from "sapling/windows"
 import { SettingsWindow } from "sapling/windows"
+import * as I18n from "i18n"
 
 function openSettings(state: AppState, win: SettingsWindow) uses io, alloc {
   LibraryActions.refreshCacheStats(state)
@@ -28,16 +29,6 @@ function openSettings(state: AppState, win: SettingsWindow) uses io, alloc {
 
 export function run(_args: Array<string>): int {
   App.init()
-  App.installStandardMenu(
-    quitTitle: "退出 UniMusic",
-    editTitle: "编辑",
-    undoTitle: "撤销",
-    redoTitle: "重做",
-    cutTitle: "剪切",
-    copyTitle: "拷贝",
-    pasteTitle: "粘贴",
-    selectAllTitle: "全选",
-  )
 
   const dataDir = Native.dataDir()
   Core.init(dataDir)
@@ -49,6 +40,21 @@ export function run(_args: Array<string>): int {
 
   const ui = Ui.root((s) => {
     const state = State.createState(s, dataDir, initialSettings, initialLibrary, initialPlaylists)
+    const stMenu = copy(state)
+    Ui.effect(
+      s,
+      () => stMenu.locale(),
+      (_loc) => App.installStandardMenu(
+        quitTitle: I18n.t(stMenu.tr, "menu.quit_app"),
+        editTitle: I18n.t(stMenu.tr, "menu.edit"),
+        undoTitle: I18n.t(stMenu.tr, "menu.undo"),
+        redoTitle: I18n.t(stMenu.tr, "menu.redo"),
+        cutTitle: I18n.t(stMenu.tr, "menu.cut"),
+        copyTitle: I18n.t(stMenu.tr, "menu.copy"),
+        pasteTitle: I18n.t(stMenu.tr, "menu.paste"),
+        selectAllTitle: I18n.t(stMenu.tr, "menu.select_all"),
+      ),
+    )
     Events.bindPlayer(s, state)
     const reloadKind = Hot.reloadKind()
     if (reloadKind != ReloadKind.InProcess || Arrays.length(state.plugins.list()) == 0) {
@@ -72,7 +78,11 @@ export function run(_args: Array<string>): int {
       !stHotkey.ui.searchVisible(),
     ))
     if (!Hotkey.register(hotkeys, initialSettings.hotkeyKeyCode, initialSettings.hotkeyModifiers)) {
-      Dialogs.showAlert("全局快捷键注册失败", message: "当前组合键可能已被系统或其他应用占用，请在设置中更换")
+      Dialogs.showAlert(
+        I18n.t(state.tr, "hotkey.register_failed_title"),
+        message: I18n.t(state.tr, "hotkey.register_failed_message"),
+        buttonLabel: I18n.t(state.tr, "common.ok"),
+      )
     }
 
     const settingsWin = SettingsUI.buildSettingsWindow(s, state, hotkeys)

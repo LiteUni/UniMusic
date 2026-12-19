@@ -3,7 +3,8 @@ import * as Float from "std/float"
 import * as Int from "std/int"
 import * as Str from "std/string"
 import * as Test from "std/test"
-import { CacheStats, Track } from "app/types"
+import * as AppI18n from "app/i18n"
+import { CacheStats, LOCAL_PLATFORM, Track, UNKNOWN_ARTIST } from "app/types"
 
 const KB_BYTES: int = 1024
 const MB_BYTES: int = 1048576
@@ -35,9 +36,16 @@ export function formatTime(seconds: f64): string uses alloc {
   return `${minText}:${secText}`
 }
 
-export function formatTrackLabel(track: Track): string uses alloc {
+export function displayArtist(artist: string, locale: string = "zh-Hans"): string uses alloc {
+  if (artist == UNKNOWN_ARTIST) {
+    return AppI18n.t(locale, "app.unknown_artist")
+  }
+  return artist
+}
+
+export function formatTrackLabel(track: Track, locale: string = "zh-Hans"): string uses alloc {
   if (track.artist != "") {
-    return `${track.artist} - ${track.title}`
+    return `${displayArtist(track.artist, locale)} - ${track.title}`
   }
   return track.title
 }
@@ -113,25 +121,40 @@ export function formatBytes(bytes: int): string uses alloc {
   return formatUnitTenths(bytes, GB_BYTES, "GB")
 }
 
-export function formatCacheLimit(maxBytes: int): string uses alloc {
+export function displayPlatform(platform: string, locale: string = "zh-Hans"): string uses alloc {
+  if (platform == LOCAL_PLATFORM) {
+    return AppI18n.t(locale, "app.local_platform")
+  }
+  return platform
+}
+
+export function formatCacheLimit(maxBytes: int, locale: string = "zh-Hans"): string uses alloc {
   if (maxBytes <= 0) {
-    return "已关闭"
+    return AppI18n.t(locale, "cache.off")
   }
   return formatBytes(maxBytes)
 }
 
-export function formatCacheUsage(stats: CacheStats): string uses alloc {
+export function formatCacheUsage(stats: CacheStats, locale: string = "zh-Hans"): string uses alloc {
   if (stats.maxBytes <= 0) {
     return ""
   }
   const sizeText = formatBytes(stats.usedBytes)
+  const sizeParam = AppI18n.param("size", sizeText)
   if (stats.entryCount <= 0) {
-    return `已用 ${sizeText}`
+    return AppI18n.t(locale, "cache.usage_only", [sizeParam])
   }
+  const tracksText = AppI18n.tn(locale, "cache.usage_tracks", stats.entryCount)
+  const tracksParam = AppI18n.param("tracks", tracksText)
   if (stats.promotedCount > 0) {
-    return `已用 ${sizeText} · ${Int.toString(stats.entryCount)} 首（长效 ${Int.toString(stats.promotedCount)} 首）`
+    const promotedText = AppI18n.tn(locale, "cache.usage_promoted", stats.promotedCount)
+    return AppI18n.t(
+      locale,
+      "cache.usage_with_promoted",
+      [sizeParam, tracksParam, AppI18n.param("promoted", promotedText)],
+    )
   }
-  return `已用 ${sizeText} · ${Int.toString(stats.entryCount)} 首`
+  return AppI18n.t(locale, "cache.usage_with_tracks", [sizeParam, tracksParam])
 }
 
 export function stepCacheLimitBytes(currentBytes: int, delta: int): int {
@@ -189,4 +212,35 @@ test "formatters render playback time, track labels, versions, and subscription 
   Test.eq(stepCacheLimitBytes(0, -1), 0)
   Test.eq(stepCacheLimitBytes(0, 1), 268435456)
   Test.eq(stepCacheLimitBytes(34359738368, 1), 34359738368)
+}
+
+test "formatters localize platform names, cache limit, and cache usage for zh-Hans and en" {
+  Test.eq(displayPlatform(LOCAL_PLATFORM), "本地音乐")
+  Test.eq(displayPlatform(LOCAL_PLATFORM, "en"), "Local Music")
+  Test.eq(displayPlatform("网易云音乐", "en"), "网易云音乐")
+
+  Test.eq(displayArtist(UNKNOWN_ARTIST), "未知歌手")
+  Test.eq(displayArtist(UNKNOWN_ARTIST, "en"), "Unknown Artist")
+  Test.eq(displayArtist("Artist", "en"), "Artist")
+  Test.eq(
+    formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: UNKNOWN_ARTIST }),
+    "未知歌手 - Song",
+  )
+  Test.eq(
+    formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: UNKNOWN_ARTIST }, "en"),
+    "Unknown Artist - Song",
+  )
+
+  Test.eq(formatCacheLimit(0, "en"), "Off")
+  Test.eq(formatCacheLimit(2147483648, "en"), "2 GB")
+  Test.eq(formatCacheUsage(CacheStats {}, "en"), "0 MB used")
+  Test.eq(
+    formatCacheUsage(CacheStats { usedBytes: 88290099, entryCount: 1, promotedCount: 0 }, "en"),
+    "84.2 MB used · 1 track",
+  )
+  Test.eq(
+    formatCacheUsage(CacheStats { usedBytes: 88290099, entryCount: 12, promotedCount: 1 }, "en"),
+    "84.2 MB used · 12 tracks (1 long-term)",
+  )
+  Test.eq(formatCacheUsage(CacheStats { maxBytes: 0 }, "en"), "")
 }

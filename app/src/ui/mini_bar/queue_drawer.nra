@@ -1,6 +1,7 @@
 import * as Arrays from "std/array"
 import * as Float from "std/float"
-import * as Int from "std/int"
+import * as I18n from "i18n"
+import * as Format from "app/format"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
@@ -31,19 +32,21 @@ export function buildQueueDrawer(
 
   const headerLabel = Controls.text(
     ui,
-    value: () => `播放列表 (${Int.toString(Arrays.length(st.playback.queue().tracks))})`,
+    value: () => I18n.t(st.tr, "player.queue_title", [
+      I18n.intParam("count", Arrays.length(st.playback.queue().tracks)),
+    ]),
     font: FontStyle.Semibold,
     size: 13.0,
   )
   const hintLabel = Controls.text(
     ui,
-    value: () => "拖动可排序 · 双击播放",
+    value: I18n.lazy(copy(st.tr), "player.queue_hint"),
     size: 11.5,
     color: ColorRole.Tertiary,
   )
   const clearBtn = Controls.button(
     ui,
-    title: () => "清空",
+    title: I18n.lazy(copy(st.tr), "common.clear"),
     style: ButtonStyle.Borderless,
     onClick: () => {
       Transport.clearQueue(st)
@@ -92,7 +95,7 @@ export function buildQueueDrawer(
       )
       const artist = Controls.text(
         rowScope,
-        value: () => trackAcc().artist,
+        value: () => Format.displayArtist(trackAcc().artist, locale: st.locale()),
         size: 11.5,
         color: ColorRole.Secondary,
         maxLines: 1,
@@ -105,7 +108,11 @@ export function buildQueueDrawer(
       )
       const statusTag = Controls.text(
         rowScope,
-        value: () => isCurrentIndex(indexAcc()) ? "正在播放" : trackAcc().platform,
+        value: () => (
+          isCurrentIndex(indexAcc())
+            ? I18n.t(st.tr, "player.queue_playing")
+            : Format.displayPlatform(trackAcc().platform, locale: st.locale())
+        ),
         size: 11.0,
         color: ColorRole.Tertiary,
         maxLines: 1,
@@ -121,7 +128,7 @@ export function buildQueueDrawer(
         onClick: () => Transport.removeFromQueue(st, indexAcc()),
         size: 26.0,
       )
-      Modifiers.setTooltip(rmBtn, "移出队列")
+      Modifiers.bindTooltip(rowScope, rmBtn, I18n.lazy(copy(st.tr), "player.queue_remove_tooltip"))
 
       const row = Layout.hstack(
         rowScope,

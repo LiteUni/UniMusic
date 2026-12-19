@@ -16,6 +16,7 @@ import * as Quality from "app/quality"
 import { AppSettings, LOCAL_PLATFORM, LibraryData, Playlist, PlaylistsData, Track } from "app/types"
 import * as Dialogs from "sapling/dialogs"
 import * as Ui from "sapling/ui"
+import * as I18n from "i18n"
 
 function persistLibrary(state: AppState) uses io, alloc {
   Library.saveLibrary(state.dataDir, LibraryData {
@@ -251,6 +252,12 @@ export function setLaunchAtLogin(state: AppState, enabled: bool) uses io, alloc 
   State.updateSettings(state, nextSettings)
 }
 
+export function setLanguage(state: AppState, language: string) uses io, alloc {
+  let nextSettings = copy(state.library.settings())
+  nextSettings.language = language
+  State.updateSettings(state, nextSettings)
+}
+
 export function refreshCacheStats(state: AppState) uses io, alloc {
   const st = copy(state)
   Core.getCacheStats(state.scope, (res) => {
@@ -268,12 +275,18 @@ export function adjustCacheLimit(state: AppState, delta: int) uses io, alloc {
   }
   const st = copy(state)
   Core.setCacheMaxBytes(state.scope, nextLimit, (res) => {
+    const loc = st.locale()
     match (res) {
       Ok(stats) => {
         st.library.setCacheStats(stats)
-        State.showNotice(st, `缓存上限：${Format.formatCacheLimit(stats.maxBytes)}`)
+        const limit = Format.formatCacheLimit(stats.maxBytes, locale: loc)
+        State.showNotice(st, I18n.t(st.tr, "cache.limit_notice", [I18n.param("limit", limit)]))
       }
-      Err(msg) => Dialogs.showAlert("缓存设置失败", message: Errors.formatUserError(msg))
+      Err(msg) => Dialogs.showAlert(
+        I18n.t(st.tr, "cache.limit_failed_title"),
+        message: Errors.formatUserError(msg, locale: loc),
+        buttonLabel: I18n.t(st.tr, "common.ok"),
+      )
     }
   })
 }
@@ -284,9 +297,13 @@ export function clearAudioCache(state: AppState) uses io, alloc {
     match (res) {
       Ok(stats) => {
         st.library.setCacheStats(stats)
-        State.showNotice(st, "已清空播放缓存")
+        State.showNotice(st, I18n.t(st.tr, "cache.cleared_notice"))
       }
-      Err(msg) => Dialogs.showAlert("清空缓存失败", message: Errors.formatUserError(msg))
+      Err(msg) => Dialogs.showAlert(
+        I18n.t(st.tr, "cache.clear_failed_title"),
+        message: Errors.formatUserError(msg, locale: st.locale()),
+        buttonLabel: I18n.t(st.tr, "common.ok"),
+      )
     }
   })
 }
@@ -329,11 +346,25 @@ export function downloadTrack(state: AppState, track: Track) uses io, alloc {
       Ok(_out) => {
         refreshLocalTracks(st)
         refreshCacheStats(st)
-        State.showNotice(st, `已下载：${trackCopy.title}`)
+        State.showNotice(
+          st,
+          I18n.t(st.tr, "track.downloaded_notice", [I18n.param("title", trackCopy.title)]),
+        )
       }
       Err(msg) => Dialogs.showAlert(
-        "下载失败",
-        message: `「${trackCopy.title}」${Errors.formatUserError(msg, trackCopy.platform)}`,
+        I18n.t(st.tr, "track.download_failed_title"),
+        message: I18n.t(
+          st.tr,
+          "track.download_failed_message",
+          [
+            I18n.param("title", trackCopy.title),
+            I18n.param(
+              "error",
+              Errors.formatUserError(msg, trackCopy.platform, locale: st.locale()),
+            ),
+          ],
+        ),
+        buttonLabel: I18n.t(st.tr, "common.ok"),
       )
     }
   })
@@ -352,7 +383,8 @@ export function toggleFavoriteTrack(state: AppState, track: Track) uses io, allo
     }
   })
   persistLibrary(state)
-  State.showNotice(state, added ? `已收藏：${track.title}` : `已取消收藏：${track.title}`)
+  const noticeKey = added ? "track.favorited_notice" : "track.unfavorited_notice"
+  State.showNotice(state, I18n.t(state.tr, noticeKey, [I18n.param("title", track.title)]))
 }
 
 function savePlaylists(state: AppState, data: PlaylistsData) uses io, alloc {

@@ -3,6 +3,7 @@ name = "app"
 version = "0.2.0"
 
 [dependencies]
+i18n = { workspace = true }
 sapling = { workspace = true }
 
 [exports]

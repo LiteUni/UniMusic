@@ -3,6 +3,15 @@ import * as Errors from "app/errors"
 import { AppState } from "app/player/state"
 import { PluginInfo, SubscriptionSyncResult, VarEntry } from "app/types"
 import * as Dialogs from "sapling/dialogs"
+import * as I18n from "i18n"
+
+function showActionError(state: AppState, titleKey: string, msg: string) uses io, alloc {
+  Dialogs.showAlert(
+    I18n.t(state.tr, titleKey),
+    message: Errors.formatUserError(msg, locale: state.locale()),
+    buttonLabel: I18n.t(state.tr, "common.ok"),
+  )
+}
 
 function handlePluginsReply(
   state: AppState,
@@ -13,7 +22,7 @@ function handlePluginsReply(
     Ok(list) => state.plugins.setList(list)
     Err(msg) => {
       if (alertOnErr) {
-        Dialogs.showAlert("插件操作失败", message: Errors.formatUserError(msg))
+        showActionError(state, "plugins.action_failed_title", msg)
       }
     }
   }
@@ -41,7 +50,7 @@ function finishBusySubOp(
       state.plugins.setList(outcome.plugins)
     }
     Err(msg) => {
-      Dialogs.showAlert("订阅操作失败", message: Errors.formatUserError(msg))
+      showActionError(state, "plugins.sub_action_failed_title", msg)
       refreshSubscriptions(state)
       refreshPlugins(state)
     }
@@ -54,19 +63,19 @@ export function refreshPlugins(state: AppState) uses alloc {
 }
 
 export function installPlugin(state: AppState, urlOrPath: string) uses io, alloc {
-  state.plugins.setBusy("正在安装…")
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_installing"))
   const st = copy(state)
   Core.installPlugin(state.scope, urlOrPath, (res) => finishBusyPluginsOp(st, res))
 }
 
 export function updatePlugin(state: AppState, platform: string) uses io, alloc {
-  state.plugins.setBusy("正在更新…")
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_updating"))
   const st = copy(state)
   Core.updatePlugin(state.scope, platform, (res) => finishBusyPluginsOp(st, res))
 }
 
 export function updateAllPlugins(state: AppState) uses io, alloc {
-  state.plugins.setBusy("正在更新全部…")
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_updating_all"))
   const st = copy(state)
   Core.updateAllPlugins(state.scope, (res) => finishBusyPluginsOp(st, res))
 }
@@ -115,7 +124,7 @@ export function addSubscription(
   url: string,
   escaping onSuccess: () => void uses (io, alloc),
 ) uses io, alloc {
-  state.plugins.setBusy("正在添加订阅…")
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_adding_sub"))
   const st = copy(state)
   Core.addSubscription(state.scope, name, url, (res) => {
     const succeeded = res is Ok
@@ -134,13 +143,13 @@ export function removeSubscription(state: AppState, url: string) uses alloc {
         st.plugins.setSubscriptions(list)
         refreshPlugins(st)
       }
-      Err(msg) => Dialogs.showAlert("订阅操作失败", message: Errors.formatUserError(msg))
+      Err(msg) => showActionError(st, "plugins.sub_action_failed_title", msg)
     }
   })
 }
 
 export function syncSubscriptions(state: AppState, url: string) uses io, alloc {
-  state.plugins.setBusy("正在同步订阅…")
+  state.plugins.setBusy(I18n.t(state.tr, "plugins.busy_syncing_sub"))
   const st = copy(state)
   Core.syncSubscriptions(state.scope, url, (res) => finishBusySubOp(st, res))
 }

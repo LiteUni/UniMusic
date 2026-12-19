@@ -1,0 +1,172 @@
+import * as Json from "std/json"
+import * as Maps from "std/map"
+import * as Results from "std/result"
+import { Shape, Value } from "std/shape"
+import * as Test from "std/test"
+import * as Toml from "std/toml"
+
+export type Dict = Map<string, string>
+
+function flattenRecord(
+  fields: Map<string, Value>,
+  prefix: string,
+  mutable out: Dict,
+): Result<bool, string> {
+  for (const #[key, child] of Maps.entries(fields)) {
+    const path = prefix == "" ? key : `${prefix}.${key}`
+    match (child) {
+      Value.Text(s) => {
+        out[path] = s
+      }
+      Value.Record(nested) => {
+        if (flattenRecord(nested, path, mutable out) is Err(msg)) {
+          return Err(msg)
+        }
+      }
+      _ => {
+        return Err(`${path}: expected string or nested record`)
+      }
+    }
+  }
+  return Ok(true)
+}
+
+export function flattenValue(value: Value): Result<Dict, string> uses alloc {
+  if (value is Value.Record(fields)) {
+    let out = Map<string, string> {}
+    if (flattenRecord(fields, "", mutable out) is Err(msg)) {
+      return Err(msg)
+    }
+    return Ok(out)
+  }
+  return Err("<root>: expected string or nested record")
+}
+
+export function flatten<T: Shape>(catalog: T): Result<Dict, string> uses alloc {
+  return flattenValue(Shape.toValue(catalog))
+}
+
+export function mustFlatten<T: Shape>(catalog: T): Dict uses alloc {
+  const res = flatten(catalog)
+  if (res is Err(msg)) {
+    panic(msg)
+  }
+  return res.value
+}
+
+export function fromEntries(entries: Array<#[string, string]>): Dict uses alloc {
+  let out = Map<string, string> {}
+  for (const #[key, value] of entries) {
+    out[key] = value
+  }
+  return out
+}
+
+export function fromJson(raw: string): Result<Dict, string> uses alloc {
+  return match (Json.parse(raw)) { Ok(val) => flattenValue(val), Err(msg) => Err(msg) }
+}
+
+export function fromToml(raw: string): Result<Dict, string> uses alloc {
+  return match (Toml.parse(raw)) {
+    Ok(val) => flattenValue(val)
+    Err(err) => Err(Toml.formatError(err))
+  }
+}
+
+struct NavLabels derives Shape {
+  home: string
+  library: string
+}
+
+struct SampleCatalog derives Shape {
+  title: string
+  nav: NavLabels
+}
+
+struct BadCatalog derives Shape {
+  title: string
+  count: int
+}
+
+function dictEntries(res: Result<Dict, string>): Result<Array<#[string, string]>, string> {
+  return Results.map(res, (dict) => Maps.entries(dict))
+}
+
+test "flattenValue flattens nested records and rejects non-records or non-text" {
+  const nested: Value = Value.Record(Map {
+    "app": Value.Text("UniMusic"),
+    "nav": Value.Record(Map {
+      "home": Value.Text("Home"),
+      "sub": Value.Record(Map { "a": Value.Text("A") }),
+    }),
+  })
+  Test.eq(
+    dictEntries(flattenValue(nested)),
+    Ok([#["app", "UniMusic"], #["nav.home", "Home"], #["nav.sub.a", "A"]]),
+  )
+  Test.eq(dictEntries(flattenValue(Value.Record(Map<string, Value> {}))), Ok([]))
+  Test.eq(dictEntries(flattenValue(Value.Int(1))), Err("<root>: expected string or nested record"))
+  Test.eq(
+    dictEntries(flattenValue(Value.Text("hi"))),
+    Err("<root>: expected string or nested record"),
+  )
+  Test.eq(
+    dictEntries(
+      flattenValue(Value.Record(Map { "nav": Value.Record(Map { "count": Value.Int(2) }) })),
+    ),
+    Err("nav.count: expected string or nested record"),
+  )
+  Test.eq(
+    dictEntries(flattenValue(Value.Record(Map { "items": Value.List([Value.Text("a")]) }))),
+    Err("items: expected string or nested record"),
+  )
+}
+
+test "flatten and mustFlatten work on Shape structs" {
+  const catalog = SampleCatalog {
+    title: "UniMusic",
+    nav: NavLabels { home: "Home", library: "Library" },
+  }
+  Test.eq(
+    dictEntries(flatten(catalog)),
+    Ok([#["title", "UniMusic"], #["nav.home", "Home"], #["nav.library", "Library"]]),
+  )
+  Test.eq(
+    Maps.entries(mustFlatten(catalog)),
+    [#["title", "UniMusic"], #["nav.home", "Home"], #["nav.library", "Library"]],
+  )
+  Test.eq(
+    dictEntries(flatten(BadCatalog { title: "x", count: 1 })),
+    Err("count: expected string or nested record"),
+  )
+  Test.panicsWith(
+    () => mustFlatten(BadCatalog { title: "x", count: 1 }),
+    "count: expected string or nested record",
+  )
+}
+
+test "fromEntries fromJson and fromToml" {
+  Test.eq(
+    Maps.entries(fromEntries([#["a", "1"], #["b", "2"], #["a", "3"]])),
+    [#["a", "3"], #["b", "2"]],
+  )
+  Test.eq(
+    dictEntries(fromJson(`{"app":"UniMusic","nav":{"home":"Home"}}`)),
+    Ok([#["app", "UniMusic"], #["nav.home", "Home"]]),
+  )
+  Test.eq(
+    dictEntries(fromJson(`{"nav":{"count":3}}`)),
+    Err("nav.count: expected string or nested record"),
+  )
+  Test.eq(dictEntries(fromJson(`[1, 2]`)), Err("<root>: expected string or nested record"))
+  Test.eq(dictEntries(fromJson(`{bad`)), Err("1:2: expected a string key"))
+  Test.eq(
+    dictEntries(fromToml("app = \"UniMusic\"\n[nav]\nhome = \"Home\"\n")),
+    Ok([#["app", "UniMusic"], #["nav.home", "Home"]]),
+  )
+  Test.eq(
+    dictEntries(fromToml("[nav]\ncount = 3\n")),
+    Err("nav.count: expected string or nested record"),
+  )
+  Test.eq(dictEntries(fromToml("bad = ")), Err("1:7: expected a value"))
+}

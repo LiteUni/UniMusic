@@ -114,7 +114,10 @@ function handlePlayerEvent(state: AppState, payload: string) uses io, alloc {
       LibraryActions.refreshCacheStats(state)
       Transport.next(state, false)
     } else if (ev.kind == "failed") {
-      const reason = match (ev.message) { Some(m) => Errors.formatUserError(m), None => "" }
+      const reason = match (ev.message) {
+        Some(m) => Errors.formatUserError(m, locale: state.locale())
+        None => ""
+      }
       Transport.handleTrackFailure(state, true, reason)
     } else if (ev.kind == "cmd") {
       if (ev.action is Some(act)) {

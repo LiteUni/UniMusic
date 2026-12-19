@@ -1,12 +1,13 @@
 import * as Arrays from "std/array"
-import * as Int from "std/int"
 import * as Format from "app/format"
 import * as Hotkey from "app/hotkey"
 import { HotkeyBinding } from "app/hotkey"
+import * as AppI18n from "app/i18n"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
+import * as I18n from "i18n"
 import * as Dialogs from "sapling/dialogs"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
@@ -28,12 +29,12 @@ function findQualityIndex(list: Array<string>, target: string): int {
 
 function toggleSettingRow(
   ui: Scope,
-  title: string,
+  escaping title: () => string uses alloc,
   escaping checked: () => bool uses alloc,
   escaping onChange: (on: bool) => void uses (io, alloc),
 ): View uses io, alloc {
   return Layout.hstack(ui, spacing: 12.0, children: [
-    Controls.text(ui, value: () => title),
+    Controls.text(ui, value: title),
     Layout.spacer(ui),
     Controls.toggle(ui, checked: checked, onChange: onChange),
   ])
@@ -41,6 +42,7 @@ function toggleSettingRow(
 
 function renderLocalPathRow(
   rowScope: Scope,
+  tr: I18n.Translator,
   symbolName: string,
   escaping pathAcc: () => string uses alloc,
   escaping showDivider: () => bool uses alloc,
@@ -59,7 +61,7 @@ function renderLocalPathRow(
 
   const openBtn = Controls.button(
     rowScope,
-    title: () => "打开",
+    title: I18n.lazy(tr, "common.open"),
     style: ButtonStyle.Borderless,
     onClick: () => {
       const _opened = Dialogs.revealInFinder(initialPath)
@@ -67,7 +69,7 @@ function renderLocalPathRow(
   )
   const removeBtn = Controls.button(
     rowScope,
-    title: () => "移除",
+    title: I18n.lazy(tr, "common.remove"),
     style: ButtonStyle.Borderless,
     onClick: () => onRemove(initialPath),
   )
@@ -90,21 +92,48 @@ export function buildGeneralTab(
   hotkeys: HotkeyBinding,
 ): View uses io, alloc {
   const st = copy(state)
+  const languageRow = Layout.hstack(ui, spacing: 12.0, children: [
+    Controls.text(ui, value: I18n.lazy(st.tr, "settings.language")),
+    Layout.spacer(ui),
+    Controls.popup(
+      ui,
+      items: () => [I18n.t(st.tr, "settings.language_system"), "简体中文", "English"],
+      selected: () => {
+        const lang = st.library.settings().language
+        if (lang == AppI18n.LOCALE_ZH_HANS) {
+          return 1
+        }
+        if (lang == AppI18n.LOCALE_EN) {
+          return 2
+        }
+        return 0
+      },
+      onSelect: (idx) => {
+        const nextLang = match (idx) {
+          1 => AppI18n.LOCALE_ZH_HANS
+          2 => AppI18n.LOCALE_EN
+          _ => AppI18n.LANGUAGE_SYSTEM
+        }
+        LibraryActions.setLanguage(st, nextLang)
+      },
+    ),
+  ])
+
   const loginRow = toggleSettingRow(
     ui,
-    "开机启动",
+    I18n.lazy(st.tr, "settings.launch_at_login"),
     () => st.library.settings().launchAtLogin,
     (on) => LibraryActions.setLaunchAtLogin(st, on),
   )
   const lyricRow = toggleSettingRow(
     ui,
-    "状态栏显示歌词",
+    I18n.lazy(st.tr, "settings.status_bar_lyrics"),
     () => st.library.settings().statusBarLyrics,
     (on) => LibraryActions.toggleStatusBarLyrics(st, on),
   )
   const lyricTransRow = toggleSettingRow(
     ui,
-    "状态栏歌词显示翻译",
+    I18n.lazy(st.tr, "settings.status_bar_lyric_translation"),
     () => st.library.settings().statusBarLyricTranslation,
     (on) => LibraryActions.toggleStatusBarTranslation(st, on),
   )
@@ -116,14 +145,15 @@ export function buildGeneralTab(
 
   const commonMemo = Ui.memo(ui, () => Quality.commonQualities(st.plugins.list()))
   const qualityRow = Layout.hstack(ui, spacing: 12.0, children: [
-    Controls.text(ui, value: () => "默认音质"),
+    Controls.text(ui, value: I18n.lazy(st.tr, "settings.default_quality")),
     Layout.spacer(ui),
     Controls.popup(
       ui,
       items: () => {
+        const loc = st.locale()
         let labels: Array<string> = []
         for (const q of commonMemo()) {
-          Arrays.push(mutable labels, Quality.qualityLabel(q))
+          Arrays.push(mutable labels, Quality.qualityLabel(q, locale: loc))
         }
         return labels
       },
@@ -146,7 +176,7 @@ export function buildGeneralTab(
   Modifiers.setHidden(ui, qualityRow, () => Arrays.length(commonMemo()) == 0)
 
   const dlDirRow = Layout.hstack(ui, spacing: 8.0, children: [
-    Controls.text(ui, value: () => "下载保存目录"),
+    Controls.text(ui, value: I18n.lazy(st.tr, "settings.download_dir")),
     Layout.spacer(ui),
     Controls.text(
       ui,
@@ -157,17 +187,22 @@ export function buildGeneralTab(
     ),
     Controls.button(
       ui,
-      title: () => "更改…",
+      title: I18n.lazy(st.tr, "settings.change"),
       style: ButtonStyle.Accessory,
       onClick: () => {
-        if (Dialogs.pickDirectory(title: "选择下载保存目录", canCreate: true) is Some(dir)) {
+        if (
+          Dialogs.pickDirectory(
+            title: I18n.t(st.tr, "settings.choose_download_dir"),
+            canCreate: true,
+          ) is Some(dir)
+        ) {
           LibraryActions.setDownloadDir(st, dir)
         }
       },
     ),
     Controls.button(
       ui,
-      title: () => "打开",
+      title: I18n.lazy(st.tr, "common.open"),
       style: ButtonStyle.Borderless,
       onClick: () => {
         const _opened = Dialogs.revealInFinder(Library.effectiveDownloadDir(st.library.settings()))
@@ -182,7 +217,7 @@ export function buildGeneralTab(
     onClick: () => LibraryActions.adjustCacheLimit(st, -1),
   )
   Controls.setButtonEnabled(ui, cacheDecreaseBtn, () => st.library.cacheStats().maxBytes > 0)
-  Modifiers.setTooltip(cacheDecreaseBtn, "减小缓存上限")
+  Modifiers.bindTooltip(ui, cacheDecreaseBtn, I18n.lazy(st.tr, "settings.cache_decrease_tooltip"))
 
   const cacheIncreaseBtn = Controls.button(
     ui,
@@ -195,11 +230,11 @@ export function buildGeneralTab(
     cacheIncreaseBtn,
     () => st.library.cacheStats().maxBytes < Format.MAX_CACHE_LIMIT_BYTES,
   )
-  Modifiers.setTooltip(cacheIncreaseBtn, "增大缓存上限")
+  Modifiers.bindTooltip(ui, cacheIncreaseBtn, I18n.lazy(st.tr, "settings.cache_increase_tooltip"))
 
   const cacheClearBtn = Controls.button(
     ui,
-    title: () => "清空",
+    title: I18n.lazy(st.tr, "common.clear"),
     style: ButtonStyle.Borderless,
     onClick: () => LibraryActions.clearAudioCache(st),
   )
@@ -210,10 +245,10 @@ export function buildGeneralTab(
     spacing: 8.0,
     alignment: Alignment.Center,
     children: [
-      Controls.text(ui, value: () => "播放缓存"),
+      Controls.text(ui, value: I18n.lazy(st.tr, "settings.cache_title")),
       Controls.text(
         ui,
-        value: () => Format.formatCacheUsage(st.library.cacheStats()),
+        value: () => Format.formatCacheUsage(st.library.cacheStats(), locale: st.locale()),
         size: 12.5,
         color: ColorRole.Secondary,
         maxLines: 1,
@@ -223,7 +258,12 @@ export function buildGeneralTab(
         ui,
         value: () => {
           const maxBytes = st.library.cacheStats().maxBytes
-          return maxBytes <= 0 ? "已关闭" : `上限 ${Format.formatCacheLimit(maxBytes)}`
+          if (maxBytes <= 0) {
+            return I18n.t(st.tr, "cache.off")
+          }
+          return I18n.t(st.tr, "cache.limit_label", [
+            I18n.param("limit", Format.formatCacheLimit(maxBytes, locale: st.locale())),
+          ])
         },
         size: 12.5,
         color: ColorRole.Secondary,
@@ -236,10 +276,10 @@ export function buildGeneralTab(
   )
   const cacheHint = Controls.text(
     ui,
-    value: () => "首次缓存保留 3 天，每次播放自动续期；播放满 20 次晋升为 180 天长效缓存",
+    value: I18n.lazy(st.tr, "settings.cache_hint"),
     size: 11.5,
     color: ColorRole.Tertiary,
-    maxLines: 1,
+    maxLines: 2,
   )
   const cacheSection = Layout.vstack(ui, spacing: 6.0, children: [cacheRow, cacheHint])
 
@@ -252,20 +292,20 @@ export function buildGeneralTab(
 
   const localClearBtn = Controls.button(
     ui,
-    title: () => "清空",
+    title: I18n.lazy(st.tr, "common.clear"),
     style: ButtonStyle.Borderless,
     onClick: () => LibraryActions.clearLocalSources(st),
   )
   Modifiers.setHidden(ui, localClearBtn, () => !hasCustomLocal())
 
   const localHeaderRow = Layout.hstack(ui, spacing: 8.0, children: [
-    Controls.text(ui, value: () => "本地音乐目录"),
+    Controls.text(ui, value: I18n.lazy(st.tr, "settings.local_dirs_title")),
     Controls.text(
       ui,
       value: () => (
         st.library.localScanning()
-          ? "正在后台扫描…"
-          : `共 ${Int.toString(Arrays.length(st.library.localTracks()))} 首`
+          ? I18n.t(st.tr, "settings.local_scanning")
+          : I18n.tn(st.tr, "settings.local_count", Arrays.length(st.library.localTracks()))
       ),
       size: 12.5,
       color: ColorRole.Secondary,
@@ -274,10 +314,15 @@ export function buildGeneralTab(
     Layout.spacer(ui),
     Controls.button(
       ui,
-      title: () => "添加目录…",
+      title: I18n.lazy(st.tr, "settings.add_folder"),
       style: ButtonStyle.Accessory,
       onClick: () => {
-        if (Dialogs.pickDirectory(title: "选择本地音乐目录", canCreate: false) is Some(dir)) {
+        if (
+          Dialogs.pickDirectory(
+            title: I18n.t(st.tr, "library.choose_folder_title"),
+            canCreate: false,
+          ) is Some(dir)
+        ) {
           LibraryActions.addLocalFolder(st, dir)
         }
       },
@@ -295,6 +340,7 @@ export function buildGeneralTab(
         key: (dir) => dir,
         render: (rowScope, dirAcc, idxAcc) => renderLocalPathRow(
           rowScope,
+          st.tr,
           "folder",
           dirAcc,
           () =>
@@ -309,6 +355,7 @@ export function buildGeneralTab(
         key: (filePath) => filePath,
         render: (rowScope, fileAcc, idxAcc) => renderLocalPathRow(
           rowScope,
+          st.tr,
           "music.note",
           fileAcc,
           () => idxAcc() + 1 < Arrays.length(st.library.settings().localFiles),
@@ -323,36 +370,42 @@ export function buildGeneralTab(
     },
     fallback: (emptyScope) => Controls.text(
       emptyScope,
-      value: () => "默认扫描下载保存目录，点击「添加目录…」可管理多个本地音乐文件夹",
+      value: I18n.lazy(st.tr, "settings.local_empty_hint"),
       size: 11.5,
       color: ColorRole.Tertiary,
-      maxLines: 1,
+      maxLines: 2,
     ),
   )
 
   const hk = copy(hotkeys)
+  const recorder = Controls.shortcutRecorder(
+    ui,
+    display: () => {
+      const cur = st.library.settings()
+      return Hotkey.formatHotkey(cur.hotkeyModifiers, cur.hotkeyLabel)
+    },
+    prompt: I18n.t(st.tr, "settings.hotkey_prompt"),
+    onRecord: (code, mods, label) => {
+      const cur = st.library.settings()
+      if (code == cur.hotkeyKeyCode && mods == cur.hotkeyModifiers) {
+        return
+      }
+      if (Hotkey.register(hk, code, mods)) {
+        LibraryActions.setHotkey(st, code, mods, label)
+      } else {
+        Dialogs.showAlert(
+          I18n.t(st.tr, "hotkey.unavailable_title"),
+          message: I18n.t(st.tr, "hotkey.unavailable_message"),
+          buttonLabel: I18n.t(st.tr, "common.ok"),
+        )
+      }
+    },
+  )
+  Controls.bindShortcutRecorderPrompt(ui, recorder, I18n.lazy(st.tr, "settings.hotkey_prompt"))
   const hotkeyRow = Layout.hstack(ui, spacing: 12.0, children: [
-    Controls.text(ui, value: () => "全局搜索快捷键"),
+    Controls.text(ui, value: I18n.lazy(st.tr, "settings.global_hotkey")),
     Layout.spacer(ui),
-    Controls.shortcutRecorder(
-      ui,
-      display: () => {
-        const cur = st.library.settings()
-        return Hotkey.formatHotkey(cur.hotkeyModifiers, cur.hotkeyLabel)
-      },
-      prompt: "请按下快捷键…",
-      onRecord: (code, mods, label) => {
-        const cur = st.library.settings()
-        if (code == cur.hotkeyKeyCode && mods == cur.hotkeyModifiers) {
-          return
-        }
-        if (Hotkey.register(hk, code, mods)) {
-          LibraryActions.setHotkey(st, code, mods, label)
-        } else {
-          Dialogs.showAlert("快捷键不可用", message: "该组合键可能已被系统或其他应用占用")
-        }
-      },
-    ),
+    recorder,
   ])
 
   const formStack = Layout.vstack(
@@ -360,6 +413,7 @@ export function buildGeneralTab(
     spacing: 14.0,
     insets: Some(Insets { top: 20.0, right: 24.0, bottom: 20.0, left: 24.0 }),
     children: [
+      languageRow,
       loginRow,
       lyricRow,
       lyricTransSection,

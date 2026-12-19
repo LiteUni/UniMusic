@@ -1,0 +1,101 @@
+import * as Cells from "std/cell"
+import * as Test from "std/test"
+import * as En from "app/i18n/en"
+import * as ZhHans from "app/i18n/zh_hans"
+import * as I18n from "i18n"
+
+export const LANGUAGE_SYSTEM: string = "system"
+export const LOCALE_ZH_HANS: string = "zh-Hans"
+export const LOCALE_EN: string = "en"
+
+export const param = I18n.param
+
+export function resolveLocale(settingLanguage: string, systemLocale: string): string uses alloc {
+  const target = (
+    settingLanguage == "" || settingLanguage == LANGUAGE_SYSTEM
+      ? systemLocale
+      : settingLanguage
+  )
+  const matched = I18n.negotiate([target], [LOCALE_ZH_HANS, "zh-Hant", "zh", LOCALE_EN], LOCALE_EN)
+  if (matched == "zh-Hant" || matched == "zh") {
+    return LOCALE_ZH_HANS
+  }
+  return matched
+}
+
+export function appBundle(): I18n.Bundle uses alloc {
+  let bundle = I18n.createBundle(LOCALE_EN)
+  I18n.addDict(mutable bundle, LOCALE_ZH_HANS, ZhHans.dict())
+  I18n.addDict(mutable bundle, LOCALE_EN, En.dict())
+  return bundle
+}
+
+function singleLocaleBundle(resolvedLocale: string): I18n.Bundle uses alloc {
+  let bundle = I18n.createBundle(resolvedLocale)
+  const dict = resolvedLocale == LOCALE_ZH_HANS ? ZhHans.dict() : En.dict()
+  I18n.addDict(mutable bundle, resolvedLocale, dict)
+  return bundle
+}
+
+export function t(locale: string, key: string, params: I18n.Params = []): string uses alloc {
+  const resolved = resolveLocale(locale, "")
+  return I18n.translate(singleLocaleBundle(resolved), resolved, key, params)
+}
+
+export function tn(
+  locale: string,
+  key: string,
+  count: int,
+  params: I18n.Params = [],
+): string uses alloc {
+  const resolved = resolveLocale(locale, "")
+  return I18n.translatePlural(singleLocaleBundle(resolved), resolved, key, count, params)
+}
+
+export function createTranslator(
+  escaping locale: () => string uses alloc,
+): I18n.Translator uses alloc {
+  return I18n.translator(appBundle(), locale)
+}
+
+test "zh-Hans and en catalogs have exact key parity" {
+  const b = appBundle()
+  Test.eq(b.locales, [LOCALE_ZH_HANS, LOCALE_EN])
+  Test.eq(I18n.missingKeys(b, LOCALE_ZH_HANS, LOCALE_EN), [])
+  Test.eq(I18n.missingKeys(b, LOCALE_EN, LOCALE_ZH_HANS), [])
+}
+
+test "resolveLocale maps Chinese variants to zh-Hans and others to en" {
+  Test.eq(resolveLocale("system", "zh-CN"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh-SG"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh-Hans"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh_TW.UTF-8"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh-Hant-HK"), "zh-Hans")
+  Test.eq(resolveLocale("system", "zh-Hant"), "zh-Hans")
+  Test.eq(resolveLocale("system", "en-US"), "en")
+  Test.eq(resolveLocale("system", "ja-JP"), "en")
+  Test.eq(resolveLocale("", "zh_CN.UTF-8"), "zh-Hans")
+  Test.eq(resolveLocale("zh-Hans", "en-US"), "zh-Hans")
+  Test.eq(resolveLocale("zh-TW", "en-US"), "zh-Hans")
+  Test.eq(resolveLocale("en", "zh-CN"), "en")
+  Test.eq(resolveLocale("en-GB", "zh-CN"), "en")
+  Test.eq(resolveLocale("fr-FR", "zh-CN"), "en")
+}
+
+test "t, tn, and createTranslator format templates and plurals cleanly" {
+  Test.eq(t("zh-Hans", "menu.quit_app"), "退出 UniMusic")
+  Test.eq(t("en", "menu.quit_app"), "Quit UniMusic")
+  Test.eq(t("zh-TW", "menu.quit_app"), "退出 UniMusic")
+  Test.eq(t("en", "playlists.added_notice", [param("name", "Night Run")]), "Added to \"Night Run\"")
+  Test.eq(tn("en", "playlists.track_count", 1), "1 track")
+  Test.eq(tn("en", "playlists.track_count", 5), "5 tracks")
+  Test.eq(tn("zh-Hans", "playlists.track_count", 5), "5 首歌曲")
+
+  const cur = Cells.create(LOCALE_ZH_HANS)
+  const tr = createTranslator(() => Cells.get(cur))
+  const getSettings = I18n.lazy(tr, "settings.window_title")
+  Test.eq(getSettings(), "UniMusic 设置")
+  Cells.set(cur, LOCALE_EN)
+  Test.eq(getSettings(), "UniMusic Settings")
+}

@@ -1,0 +1,156 @@
+import * as Str from "std/string"
+import * as Test from "std/test"
+import * as Locale from "i18n/locale"
+
+export enum PluralCategory derives Equatable, Show {
+  Zero
+  One
+  Two
+  Few
+  Many
+  Other
+}
+
+export function categorySuffix(category: PluralCategory): string {
+  return match (category) {
+    PluralCategory.Zero => "zero"
+    PluralCategory.One => "one"
+    PluralCategory.Two => "two"
+    PluralCategory.Few => "few"
+    PluralCategory.Many => "many"
+    PluralCategory.Other => "other"
+  }
+}
+
+function primaryLanguage(locale: string): string {
+  const norm = Locale.normalize(locale)
+  if (Str.indexOf(norm, "-") is Some(dash)) {
+    if (Str.slice(norm, 0, dash) is Some(lang)) {
+      return lang
+    }
+  }
+  return norm
+}
+
+function slavicCategory(n: int, singularOnly: bool): PluralCategory {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (singularOnly ? n == 1 : mod10 == 1 && mod100 != 11) {
+    return PluralCategory.One
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return PluralCategory.Few
+  }
+  return PluralCategory.Many
+}
+
+function arabicCategory(n: int): PluralCategory {
+  if (n == 0) {
+    return PluralCategory.Zero
+  }
+  if (n == 1) {
+    return PluralCategory.One
+  }
+  if (n == 2) {
+    return PluralCategory.Two
+  }
+  const mod100 = n % 100
+  if (mod100 >= 3 && mod100 <= 10) {
+    return PluralCategory.Few
+  }
+  if (mod100 >= 11 && mod100 <= 99) {
+    return PluralCategory.Many
+  }
+  return PluralCategory.Other
+}
+
+export function selectCardinal(locale: string, count: int): PluralCategory uses alloc {
+  const n = count < 0 ? -count : count
+  const lang = primaryLanguage(locale)
+  return match (lang) {
+    "zh" | "ja" | "ko" | "vi" | "th" | "id" | "ms" => PluralCategory.Other
+    "fr" => n == 0 || n == 1 ? PluralCategory.One : PluralCategory.Other
+    "ru" | "uk" => slavicCategory(n, false)
+    "pl" => slavicCategory(n, true)
+    "ar" => arabicCategory(n)
+    _ => n == 1 ? PluralCategory.One : PluralCategory.Other
+  }
+}
+
+test "categorySuffix maps every variant" {
+  Test.eq(categorySuffix(PluralCategory.Zero), "zero")
+  Test.eq(categorySuffix(PluralCategory.One), "one")
+  Test.eq(categorySuffix(PluralCategory.Two), "two")
+  Test.eq(categorySuffix(PluralCategory.Few), "few")
+  Test.eq(categorySuffix(PluralCategory.Many), "many")
+  Test.eq(categorySuffix(PluralCategory.Other), "other")
+}
+
+test "selectCardinal east asian and southeast asian always other" {
+  for (const loc of ["zh-Hans-CN", "ja-JP", "ko", "vi", "th", "id", "ms"]) {
+    Test.eq(selectCardinal(loc, 0), PluralCategory.Other)
+    Test.eq(selectCardinal(loc, 1), PluralCategory.Other)
+    Test.eq(selectCardinal(loc, 2), PluralCategory.Other)
+    Test.eq(selectCardinal(loc, 100), PluralCategory.Other)
+  }
+}
+
+test "selectCardinal french uses one for 0 and 1" {
+  Test.eq(selectCardinal("fr-CA", 0), PluralCategory.One)
+  Test.eq(selectCardinal("fr", 1), PluralCategory.One)
+  Test.eq(selectCardinal("fr", -1), PluralCategory.One)
+  Test.eq(selectCardinal("fr", 2), PluralCategory.Other)
+}
+
+test "selectCardinal russian and ukrainian" {
+  for (const loc of ["ru-RU", "uk"]) {
+    Test.eq(selectCardinal(loc, 1), PluralCategory.One)
+    Test.eq(selectCardinal(loc, 21), PluralCategory.One)
+    Test.eq(selectCardinal(loc, 101), PluralCategory.One)
+    Test.eq(selectCardinal(loc, -21), PluralCategory.One)
+    Test.eq(selectCardinal(loc, 2), PluralCategory.Few)
+    Test.eq(selectCardinal(loc, 4), PluralCategory.Few)
+    Test.eq(selectCardinal(loc, 22), PluralCategory.Few)
+    Test.eq(selectCardinal(loc, 0), PluralCategory.Many)
+    Test.eq(selectCardinal(loc, 5), PluralCategory.Many)
+    Test.eq(selectCardinal(loc, 11), PluralCategory.Many)
+    Test.eq(selectCardinal(loc, 12), PluralCategory.Many)
+    Test.eq(selectCardinal(loc, 14), PluralCategory.Many)
+    Test.eq(selectCardinal(loc, 111), PluralCategory.Many)
+  }
+}
+
+test "selectCardinal polish" {
+  Test.eq(selectCardinal("pl", 1), PluralCategory.One)
+  Test.eq(selectCardinal("pl", -1), PluralCategory.One)
+  Test.eq(selectCardinal("pl", 2), PluralCategory.Few)
+  Test.eq(selectCardinal("pl", 24), PluralCategory.Few)
+  Test.eq(selectCardinal("pl", 0), PluralCategory.Many)
+  Test.eq(selectCardinal("pl", 5), PluralCategory.Many)
+  Test.eq(selectCardinal("pl", 12), PluralCategory.Many)
+  Test.eq(selectCardinal("pl", 21), PluralCategory.Many)
+}
+
+test "selectCardinal arabic" {
+  Test.eq(selectCardinal("ar-EG", 0), PluralCategory.Zero)
+  Test.eq(selectCardinal("ar", 1), PluralCategory.One)
+  Test.eq(selectCardinal("ar", -1), PluralCategory.One)
+  Test.eq(selectCardinal("ar", 2), PluralCategory.Two)
+  Test.eq(selectCardinal("ar", 3), PluralCategory.Few)
+  Test.eq(selectCardinal("ar", 10), PluralCategory.Few)
+  Test.eq(selectCardinal("ar", 103), PluralCategory.Few)
+  Test.eq(selectCardinal("ar", 11), PluralCategory.Many)
+  Test.eq(selectCardinal("ar", 99), PluralCategory.Many)
+  Test.eq(selectCardinal("ar", 199), PluralCategory.Many)
+  Test.eq(selectCardinal("ar", 100), PluralCategory.Other)
+  Test.eq(selectCardinal("ar", 102), PluralCategory.Other)
+}
+
+test "selectCardinal default english german spanish etc" {
+  for (const loc of ["en_US.UTF-8", "de", "es", "it", "pt", "nl", "sv", ""]) {
+    Test.eq(selectCardinal(loc, 0), PluralCategory.Other)
+    Test.eq(selectCardinal(loc, 1), PluralCategory.One)
+    Test.eq(selectCardinal(loc, -1), PluralCategory.One)
+    Test.eq(selectCardinal(loc, 2), PluralCategory.Other)
+  }
+}

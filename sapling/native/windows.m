@@ -258,6 +258,18 @@ void SPLWindowSetContent(int64_t winHandle, int64_t viewHandle) {
   }
 }
 
+void SPLWindowSetTitle(int64_t winHandle, const char *title) {
+  id obj = SPLGetHandle(winHandle);
+  if (![obj isKindOfClass:[NSWindow class]]) {
+    return;
+  }
+  NSWindow *win = (NSWindow *)obj;
+  NSString *nextTitle = SPLStringFromUTF8(title);
+  if (![win.title isEqualToString:nextTitle]) {
+    win.title = nextTitle;
+  }
+}
+
 int64_t SPLWindowCreateSettings(const char *title, double width, double height) {
   EnsureWindowTables();
   CGFloat w = width > 0.0 ? (CGFloat)width : 580.0;
@@ -360,6 +372,29 @@ void SPLWindowAddTab(int64_t winHandle, const char *title, const char *symbolNam
   if (win.savedTabIndex >= 0 && (NSInteger)win.tabs.tabViewItems.count == win.savedTabIndex + 1) {
     win.tabs.selectedTabViewItemIndex = win.savedTabIndex;
     win.savedTabIndex = -1;
+  }
+}
+
+void SPLSettingsWindowSetTabTitle(int64_t winHandle, int32_t tabIndex, const char *title) {
+  id obj = SPLGetHandle(winHandle);
+  if (![obj isKindOfClass:[SaplingSettingsWindow class]]) {
+    return;
+  }
+  SaplingSettingsWindow *win = (SaplingSettingsWindow *)obj;
+  NSArray<NSTabViewItem *> *tabItems = win.tabs.tabViewItems;
+  if (tabIndex < 0 || tabIndex >= (int32_t)tabItems.count) {
+    return;
+  }
+  NSString *label = SPLStringFromUTF8(title);
+  NSTabViewItem *item = tabItems[(NSUInteger)tabIndex];
+  item.label = label;
+  item.viewController.title = label;
+  for (NSToolbarItem *tbItem in win.toolbar.items) {
+    if ([tbItem.itemIdentifier isEqual:item.identifier]) {
+      tbItem.label = label;
+      tbItem.paletteLabel = label;
+      break;
+    }
   }
 }
 

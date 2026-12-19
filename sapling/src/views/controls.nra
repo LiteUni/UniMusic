@@ -160,6 +160,18 @@ export function bindTextField(
   Ui.effect(ui, value, (textValue) => NativeControls.textFieldSetText(handle, textValue))
 }
 
+export function bindTextFieldPlaceholder(
+  ui: Scope,
+  view: View,
+  escaping placeholder: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, placeholder, (nextPlaceholder) => NativeControls.textFieldSetPlaceholder(
+    handle,
+    nextPlaceholder,
+  ))
+}
+
 export function toggle(
   ui: Scope,
   escaping checked: () => bool uses alloc,
@@ -228,4 +240,16 @@ export function shortcutRecorder(
     nextDisplay,
   ))
   return View { handle }
+}
+
+export function bindShortcutRecorderPrompt(
+  ui: Scope,
+  view: View,
+  escaping prompt: () => string uses alloc,
+) uses io, alloc {
+  const handle = view.handle
+  Ui.effect(ui, prompt, (nextPrompt) => NativeControls.shortcutRecorderSetPrompt(
+    handle,
+    nextPrompt,
+  ))
 }
