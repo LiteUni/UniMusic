@@ -1,5 +1,16 @@
 # app
 
+## 0.3.0
+
+### Minor changes
+
+- Add i18n workspace library and localize UniMusic
+
+### Patch changes
+
+- Updated dependency i18n to 0.2.0
+- Updated dependency sapling to 0.3.0
+
 ## 0.2.0
 
 ### Minor changes

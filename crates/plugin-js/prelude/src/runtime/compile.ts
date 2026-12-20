@@ -162,7 +162,7 @@ function createPluginEnv(state: PluginUserState): PluginEnv {
     get userVariables(): Record<string, string> {
       return { ...state.userVariables }
     },
-    appVersion: '0.2.0',
+    appVersion: '0.3.0',
     os: 'macos',
     lang: 'zh-CN',
   }
