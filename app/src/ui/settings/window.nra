@@ -1,8 +1,3 @@
-import { HotkeyBinding } from "app/hotkey"
-import { AppState } from "app/player/state"
-import * as GeneralTab from "app/ui/settings/general_tab"
-import * as PluginsTab from "app/ui/settings/plugins_tab"
-import { APP_VERSION } from "app/version"
 import * as I18n from "i18n"
 import { Scope } from "sapling/ui"
 import * as Views from "sapling/views"
@@ -11,6 +6,11 @@ import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Windows from "sapling/windows"
 import { SettingsWindow, TabSpec } from "sapling/windows"
+import { HotkeyBinding } from "app/hotkey"
+import { AppState } from "app/player/state"
+import * as GeneralTab from "app/ui/settings/general_tab"
+import * as PluginsTab from "app/ui/settings/plugins_tab"
+import { APP_VERSION } from "app/version"
 
 function buildAboutTab(ui: Scope, state: AppState): View uses io, alloc {
   const st = copy(state)
@@ -28,21 +28,12 @@ function buildAboutTab(ui: Scope, state: AppState): View uses io, alloc {
         color: ColorRole.Secondary,
       ),
       Controls.text(ui, value: I18n.lazy(st.tr, "app.about_tagline"), color: ColorRole.Secondary),
-      Controls.text(
-        ui,
-        value: I18n.lazy(st.tr, "app.license"),
-        size: 11.0,
-        color: ColorRole.Tertiary,
-      ),
+      Controls.text(ui, value: I18n.lazy(st.tr, "app.license"), size: 11.0, color: ColorRole.Tertiary),
     ],
   )
 }
 
-export function buildSettingsWindow(
-  ui: Scope,
-  state: AppState,
-  hotkeys: HotkeyBinding,
-): SettingsWindow uses io, alloc {
+export function buildSettingsWindow(ui: Scope, state: AppState, hotkeys: HotkeyBinding): SettingsWindow uses io, alloc {
   const st = copy(state)
   const win = Windows.settingsWindow(
     ui,

@@ -18,10 +18,7 @@ export struct ReconcilePlan derives Equatable, Show {
   removedIndices: Array<int>
 }
 
-export function planReconcile<K: Equatable & Hashable>(
-  oldKeys: Array<K>,
-  newKeys: Array<K>,
-): ReconcilePlan uses alloc {
+export function planReconcile<K: Equatable & Hashable>(oldKeys: Array<K>, newKeys: Array<K>): ReconcilePlan uses alloc {
   const oldLen = Arrays.length(oldKeys)
   let heads: Map<K, int> = Map {}
   let nextOld: Array<int> = match (Arrays.filled(-1, oldLen)) { Some(arr) => arr, None => [] }
@@ -139,11 +136,7 @@ export function showOr(
     if (mounted) {
       Glass.prepareTransition(box, dir)
     }
-    const view = Ui.replaceSlot(slot, (nextScope) => (
-      visible
-        ? child(nextScope)
-        : fallback(nextScope)
-    ))
+    const view = Ui.replaceSlot(slot, (nextScope) => (visible ? child(nextScope) : fallback(nextScope)))
     Layout.setChildren(container, [view])
     if (mounted) {
       Glass.commitTransition(box)
@@ -204,8 +197,7 @@ export function each<T: Equatable, K: Equatable & Hashable>(
     Ui.disposeChildren(parentScope, removedScopes)
 
     let structureChanged =
-      (Arrays.length(plan.removedIndices) > 0 ||
-        Arrays.length(plan.actions) != Arrays.length(currentEntries))
+      (Arrays.length(plan.removedIndices) > 0 || Arrays.length(plan.actions) != Arrays.length(currentEntries))
     const actionCount = Arrays.length(plan.actions)
     let nextEntries: Array<Entry<T, K>> = Arrays.withCapacity(actionCount)
     let nextViews: Array<View> = Arrays.withCapacity(actionCount)

@@ -18,24 +18,15 @@ function splitNonEmptyLines(raw: string): Array<string> uses alloc {
   return out
 }
 
-export function openFile(
-  title: string = "",
-  extensions: Array<string> = [],
-): Option<string> uses io, alloc {
+export function openFile(title: string = "", extensions: Array<string> = []): Option<string> uses io, alloc {
   return Native.openFile(title, Str.join(extensions, "\n"))
 }
 
-export function pickDirectory(
-  title: string = "",
-  canCreate: bool = false,
-): Option<string> uses io, alloc {
+export function pickDirectory(title: string = "", canCreate: bool = false): Option<string> uses io, alloc {
   return Native.pickDirectory(title, canCreate)
 }
 
-export function pickFiles(
-  title: string = "",
-  extensions: Array<string> = [],
-): Array<string> uses io, alloc {
+export function pickFiles(title: string = "", extensions: Array<string> = []): Array<string> uses io, alloc {
   return splitNonEmptyLines(Native.pickFiles(title, Str.join(extensions, "\n")))
 }
 

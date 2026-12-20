@@ -1,8 +1,5 @@
 import * as Arrays from "std/array"
 import * as Float from "std/float"
-import * as Library from "app/library"
-import { TopListItem } from "app/types"
-import * as MediaRow from "app/ui/components/media_row"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
@@ -11,6 +8,9 @@ import * as Components from "sapling/views/components"
 import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Library from "app/library"
+import { TopListItem } from "app/types"
+import * as MediaRow from "app/ui/components/media_row"
 
 const CHART_ROW_HEIGHT = 56.0
 
@@ -91,10 +91,7 @@ export function buildChartsOverview(
   return ChartsOverview { pillsScroll, chartsScroll: vlist.view, scrollHeight }
 }
 
-export function filterChartRows(
-  rows: Array<FlattenedChartRow>,
-  query: string,
-): Array<FlattenedChartRow> uses alloc {
+export function filterChartRows(rows: Array<FlattenedChartRow>, query: string): Array<FlattenedChartRow> uses alloc {
   const needle = Library.normalizeFilterQuery(query)
   if (needle == "") {
     return copy(rows)

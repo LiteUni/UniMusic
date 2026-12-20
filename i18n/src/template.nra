@@ -38,10 +38,7 @@ function appendSlice(mutable out: StringBuilder, text: string, start: int, end: 
   }
 }
 
-function resolveDelimiters(
-  template: string,
-  lookup: (string) => Option<string>,
-): string uses alloc {
+function resolveDelimiters(template: string, lookup: (string) => Option<string>): string uses alloc {
   const len = Str.length(template)
   let out = Str.builder()
   let lastCopied = 0
@@ -127,16 +124,10 @@ test "resolve handles trimming duplicates escapes unknown and utf8" {
   Test.eq(resolve("Unclosed {{ name", [param("name", "Ana")]), "Unclosed {{ name")
   Test.eq(resolve("a\\b {{n}}", [intParam("n", -3)]), "a\\b -3")
   Test.eq(resolve("{{a}} {{b}}", [param("a", "{{b}}"), param("b", "2")]), "{{b}} 2")
-  Test.eq(
-    resolve("正在播放 {{ title }}（{{ count }} 首）", [param("title", "稻香"), intParam("count", 3)]),
-    "正在播放 稻香（3 首）",
-  )
+  Test.eq(resolve("正在播放 {{ title }}（{{ count }} 首）", [param("title", "稻香"), intParam("count", 3)]), "正在播放 稻香（3 首）")
 }
 
 test "resolveMap resolves from map" {
   const m: Map<string, string> = Map { "user": "Bo", "count": "4" }
-  Test.eq(
-    resolveMap("{{ user }}: {{count}} / \\{{keep}} / {{other}}", m),
-    "Bo: 4 / {{keep}} / {{other}}",
-  )
+  Test.eq(resolveMap("{{ user }}: {{count}} / \\{{keep}} / {{other}}", m), "Bo: 4 / {{keep}} / {{other}}")
 }

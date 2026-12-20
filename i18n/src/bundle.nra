@@ -63,20 +63,11 @@ export function addCatalog<T: Shape>(
   }
 }
 
-export function mustAddCatalog<T: Shape>(
-  mutable bundle: Bundle,
-  locale: string,
-  catalog: T,
-) uses alloc {
+export function mustAddCatalog<T: Shape>(mutable bundle: Bundle, locale: string, catalog: T) uses alloc {
   addDict(mutable bundle, locale, Flatten.mustFlatten(catalog))
 }
 
-export function translate(
-  bundle: Bundle,
-  locale: string,
-  key: string,
-  params: Params = [],
-): string uses alloc {
+export function translate(bundle: Bundle, locale: string, key: string, params: Params = []): string uses alloc {
   if (bundle.dicts[locale] is Some(directDict)) {
     if (directDict[key] is Some(tmpl)) {
       return Template.resolve(tmpl, params)
@@ -108,12 +99,7 @@ function withCountParam(count: int, params: Params): Params {
   return effective
 }
 
-function lookupPluralTemplate(
-  dict: Dict,
-  locale: string,
-  key: string,
-  count: int,
-): Option<string> uses alloc {
+function lookupPluralTemplate(dict: Dict, locale: string, key: string, count: int): Option<string> uses alloc {
   const cat = Plural.selectCardinal(locale, count)
   const suffix = Plural.categorySuffix(cat)
   if (dict[`${key}_${suffix}`] is Some(tmpl)) {
@@ -166,11 +152,7 @@ function pluralBase(key: string): Option<string> {
   return None
 }
 
-export function missingKeys(
-  bundle: Bundle,
-  referenceLocale: string,
-  targetLocale: string,
-): Array<string> uses alloc {
+export function missingKeys(bundle: Bundle, referenceLocale: string, targetLocale: string): Array<string> uses alloc {
   const refNorm = Locale.normalize(referenceLocale)
   const targetNorm = Locale.normalize(targetLocale)
   const refDictOpt = bundle.dicts[refNorm]
@@ -207,10 +189,7 @@ function joinKey(prefix: string, suffix: string): string {
   return `${prefix}.${suffix}`
 }
 
-export function translator(
-  bundle: Bundle,
-  escaping locale: () => string uses alloc,
-): Translator uses alloc {
+export function translator(bundle: Bundle, escaping locale: () => string uses alloc): Translator uses alloc {
   return Translator { bundle: copy(bundle), locale, prefix: "" }
 }
 
@@ -226,12 +205,7 @@ export function t(tr: Translator, key: string, params: Params = []): string uses
   return translate(tr.bundle, tr.locale(), joinKey(tr.prefix, key), params)
 }
 
-export function tn(
-  tr: Translator,
-  key: string,
-  count: int,
-  params: Params = [],
-): string uses alloc {
+export function tn(tr: Translator, key: string, count: int, params: Params = []): string uses alloc {
   return translatePlural(tr.bundle, tr.locale(), joinKey(tr.prefix, key), count, params)
 }
 
@@ -260,10 +234,7 @@ test "createBundle addDict addCatalog and mustAddCatalog" {
   addDict(mutable bundle, "zh_CN.UTF-8", Map { "a": "1", "b": "2" })
   addDict(mutable bundle, "zh-CN", Map { "b": "2b", "c": "3" })
   Test.eq(bundle.locales, ["zh-CN"])
-  Test.eq(
-    Options.map(bundle.dicts["zh-CN"], (d) => Maps.entries(d)),
-    Some([#["a", "1"], #["b", "2b"], #["c", "3"]]),
-  )
+  Test.eq(Options.map(bundle.dicts["zh-CN"], (d) => Maps.entries(d)), Some([#["a", "1"], #["b", "2b"], #["c", "3"]]))
 
   const res = addCatalog(mutable bundle, "en_US", TestCatalog {
     title: "UniMusic",
@@ -271,10 +242,7 @@ test "createBundle addDict addCatalog and mustAddCatalog" {
   })
   Test.eq(res, Ok(2))
   Test.eq(bundle.locales, ["zh-CN", "en-US"])
-  Test.eq(
-    addCatalog(mutable bundle, "fr", BadTestCatalog { count: 1 }),
-    Err("count: expected string or nested record"),
-  )
+  Test.eq(addCatalog(mutable bundle, "fr", BadTestCatalog { count: 1 }), Err("count: expected string or nested record"))
 
   mustAddCatalog(mutable bundle, "de", TestCatalog {
     title: "UniMusic DE",
@@ -292,11 +260,7 @@ test "createBundle addDict addCatalog and mustAddCatalog" {
 
 test "translate walks fallbackChain and resolves missing key templates" {
   let bundle = createBundle("en")
-  addDict(mutable bundle, "en", Map {
-    "greeting": "Hello {{ name }}",
-    "onlyEn": "English only",
-    "empty": "Non-empty",
-  })
+  addDict(mutable bundle, "en", Map { "greeting": "Hello {{ name }}", "onlyEn": "English only", "empty": "Non-empty" })
   addDict(mutable bundle, "zh-Hans", Map { "greeting": "你好 {{ name }}", "empty": "" })
 
   Test.eq(translate(bundle, "zh_CN.UTF-8", "greeting", [Template.param("name", "Lili")]), "你好 Lili")
@@ -321,21 +285,12 @@ test "translatePlural handles CLDR forms count injection and fallback" {
   })
 
   Test.eq(translatePlural(bundle, "en", "songs", 1, [Template.param("artist", "A")]), "1 song by A")
+  Test.eq(translatePlural(bundle, "en", "songs", 3, [Template.param("artist", "A")]), "3 songs by A")
   Test.eq(
-    translatePlural(bundle, "en", "songs", 3, [Template.param("artist", "A")]),
-    "3 songs by A",
-  )
-  Test.eq(
-    translatePlural(bundle, "en", "songs", 1000, [
-      Template.param("count", "1,000"),
-      Template.param("artist", "A"),
-    ]),
+    translatePlural(bundle, "en", "songs", 1000, [Template.param("count", "1,000"), Template.param("artist", "A")]),
     "1,000 songs by A",
   )
-  Test.eq(
-    translatePlural(bundle, "zh_CN", "songs", 1, [Template.param("artist", "周杰伦")]),
-    "1 首歌曲（周杰伦）",
-  )
+  Test.eq(translatePlural(bundle, "zh_CN", "songs", 1, [Template.param("artist", "周杰伦")]), "1 首歌曲（周杰伦）")
   Test.eq(translatePlural(bundle, "ru", "songs", 21), "21 песня")
   Test.eq(translatePlural(bundle, "ru", "songs", 22), "22 песни")
   Test.eq(translatePlural(bundle, "ru", "songs", 11), "11 песен")

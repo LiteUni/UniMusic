@@ -1,9 +1,5 @@
 import * as Arrays from "std/array"
 import * as Str from "std/string"
-import * as Format from "app/format"
-import * as PluginActions from "app/player/plugin_actions"
-import { AppState } from "app/player/state"
-import { SubscriptionInfo } from "app/types"
 import * as I18n from "i18n"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
@@ -13,6 +9,10 @@ import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, View } from "sapl
 import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Format from "app/format"
+import * as PluginActions from "app/player/plugin_actions"
+import { AppState } from "app/player/state"
+import { SubscriptionInfo } from "app/types"
 
 function renderSubscriptionRow(
   rowScope: Scope,
@@ -39,12 +39,7 @@ function renderSubscriptionRow(
     color: ColorRole.Secondary,
     maxLines: 1,
   )
-  const infoCol = Layout.vstack(
-    rowScope,
-    spacing: 2.0,
-    alignment: Alignment.Leading,
-    children: [titleText, urlText],
-  )
+  const infoCol = Layout.vstack(rowScope, spacing: 2.0, alignment: Alignment.Leading, children: [titleText, urlText])
 
   const syncBtn = Controls.button(
     rowScope,
@@ -108,12 +103,7 @@ export function buildSubscriptionsView(
     alignment: Alignment.Center,
     children: [
       backBtn,
-      Controls.text(
-        ui,
-        value: I18n.lazy(st.tr, "plugins.sub_title"),
-        font: FontStyle.Semibold,
-        size: 14.0,
-      ),
+      Controls.text(ui, value: I18n.lazy(st.tr, "plugins.sub_title"), font: FontStyle.Semibold, size: 14.0),
       busyText,
       Layout.spacer(ui),
       syncAllBtn,
@@ -127,15 +117,10 @@ export function buildSubscriptionsView(
     if (cleanUrl == "" || st.plugins.busy() != "") {
       return
     }
-    PluginActions.addSubscription(
-      st,
-      Str.trim(nameInput()),
-      cleanUrl,
-      () => {
-        setNameInput("")
-        setUrlInput("")
-      },
-    )
+    PluginActions.addSubscription(st, Str.trim(nameInput()), cleanUrl, () => {
+      setNameInput("")
+      setUrlInput("")
+    })
   }
 
   const nameField = Controls.textField(
@@ -159,11 +144,7 @@ export function buildSubscriptionsView(
   Controls.bindTextField(ui, urlField, urlInput)
   Controls.bindTextFieldPlaceholder(ui, urlField, I18n.lazy(st.tr, "plugins.sub_url_placeholder"))
 
-  const addBtn = Controls.button(
-    ui,
-    title: I18n.lazy(st.tr, "plugins.sub_add"),
-    onClick: () => submitAdd(),
-  )
+  const addBtn = Controls.button(ui, title: I18n.lazy(st.tr, "plugins.sub_add"), onClick: () => submitAdd())
   Controls.setButtonEnabled(ui, addBtn, () => Str.trim(urlInput()) != "" && st.plugins.busy() == "")
 
   const quickAddRow = Layout.hstack(
@@ -184,16 +165,9 @@ export function buildSubscriptionsView(
     ui,
     insets: Some(Views.padding(24.0)),
     alignment: Alignment.Center,
-    children: [
-      Controls.text(ui, value: I18n.lazy(st.tr, "plugins.sub_empty"), color: ColorRole.Secondary),
-    ],
+    children: [Controls.text(ui, value: I18n.lazy(st.tr, "plugins.sub_empty"), color: ColorRole.Secondary)],
   )
-  const body = Flow.switchView(
-    ui,
-    () => Arrays.length(st.plugins.subscriptions()) > 0,
-    listScroll,
-    emptyView,
-  )
+  const body = Flow.switchView(ui, () => Arrays.length(st.plugins.subscriptions()) > 0, listScroll, emptyView)
 
   return Layout.vstack(
     ui,

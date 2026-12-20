@@ -1,11 +1,5 @@
 import * as Float from "std/float"
 import * as I18n from "i18n"
-import * as Format from "app/format"
-import * as Library from "app/library"
-import * as LibraryActions from "app/player/library_actions"
-import { AppState } from "app/player/state"
-import * as Transport from "app/player/transport"
-import { Track } from "app/types"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope, Setter } from "sapling/ui"
@@ -14,6 +8,12 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Format from "app/format"
+import * as Library from "app/library"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Track } from "app/types"
 
 export const QUEUE_ROW_HEIGHT = 48.0
 export const QUEUE_MAX_HEIGHT = 192.0
@@ -38,9 +38,7 @@ export function buildQueueDrawer(
 
   const headerLabel = Controls.text(
     ui,
-    value: () => I18n.t(st.tr, "player.queue_title", [
-      I18n.intParam("count", st.playback.queueCount()),
-    ]),
+    value: () => I18n.t(st.tr, "player.queue_title", [I18n.intParam("count", st.playback.queueCount())]),
     font: FontStyle.Semibold,
     size: 13.0,
   )
@@ -59,12 +57,7 @@ export function buildQueueDrawer(
       closeQueue(false)
     },
   )
-  const closeBtn = Glass.glassIconButton(
-    ui,
-    symbol: () => "chevron.down",
-    onClick: () => closeQueue(false),
-    size: 26.0,
-  )
+  const closeBtn = Glass.glassIconButton(ui, symbol: () => "chevron.down", onClick: () => closeQueue(false), size: 26.0)
   const header = Layout.hstack(
     ui,
     spacing: 8.0,
@@ -106,12 +99,7 @@ export function buildQueueDrawer(
         color: ColorRole.Secondary,
         maxLines: 1,
       )
-      const textCol = Layout.vstack(
-        rowScope,
-        spacing: 2.0,
-        alignment: Alignment.Leading,
-        children: [title, artist],
-      )
+      const textCol = Layout.vstack(rowScope, spacing: 2.0, alignment: Alignment.Leading, children: [title, artist])
       const statusTag = Controls.text(
         rowScope,
         value: () => (

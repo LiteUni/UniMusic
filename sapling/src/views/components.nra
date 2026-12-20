@@ -5,16 +5,7 @@ import * as Test from "std/test"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
-import {
-  Alignment,
-  Axis,
-  ColorRole,
-  FontStyle,
-  Insets,
-  RevealStyle,
-  StatusAction,
-  View,
-} from "sapling/views"
+import { Alignment, Axis, ColorRole, FontStyle, Insets, RevealStyle, StatusAction, View } from "sapling/views"
 import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
@@ -31,21 +22,8 @@ export function glassMenuIconButton(
   glyphOffsetX: f64 = 0.0,
 ): View uses io, alloc {
   const anchorCell: Cell<Option<View>> = Cells.create(None)
-  const openMenu = Modifiers.popMenuAction(
-    ui,
-    () => copy(Cells.get(anchorCell)),
-    items,
-    checkedIndex,
-    onSelect,
-  )
-  const btn = Glass.glassIconButton(
-    ui,
-    symbol,
-    openMenu,
-    size: size,
-    prominent: prominent,
-    glyphOffsetX: glyphOffsetX,
-  )
+  const openMenu = Modifiers.popMenuAction(ui, () => copy(Cells.get(anchorCell)), items, checkedIndex, onSelect)
+  const btn = Glass.glassIconButton(ui, symbol, openMenu, size: size, prominent: prominent, glyphOffsetX: glyphOffsetX)
   Cells.set(anchorCell, Some(copy(btn)))
   return btn
 }
@@ -59,13 +37,7 @@ export function glassMenuPill(
   checkedIndex: Option<() => int uses alloc> = None,
 ): View uses io, alloc {
   const anchorCell: Cell<Option<View>> = Cells.create(None)
-  const openMenu = Modifiers.popMenuAction(
-    ui,
-    () => copy(Cells.get(anchorCell)),
-    items,
-    checkedIndex,
-    onSelect,
-  )
+  const openMenu = Modifiers.popMenuAction(ui, () => copy(Cells.get(anchorCell)), items, checkedIndex, onSelect)
   const pill = Glass.glassPill(ui, title, active, openMenu)
   Cells.set(anchorCell, Some(copy(pill)))
   return pill
@@ -93,22 +65,12 @@ export function pillStrip<T: Equatable & Hashable>(
   let pills: Array<View> = []
   for (const item of items) {
     const #[itemValue, itemLabel] = item
-    const pill = Glass.glassPill(
-      ui,
-      () => itemLabel,
-      () => isSelected(itemValue),
-      () => onSelect(copy(itemValue)),
-    )
+    const pill = Glass.glassPill(ui, () => itemLabel, () => isSelected(itemValue), () => onSelect(copy(itemValue)))
     Arrays.push(mutable pills, pill)
   }
   const row = Layout.hstack(ui, spacing: spacing, alignment: Alignment.Center, children: pills)
   const itemsCopy = copy(items)
-  Modifiers.bindPillStrip(
-    ui,
-    row,
-    () => indexOfValue(itemsCopy, selected()),
-    cornerRadius: cornerRadius,
-  )
+  Modifiers.bindPillStrip(ui, row, () => indexOfValue(itemsCopy, selected()), cornerRadius: cornerRadius)
   return row
 }
 
@@ -146,12 +108,7 @@ export function dynamicPillStrip<T: Equatable & Hashable>(
       )
     },
   )
-  Modifiers.bindPillStrip(
-    ui,
-    row,
-    () => indexOfValue(items(), selected()),
-    cornerRadius: cornerRadius,
-  )
+  Modifiers.bindPillStrip(ui, row, () => indexOfValue(items(), selected()), cornerRadius: cornerRadius)
   return row
 }
 
@@ -170,10 +127,7 @@ export function formRow(
 }
 
 export function paddedDivider(ui: Scope, insets: Option<Insets> = None): View uses alloc {
-  const pad = match (insets) {
-    Some(value) => value
-    None => Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 14.0 }
-  }
+  const pad = match (insets) { Some(value) => value, None => Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 14.0 } }
   return Layout.vstack(ui, insets: Some(pad), children: [Layout.divider(ui)])
 }
 

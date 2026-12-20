@@ -1,5 +1,5 @@
-import * as Native from "sapling/native/windows"
 import * as NativeApp from "sapling/native/app"
+import * as Native from "sapling/native/windows"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
 import { View } from "sapling/views"
@@ -63,10 +63,7 @@ export function window(
   resizable: bool = true,
   onClose: Option<() => void uses (io, alloc)> = None,
 ): Window uses alloc {
-  const closeId = match (onClose) {
-    Some(cb) => Ui.registerHandler(ui, (_payload) => cb())
-    None => 0
-  }
+  const closeId = match (onClose) { Some(cb) => Ui.registerHandler(ui, (_payload) => cb()), None => 0 }
   const handle = Native.windowCreate(title, width, height, resizable, closeId)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
   Native.windowSetContent(handle, content.handle)
@@ -81,11 +78,7 @@ export function hideWindow(window: Window) {
   Native.windowHide(window.handle)
 }
 
-export function bindWindowTitle(
-  ui: Scope,
-  window: Window,
-  escaping title: () => string uses alloc,
-) uses io, alloc {
+export function bindWindowTitle(ui: Scope, window: Window, escaping title: () => string uses alloc) uses io, alloc {
   const handle = window.handle
   Ui.effect(ui, title, (nextTitle) => Native.windowSetTitle(handle, nextTitle))
 }

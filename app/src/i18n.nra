@@ -1,9 +1,9 @@
 import * as Cells from "std/cell"
 import * as Test from "std/test"
-import * as En from "app/i18n/en"
-import * as ZhHans from "app/i18n/zh_hans"
 import * as I18n from "i18n"
 import { Bundle } from "i18n"
+import * as En from "app/i18n/en"
+import * as ZhHans from "app/i18n/zh_hans"
 
 export const LANGUAGE_SYSTEM: string = "system"
 export const LOCALE_ZH_HANS: string = "zh-Hans"
@@ -30,11 +30,7 @@ const EN_BUNDLE: Bundle = Bundle {
 }
 
 export function resolveLocale(settingLanguage: string, systemLocale: string): string uses alloc {
-  const target = (
-    settingLanguage == "" || settingLanguage == LANGUAGE_SYSTEM
-      ? systemLocale
-      : settingLanguage
-  )
+  const target = (settingLanguage == "" || settingLanguage == LANGUAGE_SYSTEM ? systemLocale : settingLanguage)
   if (target == LOCALE_ZH_HANS || target == LOCALE_EN) {
     return target
   }
@@ -57,12 +53,7 @@ export function t(locale: string, key: string, params: I18n.Params = []): string
   return I18n.translate(EN_BUNDLE, resolved, key, params)
 }
 
-export function tn(
-  locale: string,
-  key: string,
-  count: int,
-  params: I18n.Params = [],
-): string uses alloc {
+export function tn(locale: string, key: string, count: int, params: I18n.Params = []): string uses alloc {
   const resolved = resolveLocale(locale, "")
   if (resolved == LOCALE_ZH_HANS) {
     return I18n.translatePlural(ZH_HANS_BUNDLE, resolved, key, count, params)
@@ -70,9 +61,7 @@ export function tn(
   return I18n.translatePlural(EN_BUNDLE, resolved, key, count, params)
 }
 
-export function createTranslator(
-  escaping locale: () => string uses alloc,
-): I18n.Translator uses alloc {
+export function createTranslator(escaping locale: () => string uses alloc): I18n.Translator uses alloc {
   return I18n.translator(appBundle(), locale)
 }
 

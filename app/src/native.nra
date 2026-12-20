@@ -62,10 +62,7 @@ export function cstrOrEmpty(text: string): CStrings.CString {
 }
 
 @trusted
-export function playerSetup(
-  ui: Scope,
-  escaping onEvent: (payload: string) => void uses (io, alloc),
-) uses alloc {
+export function playerSetup(ui: Scope, escaping onEvent: (payload: string) => void uses (io, alloc)) uses alloc {
   const handlerId = Ui.registerHandler(ui, onEvent)
   unsafe {
     uni_player_setup(U64.wrap(handlerId))
@@ -150,12 +147,7 @@ export function statusLyricViewCreate(): View {
 export function statusLyricViewUpdate(view: View, lineIndex: int, text: string, progress: f64) {
   const cText = cstrOrEmpty(text)
   unsafe {
-    uni_status_lyric_view_update(
-      view.handle,
-      I32.wrap(lineIndex),
-      CStrings.pointer(cText),
-      progress,
-    )
+    uni_status_lyric_view_update(view.handle, I32.wrap(lineIndex), CStrings.pointer(cText), progress)
   }
 }
 
@@ -223,11 +215,7 @@ export function scanLocalAudioAsync(
   const cCache = cstrOrEmpty(cacheDir)
   const handlerId = Ui.registerOnceHandler(ui, onDone)
   unsafe {
-    uni_scan_local_audio_async(
-      CStrings.pointer(cPaths),
-      CStrings.pointer(cCache),
-      U64.wrap(handlerId),
-    )
+    uni_scan_local_audio_async(CStrings.pointer(cPaths), CStrings.pointer(cCache), U64.wrap(handlerId))
   }
 }
 
@@ -242,11 +230,7 @@ export function hydrateLocalTracksAsync(
   const cCache = cstrOrEmpty(cacheDir)
   const handlerId = Ui.registerOnceHandler(ui, onDone)
   unsafe {
-    uni_hydrate_local_tracks_async(
-      CStrings.pointer(cPaths),
-      CStrings.pointer(cCache),
-      U64.wrap(handlerId),
-    )
+    uni_hydrate_local_tracks_async(CStrings.pointer(cPaths), CStrings.pointer(cCache), U64.wrap(handlerId))
   }
 }
 

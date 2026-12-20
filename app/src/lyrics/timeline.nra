@@ -100,11 +100,7 @@ function prepareSingleLine(lines: Array<LyricLine>, idx: int): PreparedLyricLine
   const line = lines[idx]
   const textWithTrans = line.translation != "" ? `${line.text} · ${line.translation}` : line.text
   const mainCount = Unicode.graphemeCount(line.text)
-  const totalWithTransCount = (
-    line.translation != ""
-      ? Unicode.graphemeCount(textWithTrans)
-      : mainCount
-  )
+  const totalWithTransCount = (line.translation != "" ? Unicode.graphemeCount(textWithTrans) : mainCount)
   const effectiveEndMs = resolveEffectiveEndMs(lines, idx)
   let prepWords: Array<PreparedWord> = Arrays.withCapacity(Arrays.length(line.words))
   let prefix = 0.0
@@ -203,8 +199,7 @@ function estimatePreparedProgress(line: PreparedLyricLine, positionMs: int, tota
       const past = positionMs - line.lastWordEndMs
       const clampedPast = past < 0 ? 0 : (past > tailSpan ? tailSpan : past)
       const tailProg =
-        Float.fromInt(totalCount - line.mainCount) *
-          (Float.fromInt(clampedPast) / Float.fromInt(tailSpan))
+        Float.fromInt(totalCount - line.mainCount) * (Float.fromInt(clampedPast) / Float.fromInt(tailSpan))
       return clampProgress((mainF + tailProg) / totalF)
     }
     return clampProgress(mainF / totalF)
@@ -302,10 +297,7 @@ test "computeStatusLyricFrame produces continuous word, translation, and line pr
       endMs: 3000,
       text: "AB",
       translation: "",
-      words: [
-        LyricWord { startMs: 1000, endMs: 2500, text: "A" },
-        LyricWord { startMs: 2000, endMs: 3000, text: "B" },
-      ],
+      words: [LyricWord { startMs: 1000, endMs: 2500, text: "A" }, LyricWord { startMs: 2000, endMs: 3000, text: "B" }],
     },
   ]
   const prepUnordered = prepareLyrics(unordered)

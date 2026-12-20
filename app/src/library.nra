@@ -1,7 +1,7 @@
+import { Scope } from "sapling/ui"
 import * as Storage from "app/library/storage"
 import * as Tracks from "app/library/tracks"
 import { AppSettings, LibraryData, Track } from "app/types"
-import { Scope } from "sapling/ui"
 
 export function effectiveDownloadDir(settings: AppSettings): string uses alloc {
   return Storage.effectiveDownloadDir(settings)
@@ -23,10 +23,7 @@ export function mergeHydratedTracksById(existing: Array<Track>, byId: Map<string
   return Storage.mergeHydratedTracksById(existing, byId)
 }
 
-export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[
-  Array<Track>,
-  bool,
-] uses alloc {
+export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[Array<Track>, bool] uses alloc {
   return Storage.mergeHydratedTracks(existing, hydrated)
 }
 
@@ -96,17 +93,11 @@ export function reorderTracks(mutable tracks: Array<Track>, fromIndex: int, toIn
   return Tracks.reorderTracks(mutable tracks, fromIndex, toIndex)
 }
 
-export function appendUniqueTracks(
-  mutable existing: Array<Track>,
-  incoming: Array<Track>,
-): int uses alloc {
+export function appendUniqueTracks(mutable existing: Array<Track>, incoming: Array<Track>): int uses alloc {
   return Tracks.appendUniqueTracks(mutable existing, incoming)
 }
 
-export function withoutString(items: Array<string>, target: string): #[
-  Array<string>,
-  bool,
-] uses alloc {
+export function withoutString(items: Array<string>, target: string): #[Array<string>, bool] uses alloc {
   return Tracks.withoutString(items, target)
 }
 

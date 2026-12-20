@@ -1,6 +1,4 @@
 import * as Int from "std/int"
-import * as Model from "sapling_gallery/model"
-import { GalleryState } from "sapling_gallery/model"
 import * as App from "sapling/app"
 import { Debouncer } from "sapling/app"
 import * as Dialogs from "sapling/dialogs"
@@ -12,13 +10,12 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Model from "sapling_gallery/model"
+import { GalleryState } from "sapling_gallery/model"
 
 function buildResourceSection(ui: Scope): View uses io, alloc {
   const #[draft, setDraft] = Ui.signal(ui, "render pipeline")
-  const #[debouncedQuery, setDebouncedQuery] = Ui.signal<Option<string>>(
-    ui,
-    Some("render pipeline"),
-  )
+  const #[debouncedQuery, setDebouncedQuery] = Ui.signal<Option<string>>(ui, Some("render pipeline"))
   const #[latencyIdx, setLatencyIdx] = Ui.signal(ui, 1)
   const #[dispatched, setDispatched] = Ui.signal(ui, 0)
 
@@ -98,12 +95,7 @@ function buildResourceSection(ui: Scope): View uses io, alloc {
         style: ButtonStyle.Accessory,
         onClick: () => submitQuery("simulate error", true),
       ),
-      Controls.button(
-        ui,
-        title: () => "Clear",
-        style: ButtonStyle.Borderless,
-        onClick: () => submitQuery("", true),
-      ),
+      Controls.button(ui, title: () => "Clear", style: ButtonStyle.Borderless, onClick: () => submitQuery("", true)),
       Layout.spacer(ui),
       latencySeg,
     ],
@@ -156,12 +148,7 @@ function buildResourceSection(ui: Scope): View uses io, alloc {
     spacing: 10.0,
     insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
     children: [
-      Controls.text(
-        ui,
-        () => "Stale-Safe Async Ui.resource & App.debounce",
-        font: FontStyle.Semibold,
-        size: 13.5,
-      ),
+      Controls.text(ui, () => "Stale-Safe Async Ui.resource & App.debounce", font: FontStyle.Semibold, size: 13.5),
       input,
       presetRow,
       Components.paddedDivider(ui, insets: Some(Insets {})),
@@ -194,12 +181,7 @@ function buildDiamondSection(ui: Scope): View uses io, alloc {
     spacing: 8.0,
     alignment: Alignment.Center,
     children: [
-      Controls.button(
-        ui,
-        title: () => "+1 Width",
-        style: ButtonStyle.Accessory,
-        onClick: () => setWidth(width() + 1),
-      ),
+      Controls.button(ui, title: () => "+1 Width", style: ButtonStyle.Accessory, onClick: () => setWidth(width() + 1)),
       Controls.button(
         ui,
         title: () => "+1 Height",
@@ -241,8 +223,7 @@ function buildDiamondSection(ui: Scope): View uses io, alloc {
       ),
       Controls.text(
         ui,
-        () =>
-          "Updating both inputs inside Ui.batch recomputes both memos while committing the downstream effect once.",
+        () => "Updating both inputs inside Ui.batch recomputes both memos while committing the downstream effect once.",
         size: 12.0,
         color: ColorRole.Secondary,
       ),
@@ -334,12 +315,7 @@ function buildNativeBridgesSection(ui: Scope, state: GalleryState): View uses io
     spacing: 10.0,
     insets: Some(Insets { top: 14.0, right: 16.0, bottom: 14.0, left: 16.0 }),
     children: [
-      Controls.text(
-        ui,
-        () => "Native macOS Dialogs & Tabbed Windows",
-        font: FontStyle.Semibold,
-        size: 13.5,
-      ),
+      Controls.text(ui, () => "Native macOS Dialogs & Tabbed Windows", font: FontStyle.Semibold, size: 13.5),
       actions,
       Controls.text(
         ui,

@@ -241,10 +241,7 @@ export function createGalleryState(ui: Scope): GalleryState uses io, alloc {
   }
 }
 
-export function findItemById(
-  items: Array<CatalogItem>,
-  targetId: int,
-): Option<CatalogItem> uses alloc {
+export function findItemById(items: Array<CatalogItem>, targetId: int): Option<CatalogItem> uses alloc {
   for (const item of items) {
     if (item.id == targetId) {
       return Some(copy(item))
@@ -318,11 +315,7 @@ export function reorderVisibleItems(
 ) uses io, alloc {
   const visCount = Arrays.length(visibleItems)
   if (
-    fromVisible < 0 ||
-      fromVisible >= visCount ||
-      toVisible < 0 ||
-      toVisible >= visCount ||
-      fromVisible == toVisible
+    fromVisible < 0 || fromVisible >= visCount || toVisible < 0 || toVisible >= visCount || fromVisible == toVisible
   ) {
     return
   }

@@ -45,15 +45,9 @@ export function computeVirtualRange(
   }
   const safeOffset = offsetY < 0.0 ? 0.0 : offsetY
   const safeViewport = viewportHeight > 0.0 ? viewportHeight : rowHeight
-  const firstVisible = match (Float.truncate(safeOffset / rowHeight)) {
-    Some(n) => n < 0 ? 0 : n
-    None => 0
-  }
+  const firstVisible = match (Float.truncate(safeOffset / rowHeight)) { Some(n) => n < 0 ? 0 : n, None => 0 }
   const bottomEdge = safeOffset + safeViewport
-  const rawBottom = match (Float.truncate(bottomEdge / rowHeight)) {
-    Some(n) => n < 0 ? 0 : n
-    None => 0
-  }
+  const rawBottom = match (Float.truncate(bottomEdge / rowHeight)) { Some(n) => n < 0 ? 0 : n, None => 0 }
   const ceilBottom = Float.fromInt(rawBottom) * rowHeight < bottomEdge ? rawBottom + 1 : rawBottom
   const minVisibleEnd = firstVisible + 1
   const visibleEnd = ceilBottom > minVisibleEnd ? ceilBottom : minVisibleEnd
@@ -78,10 +72,7 @@ export function planVirtualSlots<K: Equatable & Hashable>(
   dataChanged: bool,
 ): VirtualSlotPlan uses alloc {
   const slotCount = Arrays.length(slotActive)
-  let claimed: Array<bool> = match (Arrays.filled(false, slotCount)) {
-    Some(arr) => arr
-    None => []
-  }
+  let claimed: Array<bool> = match (Arrays.filled(false, slotCount)) { Some(arr) => arr, None => [] }
 
   const noneSlot: Option<SlotReuse> = None
   let assignments: Array<Option<SlotReuse>> = match (Arrays.filled(noneSlot, windowCount)) {

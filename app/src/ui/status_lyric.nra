@@ -1,9 +1,9 @@
-import * as Native from "app/native"
-import { AppState } from "app/player/state"
 import * as App from "sapling/app"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
 import { View } from "sapling/views"
+import * as Native from "app/native"
+import { AppState } from "app/player/state"
 
 const STATUS_LYRIC_WIDTH = 204.0
 
@@ -17,16 +17,12 @@ export function buildStatusLyric(ui: Scope, state: AppState): StatusLyricView us
   const releaseHandle = lyricView.handle
   Ui.onCleanup(ui, () => App.release(releaseHandle))
   const viewHandle = copy(lyricView)
-  Ui.effect(
-    ui,
-    state.playback.statusBarLyric,
-    (frame) => Native.statusLyricViewUpdate(
-      viewHandle,
-      frame.lineIndex,
-      frame.text,
-      frame.progress,
-    ),
-  )
+  Ui.effect(ui, state.playback.statusBarLyric, (frame) => Native.statusLyricViewUpdate(
+    viewHandle,
+    frame.lineIndex,
+    frame.text,
+    frame.progress,
+  ))
   const active = state.playback.statusBarLyricActive
   const width = Ui.memo(ui, (): f64 => active() ? STATUS_LYRIC_WIDTH : 0.0)
   return StatusLyricView { view: lyricView, width }

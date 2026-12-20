@@ -1,12 +1,4 @@
 import * as Arrays from "std/array"
-import * as Format from "app/format"
-import * as Hotkey from "app/hotkey"
-import { HotkeyBinding } from "app/hotkey"
-import * as AppI18n from "app/i18n"
-import * as Library from "app/library"
-import * as LibraryActions from "app/player/library_actions"
-import { AppState } from "app/player/state"
-import * as Quality from "app/quality"
 import * as I18n from "i18n"
 import * as Dialogs from "sapling/dialogs"
 import * as Flow from "sapling/flow"
@@ -17,6 +9,14 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Format from "app/format"
+import * as Hotkey from "app/hotkey"
+import { HotkeyBinding } from "app/hotkey"
+import * as AppI18n from "app/i18n"
+import * as Library from "app/library"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
 
 const LOCAL_PATH_ROW_HEIGHT = 38.0
 
@@ -51,13 +51,7 @@ function renderLocalPathRow(
   escaping onRemove: (path: string) => void uses (io, alloc),
 ): View uses io, alloc {
   const icon = Controls.imageSymbol(rowScope, symbol: () => symbolName, size: 15.0)
-  const pathText = Controls.text(
-    rowScope,
-    value: pathAcc,
-    size: 13.0,
-    color: ColorRole.Primary,
-    maxLines: 1,
-  )
+  const pathText = Controls.text(rowScope, value: pathAcc, size: 13.0, color: ColorRole.Primary, maxLines: 1)
   Modifiers.bindTooltip(rowScope, pathText, pathAcc)
 
   const openBtn = Controls.button(
@@ -89,11 +83,7 @@ function renderLocalPathRow(
   return container
 }
 
-export function buildGeneralTab(
-  ui: Scope,
-  state: AppState,
-  hotkeys: HotkeyBinding,
-): View uses io, alloc {
+export function buildGeneralTab(ui: Scope, state: AppState, hotkeys: HotkeyBinding): View uses io, alloc {
   const st = copy(state)
   const languageRow = Layout.hstack(ui, spacing: 12.0, children: [
     Controls.text(ui, value: I18n.lazy(st.tr, "settings.language")),
@@ -140,11 +130,7 @@ export function buildGeneralTab(
     () => st.library.settings().statusBarLyricTranslation,
     (on) => LibraryActions.toggleStatusBarTranslation(st, on),
   )
-  const lyricTransSection = Glass.collapsible(
-    ui,
-    lyricTransRow,
-    expanded: () => st.library.settings().statusBarLyrics,
-  )
+  const lyricTransSection = Glass.collapsible(ui, lyricTransRow, expanded: () => st.library.settings().statusBarLyrics)
 
   const commonMemo = Ui.memo(ui, () => Quality.commonQualities(st.plugins.list()))
   const qualityRow = Layout.hstack(ui, spacing: 12.0, children: [
@@ -162,10 +148,7 @@ export function buildGeneralTab(
       },
       selected: () => {
         const list = commonMemo()
-        const effective = Quality.resolveEffectiveDefault(
-          st.library.settings().defaultQuality,
-          list,
-        )
+        const effective = Quality.resolveEffectiveDefault(st.library.settings().defaultQuality, list)
         return findQualityIndex(list, effective)
       },
       onSelect: (idx) => {
@@ -193,12 +176,7 @@ export function buildGeneralTab(
       title: I18n.lazy(st.tr, "settings.change"),
       style: ButtonStyle.Accessory,
       onClick: () => {
-        if (
-          Dialogs.pickDirectory(
-            title: I18n.t(st.tr, "settings.choose_download_dir"),
-            canCreate: true,
-          ) is Some(dir)
-        ) {
+        if (Dialogs.pickDirectory(title: I18n.t(st.tr, "settings.choose_download_dir"), canCreate: true) is Some(dir)) {
           LibraryActions.setDownloadDir(st, dir)
         }
       },
@@ -228,11 +206,7 @@ export function buildGeneralTab(
     style: ButtonStyle.Accessory,
     onClick: () => LibraryActions.adjustCacheLimit(st, 1),
   )
-  Controls.setButtonEnabled(
-    ui,
-    cacheIncreaseBtn,
-    () => st.library.cacheStats().maxBytes < Format.MAX_CACHE_LIMIT_BYTES,
-  )
+  Controls.setButtonEnabled(ui, cacheIncreaseBtn, () => st.library.cacheStats().maxBytes < Format.MAX_CACHE_LIMIT_BYTES)
   Modifiers.bindTooltip(ui, cacheIncreaseBtn, I18n.lazy(st.tr, "settings.cache_increase_tooltip"))
 
   const cacheClearBtn = Controls.button(
@@ -289,8 +263,7 @@ export function buildGeneralTab(
   const hasCustomLocal = Ui.memo(
     ui,
     () =>
-      (Arrays.length(st.library.settings().localFolders) > 0 ||
-        Arrays.length(st.library.settings().localFiles) > 0),
+      (Arrays.length(st.library.settings().localFolders) > 0 || Arrays.length(st.library.settings().localFiles) > 0),
   )
 
   const localClearBtn = Controls.button(
@@ -320,12 +293,7 @@ export function buildGeneralTab(
       title: I18n.lazy(st.tr, "settings.add_folder"),
       style: ButtonStyle.Accessory,
       onClick: () => {
-        if (
-          Dialogs.pickDirectory(
-            title: I18n.t(st.tr, "library.choose_folder_title"),
-            canCreate: false,
-          ) is Some(dir)
-        ) {
+        if (Dialogs.pickDirectory(title: I18n.t(st.tr, "library.choose_folder_title"), canCreate: false) is Some(dir)) {
           LibraryActions.addLocalFolder(st, dir)
         }
       },

@@ -90,6 +90,23 @@
         "type": "github"
       }
     },
+    "narra-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797299354,
+        "narHash": "sha256-PzB2WGh8r+9x5pjPEzD6JMIHA3cnmwTzkwa2n8BJKG4=",
+        "owner": "lxsmnsyc",
+        "repo": "narra",
+        "rev": "1c1b4dfd5251bd0357f6a7a82a0a992f49454edc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lxsmnsyc",
+        "ref": "v0.3.3",
+        "repo": "narra",
+        "type": "github"
+      }
+    },
     "nix-repin": {
       "inputs": {
         "nixpkgs": [
@@ -149,6 +166,22 @@
     },
     "nixpkgs_2": {
       "locked": {
+        "lastModified": 1797493581,
+        "narHash": "sha256-HMxPvn+E8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "1e69be93f90631933f1b6cb823bc985c152d2575",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_3": {
+      "locked": {
         "lastModified": 1797400420,
         "narHash": "sha256-172I6F4aQr3hI9yP4RK5djM72/xgyZ3RV0NwvHslQwM=",
         "owner": "NixOS",
@@ -163,11 +196,30 @@
         "type": "github"
       }
     },
+    "nox": {
+      "inputs": {
+        "narra-src": "narra-src",
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1797801091,
+        "narHash": "sha256-vHFEVp8GnSJT/Z0L7cWe/B5uxMF9t1rfbPV6va9/2N8=",
+        "owner": "mzwing",
+        "repo": "nox",
+        "rev": "5ed91caaba0fa56def42a78ea4d93ce396f5fadb",
+        "type": "github"
+      },
+      "original": {
+        "owner": "mzwing",
+        "repo": "nox",
+        "type": "github"
+      }
+    },
     "nur-packages": {
       "inputs": {
         "gomod2nix": "gomod2nix",
         "nix-repin": "nix-repin",
-        "nixpkgs": "nixpkgs_2"
+        "nixpkgs": "nixpkgs_3"
       },
       "locked": {
         "lastModified": 1797521218,
@@ -189,6 +241,7 @@
         "git-hooks": "git-hooks",
         "js-toolchain-overlay": "js-toolchain-overlay",
         "nixpkgs": "nixpkgs",
+        "nox": "nox",
         "nur-packages": "nur-packages",
         "rust-overlay": "rust-overlay"
       }

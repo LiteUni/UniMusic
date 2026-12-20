@@ -1,12 +1,6 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
-import * as Errors from "app/errors"
-import * as Format from "app/format"
-import * as PluginActions from "app/player/plugin_actions"
-import { AppState } from "app/player/state"
-import * as Quality from "app/quality"
-import { PluginInfo, VarEntry } from "app/types"
 import * as I18n from "i18n"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
@@ -15,6 +9,12 @@ import { Alignment, ButtonStyle, ColorRole, FontStyle, Insets, View } from "sapl
 import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Errors from "app/errors"
+import * as Format from "app/format"
+import * as PluginActions from "app/player/plugin_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import { PluginInfo, VarEntry } from "app/types"
 
 function findVarValue(vars: Array<VarEntry>, key: string): string {
   for (const item of vars) {
@@ -25,11 +25,7 @@ function findVarValue(vars: Array<VarEntry>, key: string): string {
   return ""
 }
 
-function withUpdatedVar(
-  vars: Array<VarEntry>,
-  key: string,
-  value: string,
-): Array<VarEntry> uses alloc {
+function withUpdatedVar(vars: Array<VarEntry>, key: string, value: string): Array<VarEntry> uses alloc {
   let next: Array<VarEntry> = []
   let replaced = false
   for (const item of vars) {
@@ -56,12 +52,7 @@ export function renderPluginRow(
   const st = copy(state)
   const initialPlatform = Ui.untrack(rowScope, () => pluginAcc().platform)
 
-  const nameText = Controls.text(
-    rowScope,
-    value: () => pluginAcc().platform,
-    font: FontStyle.Semibold,
-    size: 13.0,
-  )
+  const nameText = Controls.text(rowScope, value: () => pluginAcc().platform, font: FontStyle.Semibold, size: 13.0)
   const metaText = Controls.text(
     rowScope,
     value: () => {
@@ -74,28 +65,20 @@ export function renderPluginRow(
     color: ColorRole.Secondary,
   )
 
-  const upBtn = Controls.iconButton(
-    rowScope,
-    symbol: () => "chevron.up",
-    onClick: () => {
-      const cur = indexAcc()
-      if (cur > 0) {
-        PluginActions.movePlugin(st, initialPlatform, cur - 1)
-      }
-    },
-  )
+  const upBtn = Controls.iconButton(rowScope, symbol: () => "chevron.up", onClick: () => {
+    const cur = indexAcc()
+    if (cur > 0) {
+      PluginActions.movePlugin(st, initialPlatform, cur - 1)
+    }
+  })
   Controls.setButtonEnabled(rowScope, upBtn, () => indexAcc() > 0 && st.plugins.busy() == "")
 
-  const downBtn = Controls.iconButton(
-    rowScope,
-    symbol: () => "chevron.down",
-    onClick: () => {
-      const cur = indexAcc()
-      if (cur + 1 < Arrays.length(st.plugins.list())) {
-        PluginActions.movePlugin(st, initialPlatform, cur + 1)
-      }
-    },
-  )
+  const downBtn = Controls.iconButton(rowScope, symbol: () => "chevron.down", onClick: () => {
+    const cur = indexAcc()
+    if (cur + 1 < Arrays.length(st.plugins.list())) {
+      PluginActions.movePlugin(st, initialPlatform, cur + 1)
+    }
+  })
   Controls.setButtonEnabled(
     rowScope,
     downBtn,
@@ -127,16 +110,7 @@ export function renderPluginRow(
     rowScope,
     spacing: 6.0,
     alignment: Alignment.Center,
-    children: [
-      nameText,
-      metaText,
-      Layout.spacer(rowScope),
-      upBtn,
-      downBtn,
-      updateBtn,
-      enableSwitch,
-      removeBtn,
-    ],
+    children: [nameText, metaText, Layout.spacer(rowScope), upBtn, downBtn, updateBtn, enableSwitch, removeBtn],
   )
 
   const errView = Flow.show(
@@ -165,18 +139,13 @@ export function renderPluginRow(
     rowScope,
     when: () => Arrays.length(pluginAcc().supportedQualities) > 0,
     child: (qScope) => {
-      const sortedQualities = Ui.memo(qScope, () => Quality.sortQualities(
-        pluginAcc().supportedQualities,
-      ))
+      const sortedQualities = Ui.memo(qScope, () => Quality.sortQualities(pluginAcc().supportedQualities))
       const qPopup = Controls.popup(
         qScope,
         items: () => {
           const loc = st.locale()
           const common = commonAcc()
-          const effectiveDefault = Quality.resolveEffectiveDefault(
-            st.library.settings().defaultQuality,
-            common,
-          )
+          const effectiveDefault = Quality.resolveEffectiveDefault(st.library.settings().defaultQuality, common)
           let labels = [
             I18n.t(
               st.tr,
@@ -273,12 +242,7 @@ export function renderPluginRow(
         style: ButtonStyle.Accessory,
         onClick: () => saveDraft(Cells.get(draft)),
       )
-      return Layout.hstack(
-        varScope,
-        spacing: 8.0,
-        alignment: Alignment.Center,
-        children: [label, field, saveBtn],
-      )
+      return Layout.hstack(varScope, spacing: 8.0, alignment: Alignment.Center, children: [label, field, saveBtn])
     },
   )
 

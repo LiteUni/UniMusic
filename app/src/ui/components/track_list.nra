@@ -1,10 +1,5 @@
 import * as Float from "std/float"
 import * as I18n from "i18n"
-import * as Library from "app/library"
-import * as LibraryActions from "app/player/library_actions"
-import { AppState } from "app/player/state"
-import { Track } from "app/types"
-import * as TrackRow from "app/ui/components/track_row"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
@@ -12,6 +7,11 @@ import { ButtonStyle, View } from "sapling/views"
 import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Library from "app/library"
+import * as LibraryActions from "app/player/library_actions"
+import { AppState } from "app/player/state"
+import { Track } from "app/types"
+import * as TrackRow from "app/ui/components/track_row"
 
 const LOAD_MORE_FOOTER_HEIGHT = 28.0
 
@@ -80,16 +80,8 @@ export function buildTrackList(
 
   let docView = copy(vlist.view)
   if (onLoadMore is Some(moreCb)) {
-    const btnTitle = match (loadMoreTitle) {
-      Some(t) => t
-      None => I18n.lazy(copy(st.tr), "common.load_more")
-    }
-    const loadMoreBtn = Controls.button(
-      ui,
-      title: btnTitle,
-      style: ButtonStyle.Borderless,
-      onClick: moreCb,
-    )
+    const btnTitle = match (loadMoreTitle) { Some(t) => t, None => I18n.lazy(copy(st.tr), "common.load_more") }
+    const loadMoreBtn = Controls.button(ui, title: btnTitle, style: ButtonStyle.Borderless, onClick: moreCb)
     if (loadMoreVisible is Some(visFn)) {
       Modifiers.setHidden(ui, loadMoreBtn, () => !visFn())
     }
@@ -103,10 +95,7 @@ export function buildTrackList(
       return 0.0
     }
     const maxH = maxHeight()
-    const extra = match (loadMoreVisible) {
-      Some(visFn) => visFn() ? LOAD_MORE_FOOTER_HEIGHT : 0.0
-      None => 0.0
-    }
+    const extra = match (loadMoreVisible) { Some(visFn) => visFn() ? LOAD_MORE_FOOTER_HEIGHT : 0.0, None => 0.0 }
     const needed = Float.fromInt(count) * TrackRow.ROW_HEIGHT + extra
     return needed > maxH ? maxH : needed
   })
@@ -143,11 +132,7 @@ export function buildTrackList(
 
   const svReveal = copy(scrollView)
   const revealIndex = (idx: int) => {
-    Layout.scrollRangeToVisible(
-      svReveal,
-      Float.fromInt(idx) * TrackRow.ROW_HEIGHT,
-      TrackRow.ROW_HEIGHT,
-    )
+    Layout.scrollRangeToVisible(svReveal, Float.fromInt(idx) * TrackRow.ROW_HEIGHT, TrackRow.ROW_HEIGHT)
   }
 
   return TrackListView {

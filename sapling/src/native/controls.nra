@@ -6,13 +6,7 @@ import * as Ffi from "sapling/native/ffi"
 
 extern {
   @extern("SPLTextCreate")
-  function spl_text_create(
-    text: Ptr<u8>,
-    font_style: i32,
-    size_pt: f64,
-    color_role: i32,
-    max_lines: i32,
-  ): int
+  function spl_text_create(text: Ptr<u8>, font_style: i32, size_pt: f64, color_role: i32, max_lines: i32): int
   @extern("SPLTextSetString")
   function spl_text_set_string(handle: int, text: Ptr<u8>)
   @extern("SPLTextSetFont")
@@ -44,23 +38,13 @@ extern {
   @extern("SPLShortcutRecorderSetPrompt")
   function spl_shortcut_recorder_set_prompt(handle: int, prompt: Ptr<u8>)
   @extern("SPLSearchFieldCreate")
-  function spl_search_field_create(
-    placeholder: Ptr<u8>,
-    font_size: f64,
-    change_handler: u64,
-    command_handler: u64,
-  ): int
+  function spl_search_field_create(placeholder: Ptr<u8>, font_size: f64, change_handler: u64, command_handler: u64): int
   @extern("SPLSearchFieldSetText")
   function spl_search_field_set_text(handle: int, text: Ptr<u8>)
   @extern("SPLSearchFieldSetPlaceholder")
   function spl_search_field_set_placeholder(handle: int, placeholder: Ptr<u8>)
   @extern("SPLTextFieldCreate")
-  function spl_text_field_create(
-    placeholder: Ptr<u8>,
-    initial: Ptr<u8>,
-    change_handler: u64,
-    commit_handler: u64,
-  ): int
+  function spl_text_field_create(placeholder: Ptr<u8>, initial: Ptr<u8>, change_handler: u64, commit_handler: u64): int
   @extern("SPLTextFieldSetText")
   function spl_text_field_set_text(handle: int, text: Ptr<u8>)
   @extern("SPLTextFieldSetPlaceholder")
@@ -84,13 +68,7 @@ extern {
 } from "c"
 
 @trusted
-export function textCreate(
-  text: string,
-  fontStyle: int,
-  sizePt: f64,
-  colorRole: int,
-  maxLines: int,
-): int {
+export function textCreate(text: string, fontStyle: int, sizePt: f64, colorRole: int, maxLines: int): int {
   const cText = Ffi.cstrOrEmpty(text)
   let handle = 0
   unsafe {
@@ -173,12 +151,7 @@ export function buttonCreate(title: string, symbol: string, style: int, handler:
   const cSymbol = Ffi.cstrOrEmpty(symbol)
   let handle = 0
   unsafe {
-    handle = spl_button_create(
-      CStrings.pointer(cTitle),
-      CStrings.pointer(cSymbol),
-      I32.wrap(style),
-      U64.wrap(handler),
-    )
+    handle = spl_button_create(CStrings.pointer(cTitle), CStrings.pointer(cSymbol), I32.wrap(style), U64.wrap(handler))
   }
   return handle
 }
@@ -233,12 +206,7 @@ export function shortcutRecorderSetPrompt(handle: int, prompt: string) {
 }
 
 @trusted
-export function searchFieldCreate(
-  placeholder: string,
-  fontSize: f64,
-  changeHandler: int,
-  commandHandler: int,
-): int {
+export function searchFieldCreate(placeholder: string, fontSize: f64, changeHandler: int, commandHandler: int): int {
   const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
   let handle = 0
   unsafe {
@@ -269,12 +237,7 @@ export function searchFieldSetPlaceholder(handle: int, placeholder: string) {
 }
 
 @trusted
-export function textFieldCreate(
-  placeholder: string,
-  initial: string,
-  changeHandler: int,
-  commitHandler: int,
-): int {
+export function textFieldCreate(placeholder: string, initial: string, changeHandler: int, commitHandler: int): int {
   const cPlaceholder = Ffi.cstrOrEmpty(placeholder)
   const cInitial = Ffi.cstrOrEmpty(initial)
   let handle = 0

@@ -125,11 +125,7 @@ export function colorCode(color: ColorRole): int {
 }
 
 export function buttonCode(style: ButtonStyle): int {
-  return match (style) {
-    ButtonStyle.Push => 0
-    ButtonStyle.Accessory => 1
-    ButtonStyle.Borderless => 2
-  }
+  return match (style) { ButtonStyle.Push => 0, ButtonStyle.Accessory => 1, ButtonStyle.Borderless => 2 }
 }
 
 export function rowStateCode(state: RowState): int {

@@ -18,13 +18,7 @@ extern {
   @extern("SPLPanelIsVisible")
   function spl_panel_is_visible(panel_handle: int): bool
   @extern("SPLWindowCreate")
-  function spl_window_create(
-    title: Ptr<u8>,
-    width: f64,
-    height: f64,
-    resizable: bool,
-    close_handler: u64,
-  ): int
+  function spl_window_create(title: Ptr<u8>, width: f64, height: f64, resizable: bool, close_handler: u64): int
   @extern("SPLWindowSetContent")
   function spl_window_set_content(win_handle: int, view_handle: int)
   @extern("SPLWindowSetTitle")
@@ -32,12 +26,7 @@ extern {
   @extern("SPLWindowCreateSettings")
   function spl_window_create_settings(title: Ptr<u8>, width: f64, height: f64): int
   @extern("SPLWindowAddTab")
-  function spl_window_add_tab(
-    win_handle: int,
-    title: Ptr<u8>,
-    symbol_name: Ptr<u8>,
-    view_handle: int,
-  )
+  function spl_window_add_tab(win_handle: int, title: Ptr<u8>, symbol_name: Ptr<u8>, view_handle: int)
   @extern("SPLSettingsWindowSetTabTitle")
   function spl_settings_window_set_tab_title(win_handle: int, tab_index: i32, title: Ptr<u8>)
   @extern("SPLWindowShow")
@@ -93,23 +82,11 @@ export function panelIsVisible(panelHandle: int): bool {
 }
 
 @trusted
-export function windowCreate(
-  title: string,
-  width: f64,
-  height: f64,
-  resizable: bool,
-  closeHandler: int,
-): int {
+export function windowCreate(title: string, width: f64, height: f64, resizable: bool, closeHandler: int): int {
   const cTitle = Ffi.cstrOrEmpty(title)
   let handle = 0
   unsafe {
-    handle = spl_window_create(
-      CStrings.pointer(cTitle),
-      width,
-      height,
-      resizable,
-      U64.wrap(closeHandler),
-    )
+    handle = spl_window_create(CStrings.pointer(cTitle), width, height, resizable, U64.wrap(closeHandler))
   }
   return handle
 }

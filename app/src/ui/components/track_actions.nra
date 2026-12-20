@@ -2,13 +2,6 @@ import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as Str from "std/string"
 import * as I18n from "i18n"
-import * as Library from "app/library"
-import * as LibraryActions from "app/player/library_actions"
-import * as Queue from "app/player/queue"
-import * as State from "app/player/state"
-import { AppState } from "app/player/state"
-import * as Transport from "app/player/transport"
-import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
 import * as Dialogs from "sapling/dialogs"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
@@ -16,6 +9,13 @@ import { ColorRole, View } from "sapling/views"
 import * as ViewsComponents from "sapling/views/components"
 import * as Glass from "sapling/views/glass"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Library from "app/library"
+import * as LibraryActions from "app/player/library_actions"
+import * as Queue from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
 
 export function playModeSymbol(mode: PlayMode): string {
   return match (mode) {
@@ -39,9 +39,7 @@ export function selectPlayModeAt(state: AppState, idx: int) uses io, alloc {
     Transport.setMode(state, chosen)
     State.showNotice(
       state,
-      I18n.t(state.tr, "play_mode.notice", [
-        I18n.param("mode", Queue.playModeLabel(chosen, locale: state.locale())),
-      ]),
+      I18n.t(state.tr, "play_mode.notice", [I18n.param("mode", Queue.playModeLabel(chosen, locale: state.locale()))]),
     )
   }
 }
@@ -86,11 +84,7 @@ export function applyPlaylistSelection(state: AppState, idx: int, track: Track) 
           const _added = LibraryActions.addTracksToPlaylist(state, created.id, [track])
           State.showNotice(
             state,
-            I18n.t(
-              state.tr,
-              "playlists.created_and_added_notice",
-              [I18n.param("name", created.name)],
-            ),
+            I18n.t(state.tr, "playlists.created_and_added_notice", [I18n.param("name", created.name)]),
           )
         }
       }
@@ -157,10 +151,7 @@ export function downloadIconButton(
     size: size,
   )
   Modifiers.setHidden(ui, btn, isHidden)
-  const tip = match (tooltip) {
-    Some(fn) => fn
-    None => I18n.lazy(copy(st.tr), "track.download_tooltip")
-  }
+  const tip = match (tooltip) { Some(fn) => fn, None => I18n.lazy(copy(st.tr), "track.download_tooltip") }
   Modifiers.bindTooltip(ui, btn, tip)
   return btn
 }

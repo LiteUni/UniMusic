@@ -136,10 +136,7 @@ export function reorderTracks(mutable tracks: Array<Track>, fromIndex: int, toIn
   return true
 }
 
-export function appendUniqueTracks(
-  mutable existing: Array<Track>,
-  incoming: Array<Track>,
-): int uses alloc {
+export function appendUniqueTracks(mutable existing: Array<Track>, incoming: Array<Track>): int uses alloc {
   let seen: Map<string, bool> = Map {}
   for (const item of existing) {
     seen[trackKey(item)] = true
@@ -156,10 +153,7 @@ export function appendUniqueTracks(
   return added
 }
 
-export function withoutString(items: Array<string>, target: string): #[
-  Array<string>,
-  bool,
-] uses alloc {
+export function withoutString(items: Array<string>, target: string): #[Array<string>, bool] uses alloc {
   let kept: Array<string> = []
   let removed = false
   for (const item of items) {

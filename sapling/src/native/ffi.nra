@@ -13,10 +13,7 @@ export function cstrOrEmpty(text: string): CStrings.CString {
 }
 
 @trusted
-export function withIntArray(
-  handles: Array<int>,
-  call: (buffer: Ptr<int>, count: int) => void uses unsafe,
-) uses alloc {
+export function withIntArray(handles: Array<int>, call: (buffer: Ptr<int>, count: int) => void uses unsafe) uses alloc {
   const count = Arrays.length(handles)
   unsafe {
     if (count == 0) {

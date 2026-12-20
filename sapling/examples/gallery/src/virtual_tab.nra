@@ -4,8 +4,6 @@ import { Cell } from "std/cell"
 import * as Int from "std/int"
 import * as Str from "std/string"
 import * as Unicode from "std/unicode"
-import * as Model from "sapling_gallery/model"
-import { CatalogItem, GalleryState } from "sapling_gallery/model"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
@@ -25,6 +23,8 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Model from "sapling_gallery/model"
+import { CatalogItem, GalleryState } from "sapling_gallery/model"
 
 const ROW_HEIGHT = 46.0
 const LIST_HEIGHT = 280.0
@@ -67,12 +67,7 @@ function renderCatalogRow(
     color: ColorRole.Secondary,
     maxLines: 1,
   )
-  const textCol = Layout.vstack(
-    rowScope,
-    spacing: 1.0,
-    alignment: Alignment.Leading,
-    children: [titleLabel, subLabel],
-  )
+  const textCol = Layout.vstack(rowScope, spacing: 1.0, alignment: Alignment.Leading, children: [titleLabel, subLabel])
 
   const pinBtn = Glass.glassIconButton(
     rowScope,
@@ -80,17 +75,9 @@ function renderCatalogRow(
     onClick: () => Model.togglePin(st, itemAcc().id),
     size: 26.0,
   )
-  Glass.setGlassButtonTint(rowScope, pinBtn, () => (
-    itemAcc().pinned
-      ? ColorRole.Accent
-      : ColorRole.Secondary
-  ))
+  Glass.setGlassButtonTint(rowScope, pinBtn, () => (itemAcc().pinned ? ColorRole.Accent : ColorRole.Secondary))
   Modifiers.setTooltip(pinBtn, "Pin or unpin item")
-  const pinReveal = Glass.fadeReveal(
-    rowScope,
-    pinBtn,
-    () => isSelected() || hoveredAcc() || itemAcc().pinned,
-  )
+  const pinReveal = Glass.fadeReveal(rowScope, pinBtn, () => isSelected() || hoveredAcc() || itemAcc().pinned)
 
   const idLabel = Controls.text(
     rowScope,
@@ -109,12 +96,7 @@ function renderCatalogRow(
     children: [icon, textCol, Layout.spacer(rowScope), pinReveal, idLabel],
   )
   Modifiers.setSize(row, height: ROW_HEIGHT)
-  Modifiers.setRowState(
-    rowScope,
-    row,
-    () => isSelected() ? RowState.Selected : RowState.Idle,
-    cornerRadius: 10.0,
-  )
+  Modifiers.setRowState(rowScope, row, () => isSelected() ? RowState.Selected : RowState.Idle, cornerRadius: 10.0)
   Modifiers.onPress(rowScope, row, () => {
     (st.setSelectedId)(Some(itemAcc().id))
     (st.setInspectorOpen)(true)
@@ -152,19 +134,11 @@ function buildInspector(ui: Scope, state: GalleryState): View uses io, alloc {
     color: ColorRole.Secondary,
     maxLines: 1,
   )
-  const textCol = Layout.vstack(
-    ui,
-    spacing: 1.0,
-    alignment: Alignment.Leading,
-    children: [titleLabel, detailLabel],
-  )
+  const textCol = Layout.vstack(ui, spacing: 1.0, alignment: Alignment.Leading, children: [titleLabel, detailLabel])
 
   const pinBtn = Controls.button(
     ui,
-    title: () => match (selectedItem()) {
-      Some(item) => item.pinned ? "Unpin" : "Pin"
-      None => "Pin"
-    },
+    title: () => match (selectedItem()) { Some(item) => item.pinned ? "Unpin" : "Pin", None => "Pin" },
     style: ButtonStyle.Accessory,
     onClick: () => {
       if ((st.selectedId)() is Some(selId)) {
@@ -178,8 +152,7 @@ function buildInspector(ui: Scope, state: GalleryState): View uses io, alloc {
     style: ButtonStyle.Accessory,
     onClick: () => Model.moveSelectedToTop(st),
   )
-  const closeBtn = Controls.iconButton(ui, symbol: () =>
-    "xmark", onClick: () => (st.setInspectorOpen)(false))
+  const closeBtn = Controls.iconButton(ui, symbol: () => "xmark", onClick: () => (st.setInspectorOpen)(false))
   Modifiers.setTooltip(closeBtn, "Hide selection inspector")
 
   const bar = Layout.hstack(
@@ -270,7 +243,9 @@ export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, a
             (st.setQuery)("")
           }
         }
-        _ => {}
+        _ => {
+          // ignore other commands
+        }
       }
     },
   )
@@ -297,11 +272,7 @@ export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, a
     spacing: 8.0,
     alignment: Alignment.Center,
     insets: Some(Insets { top: 0.0, right: 10.0, bottom: 0.0, left: 12.0 }),
-    children: [
-      Controls.imageSymbol(ui, () => "magnifyingglass", size: 14.0),
-      searchInput,
-      clearReveal,
-    ],
+    children: [Controls.imageSymbol(ui, () => "magnifyingglass", size: 14.0), searchInput, clearReveal],
   )
   const searchBox = Glass.surface(ui, searchRow, cornerRadius: 10.0)
   Modifiers.setSize(searchBox, height: 36.0)
@@ -333,12 +304,7 @@ export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, a
     hoverRadius: 10.0,
     overscanBehind: 8,
     overscanAhead: 14,
-    onReorder: Some((fromIdx, toIdx) => Model.reorderVisibleItems(
-      st,
-      filteredItems(),
-      fromIdx,
-      toIdx,
-    )),
+    onReorder: Some((fromIdx, toIdx) => Model.reorderVisibleItems(st, filteredItems(), fromIdx, toIdx)),
     scrollResetKey: Some(scrollResetVersion),
     render: (rowScope, itemAcc, _idxAcc, hoveredAcc) => renderCatalogRow(
       rowScope,
@@ -419,20 +385,9 @@ export function buildVirtualTab(ui: Scope, state: GalleryState): View uses io, a
     ),
     cornerRadius: 12.0,
   )
-  const listArea = Flow.switchView(
-    ui,
-    () => Arrays.length(filteredItems()) > 0,
-    listSurface,
-    emptyListCard,
-  )
+  const listArea = Flow.switchView(ui, () => Arrays.length(filteredItems()) > 0, listSurface, emptyListCard)
 
   const inspector = buildInspector(ui, st)
 
-  return Layout.vstack(ui, spacing: 8.0, children: [
-    searchBox,
-    filterStrip,
-    statsBar,
-    listArea,
-    inspector,
-  ])
+  return Layout.vstack(ui, spacing: 8.0, children: [searchBox, filterStrip, statsBar, listArea, inspector])
 }

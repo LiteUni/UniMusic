@@ -56,10 +56,7 @@ export function findPlaylist(data: PlaylistsData, playlistId: string): Option<Pl
   return None
 }
 
-export function createPlaylist(
-  mutable data: PlaylistsData,
-  rawName: string,
-): Option<Playlist> uses alloc {
+export function createPlaylist(mutable data: PlaylistsData, rawName: string): Option<Playlist> uses alloc {
   const name = Str.trim(rawName)
   if (name == "") {
     return None
@@ -71,11 +68,7 @@ export function createPlaylist(
   return Some(created)
 }
 
-export function renamePlaylist(
-  mutable data: PlaylistsData,
-  playlistId: string,
-  rawName: string,
-): bool uses alloc {
+export function renamePlaylist(mutable data: PlaylistsData, playlistId: string, rawName: string): bool uses alloc {
   const name = Str.trim(rawName)
   if (name == "") {
     return false
@@ -108,11 +101,7 @@ export function deletePlaylist(mutable data: PlaylistsData, playlistId: string):
   return removed
 }
 
-export function addTracks(
-  mutable data: PlaylistsData,
-  playlistId: string,
-  tracks: Array<Track>,
-): int uses alloc {
+export function addTracks(mutable data: PlaylistsData, playlistId: string, tracks: Array<Track>): int uses alloc {
   let idx = 0
   const count = Arrays.length(data.playlists)
   while (idx < count) {
@@ -127,11 +116,7 @@ export function addTracks(
   return 0
 }
 
-export function removeTrackAt(
-  mutable data: PlaylistsData,
-  playlistId: string,
-  index: int,
-): bool uses alloc {
+export function removeTrackAt(mutable data: PlaylistsData, playlistId: string, index: int): bool uses alloc {
   let idx = 0
   const count = Arrays.length(data.playlists)
   while (idx < count) {
@@ -148,12 +133,7 @@ export function removeTrackAt(
   return false
 }
 
-export function moveTrack(
-  mutable data: PlaylistsData,
-  playlistId: string,
-  fromIndex: int,
-  toIndex: int,
-): bool {
+export function moveTrack(mutable data: PlaylistsData, playlistId: string, fromIndex: int, toIndex: int): bool {
   let idx = 0
   const count = Arrays.length(data.playlists)
   while (idx < count) {

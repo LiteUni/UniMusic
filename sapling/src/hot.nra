@@ -57,10 +57,7 @@ function readSlot<T: Shape>(key: string): Option<T> uses alloc {
   return None
 }
 
-export function signal<T: Equatable & Shape>(ui: Scope, key: string, initial: T): #[
-  Accessor<T>,
-  Setter<T>,
-] uses alloc {
+export function signal<T: Equatable & Shape>(ui: Scope, key: string, initial: T): #[Accessor<T>, Setter<T>] uses alloc {
   if (!Build.debug) {
     return Ui.signal(ui, initial)
   }
@@ -140,12 +137,7 @@ test "hot signal falls back on schema mismatch and hot preserve round-trips stru
   Native.hotSetTestReloadMode(1, true)
   const firstPreserve = Ui.root((s) => {
     const box: Cell<HotSamplePayload> = Cells.create(HotSamplePayload { count: 1, label: "a" })
-    preserve<HotSamplePayload>(
-      s,
-      "test.hot.payload",
-      (v) => Cells.set(box, v),
-      () => copy(Cells.get(box)),
-    )
+    preserve<HotSamplePayload>(s, "test.hot.payload", (v) => Cells.set(box, v), () => copy(Cells.get(box)))
     Cells.set(box, HotSamplePayload { count: 5, label: "updated" })
   })
   Ui.dispose(firstPreserve)
@@ -153,12 +145,7 @@ test "hot signal falls back on schema mismatch and hot preserve round-trips stru
   Native.hotSetTestReloadMode(1, false)
   const secondPreserve = Ui.root((s) => {
     const box: Cell<HotSamplePayload> = Cells.create(HotSamplePayload { count: 0, label: "" })
-    preserve<HotSamplePayload>(
-      s,
-      "test.hot.payload",
-      (v) => Cells.set(box, v),
-      () => copy(Cells.get(box)),
-    )
+    preserve<HotSamplePayload>(s, "test.hot.payload", (v) => Cells.set(box, v), () => copy(Cells.get(box)))
     Test.eq(Cells.get(box), HotSamplePayload { count: 5, label: "updated" })
   })
   Ui.dispose(secondPreserve)

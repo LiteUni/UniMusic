@@ -6,22 +6,19 @@ import { Set } from "std/set"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as I18n from "i18n"
+import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
+import * as Hot from "sapling/hot"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import { SearchChunk, Track } from "app/types"
-import * as App from "sapling/app"
-import { Debouncer } from "sapling/app"
-import * as Hot from "sapling/hot"
-import * as Ui from "sapling/ui"
-import { Accessor, Scope, ScopeSlot, Setter } from "sapling/ui"
 
-export function selectActivePlatforms(
-  labels: Array<string>,
-  target: string,
-): Array<string> uses alloc {
+export function selectActivePlatforms(labels: Array<string>, target: string): Array<string> uses alloc {
   if (target != "*") {
     return [target]
   }
@@ -78,10 +75,7 @@ export function mergeChunksByPluginOrder(
   return out
 }
 
-function selectTargetsWithMore(
-  activePlatforms: Array<string>,
-  moreMap: Map<string, bool>,
-): Array<string> uses alloc {
+function selectTargetsWithMore(activePlatforms: Array<string>, moreMap: Map<string, bool>): Array<string> uses alloc {
   let targets: Array<string> = []
   for (const plat of activePlatforms) {
     if (moreMap[plat] is Some(flag)) {
@@ -264,9 +258,7 @@ export function createSearchState(
     return tabIndex() < len ? tabIndex() : 0
   })
   const refreshHasMore = (activePlatforms: Array<string>) => {
-    setHasMore(
-      Arrays.length(selectTargetsWithMore(activePlatforms, Cells.get(hasMoreByPlatform))) > 0,
-    )
+    setHasMore(Arrays.length(selectTargetsWithMore(activePlatforms, Cells.get(hasMoreByPlatform))) > 0)
   }
 
   const clearSearchState = () => {
@@ -339,13 +331,7 @@ export function createSearchState(
           setPendingCount(left > 0 ? left : 0)
           match (res) {
             Ok(chunk) => {
-              const _n = applyChunkUpdate(
-                chunksByPlatform,
-                seenKeysByPlatform,
-                hasMoreByPlatform,
-                chunk,
-                false,
-              )
+              const _n = applyChunkUpdate(chunksByPlatform, seenKeysByPlatform, hasMoreByPlatform, chunk, false)
               refreshHasMore(activePlatforms)
               const merged = collectOrderedResults(activePlatforms, Cells.get(chunksByPlatform))
               setResults(merged)
@@ -380,9 +366,7 @@ export function createSearchState(
                 } else {
                   const #[_p, body] = Errors.stripPlatformTag(errs[0])
                   setSearchError(
-                    failCount >= expected
-                      ? SearchError.AllFailed(body)
-                      : SearchError.Partial(failCount, body),
+                    failCount >= expected ? SearchError.AllFailed(body) : SearchError.Partial(failCount, body),
                   )
                 }
               }
@@ -444,13 +428,7 @@ export function createSearchState(
             }
             match (res) {
               Ok(chunk) => {
-                const addedNow = applyChunkUpdate(
-                  chunksByPlatform,
-                  seenKeysByPlatform,
-                  hasMoreByPlatform,
-                  chunk,
-                  true,
-                )
+                const addedNow = applyChunkUpdate(chunksByPlatform, seenKeysByPlatform, hasMoreByPlatform, chunk, true)
                 if (addedNow > 0) {
                   Cells.update(pageAddedCount, (n) => n + addedNow)
                   setResults(collectOrderedResults(activePlatforms, Cells.get(chunksByPlatform)))
@@ -458,10 +436,7 @@ export function createSearchState(
               }
               Err(msg) => {
                 if (Cells.get(firstLoadMoreErr) == "") {
-                  Cells.set(
-                    firstLoadMoreErr,
-                    Errors.formatUserError(msg, plat, locale: stCb.locale()),
-                  )
+                  Cells.set(firstLoadMoreErr, Errors.formatUserError(msg, plat, locale: stCb.locale()))
                 }
               }
             }
@@ -493,10 +468,7 @@ export function createSearchState(
   }
 
   const hasResultsSection = Ui.memo(ui, (): bool => {
-    return Str.trim(query()) != "" ||
-      errorText() != "" ||
-      pendingCount() > 0 ||
-      Arrays.length(results()) > 0
+    return Str.trim(query()) != "" || errorText() != "" || pendingCount() > 0 || Arrays.length(results()) > 0
   })
 
   const scheduleSearch = (raw: string, isSearchMode: bool) => {

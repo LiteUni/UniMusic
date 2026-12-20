@@ -41,10 +41,7 @@ export function createChild(parent: Scope): Scope uses alloc {
   return ScopeMod.createChild(parent)
 }
 
-export function createScope<effect E>(
-  parent: Scope,
-  run: (ui: Scope) => void uses E,
-): Scope uses alloc, E {
+export function createScope<effect E>(parent: Scope, run: (ui: Scope) => void uses E): Scope uses alloc, E {
   return ScopeMod.createScope(parent, run)
 }
 
@@ -117,10 +114,7 @@ export function signal<T: Equatable>(ui: Scope, initial: T): #[Accessor<T>, Sett
   return Reactive.signal(ui, initial)
 }
 
-export function memo<T: Equatable>(
-  ui: Scope,
-  escaping compute: () => T uses alloc,
-): Accessor<T> uses alloc {
+export function memo<T: Equatable>(ui: Scope, escaping compute: () => T uses alloc): Accessor<T> uses alloc {
   return Reactive.memo(ui, compute)
 }
 
@@ -138,10 +132,7 @@ export function selector<T: Equatable & Hashable>(ui: Scope, escaping source: ()
   return Collections.selector(ui, source)
 }
 
-export function reactiveSet<T: Equatable & Hashable>(
-  ui: Scope,
-  initial: Array<T> = [],
-): ReactiveSet<T> uses alloc {
+export function reactiveSet<T: Equatable & Hashable>(ui: Scope, initial: Array<T> = []): ReactiveSet<T> uses alloc {
   let set: Set<T> = Sets.create()
   for (const item of initial) {
     const _added = Sets.add(mutable set, copy(item))
@@ -199,10 +190,7 @@ function notifySetChanged<T: Equatable & Hashable>(
   Reactive.flushIfUnbatched(target.runtime)
 }
 
-export function setAdd<T: Equatable & Hashable>(
-  target: ReactiveSet<T>,
-  item: T,
-): bool uses io, alloc {
+export function setAdd<T: Equatable & Hashable>(target: ReactiveSet<T>, item: T): bool uses io, alloc {
   let next = Model.takeSet(target.values)
   const added = Sets.add(mutable next, copy(item))
   Cells.set(target.values, next)
@@ -213,10 +201,7 @@ export function setAdd<T: Equatable & Hashable>(
   return true
 }
 
-export function setRemove<T: Equatable & Hashable>(
-  target: ReactiveSet<T>,
-  item: T,
-): bool uses io, alloc {
+export function setRemove<T: Equatable & Hashable>(target: ReactiveSet<T>, item: T): bool uses io, alloc {
   let next = Model.takeSet(target.values)
   const removed = Sets.remove(mutable next, item)
   Cells.set(target.values, next)
@@ -227,10 +212,7 @@ export function setRemove<T: Equatable & Hashable>(
   return true
 }
 
-export function setToggle<T: Equatable & Hashable>(
-  target: ReactiveSet<T>,
-  item: T,
-): bool uses io, alloc {
+export function setToggle<T: Equatable & Hashable>(target: ReactiveSet<T>, item: T): bool uses io, alloc {
   if (Sets.has(Cells.get(target.values), item)) {
     const _removed = setRemove(target, item)
     return false
@@ -239,10 +221,7 @@ export function setToggle<T: Equatable & Hashable>(
   return true
 }
 
-export function setReplace<T: Equatable & Hashable>(
-  target: ReactiveSet<T>,
-  items: Array<T>,
-) uses io, alloc {
+export function setReplace<T: Equatable & Hashable>(target: ReactiveSet<T>, items: Array<T>) uses io, alloc {
   const prevSet = Cells.get(target.values)
   let nextSet: Set<T> = Sets.create()
   for (const item of items) {

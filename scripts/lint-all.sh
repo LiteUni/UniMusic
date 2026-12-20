@@ -93,7 +93,9 @@ lint_narra() {
   local since_ref
   since_ref="$(resolve_changeset_since "${root_dir}")"
 
-  narrac fmt --check "${root_dir}"
+  nox fmt --check "${root_dir}"
+  nox lint --max-warnings 0 "${root_dir}"
+  bash "${root_dir}/scripts/nox-check.sh" "${root_dir}"
   CC="${root_dir}/scripts/cc" narrac check --all-targets "${root_dir}"
   (cd -- "${root_dir}" && narrac changeset status --since "${since_ref}")
   bash "${root_dir}/scripts/sync-version.sh" --check

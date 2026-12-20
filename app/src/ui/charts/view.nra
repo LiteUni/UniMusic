@@ -3,6 +3,13 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Str from "std/string"
 import * as I18n from "i18n"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { ButtonStyle } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
@@ -15,13 +22,6 @@ import { FlattenedChartRow } from "app/ui/charts/overview"
 import * as Sections from "app/ui/components/section_pane"
 import { SectionPane } from "app/ui/components/section_pane"
 import * as TrackList from "app/ui/components/track_list"
-import * as Flow from "sapling/flow"
-import * as Ui from "sapling/ui"
-import { Accessor, Scope } from "sapling/ui"
-import { ButtonStyle } from "sapling/views"
-import * as Controls from "sapling/views/controls"
-import * as Layout from "sapling/views/layout"
-import * as Modifiers from "sapling/views/modifiers"
 
 export function buildChartsSection(
   ui: Scope,
@@ -149,10 +149,7 @@ export function buildChartsSection(
             setRawErrorDetail(Errors.summarizeRawError(msg))
             setRawError(msg)
           } else {
-            State.showNotice(
-              stChart,
-              Errors.formatUserError(msg, chartCopy.platform, locale: stChart.locale()),
-            )
+            State.showNotice(stChart, Errors.formatUserError(msg, chartCopy.platform, locale: stChart.locale()))
           }
         }
       }
@@ -181,10 +178,7 @@ export function buildChartsSection(
 
   const filteredChartRows = Ui.memo(ui, () => Overview.filterChartRows(chartRows(), filterQuery()))
   const filteredChartCount = Ui.memo(ui, (): int => Arrays.length(filteredChartRows()))
-  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
-    detailTracks(),
-    filterQuery(),
-  )))
+  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(detailTracks(), filterQuery())))
   const filteredDetailCount = Ui.memo(ui, (): int => Arrays.length(filteredDetailTracks()))
   const chartPlatformCount = Ui.memo(ui, (): int => Arrays.length(chartPlatforms()))
 
@@ -235,13 +229,8 @@ export function buildChartsSection(
       const idKey = match (activeChart()) { Some(c) => `${c.platform}:${c.id}`, None => "" }
       return `${idKey}:${filterQuery()}`
     }),
-    loadMoreVisible: Some(
-      () => ((!detailIsEnd() || loadingDetail()) && Str.trim(filterQuery()) == ""),
-    ),
-    loadMoreTitle: Some(() => I18n.t(
-      st.tr,
-      loadingDetail() ? "common.loading_more" : "common.load_more",
-    )),
+    loadMoreVisible: Some(() => ((!detailIsEnd() || loadingDetail()) && Str.trim(filterQuery()) == "")),
+    loadMoreTitle: Some(() => I18n.t(st.tr, loadingDetail() ? "common.loading_more" : "common.load_more")),
     onLoadMore: Some(() => {
       if (activeChart() is Some(chart)) {
         if (!detailIsEnd() && !loadingDetail()) {
@@ -263,10 +252,7 @@ export function buildChartsSection(
       return errorText()
     }
     if (Str.trim(filterQuery()) != "") {
-      return I18n.t(
-        st.tr,
-        activeChart() is Some ? "charts.empty_filtered_tracks" : "charts.empty_filtered",
-      )
+      return I18n.t(st.tr, activeChart() is Some ? "charts.empty_filtered_tracks" : "charts.empty_filtered")
     }
     return I18n.t(st.tr, "charts.empty")
   }
@@ -284,12 +270,8 @@ export function buildChartsSection(
     },
     message: statusMessage,
     tooltip: rawErrorDetail,
-    actionTitle: () => I18n.t(
-      st.tr,
-      chartPlatformCount() == 0 ? "common.open_settings" : "common.retry",
-    ),
-    actionHidden: () =>
-      (chartPlatformCount() > 0 && (errorText() == "" || loadingList() || loadingDetail())),
+    actionTitle: () => I18n.t(st.tr, chartPlatformCount() == 0 ? "common.open_settings" : "common.retry"),
+    actionHidden: () => (chartPlatformCount() > 0 && (errorText() == "" || loadingList() || loadingDetail())),
     onAction: () => {
       if (chartPlatformCount() == 0) {
         onOpenSettings()

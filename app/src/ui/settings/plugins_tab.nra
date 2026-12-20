@@ -1,10 +1,5 @@
 import * as Arrays from "std/array"
 import * as Str from "std/string"
-import * as PluginActions from "app/player/plugin_actions"
-import { AppState } from "app/player/state"
-import * as Quality from "app/quality"
-import * as PluginRow from "app/ui/settings/plugin_row"
-import * as SubscriptionsView from "app/ui/settings/subscriptions_view"
 import * as I18n from "i18n"
 import * as Dialogs from "sapling/dialogs"
 import * as Flow from "sapling/flow"
@@ -15,6 +10,11 @@ import { Alignment, ButtonStyle, ColorRole, FontStyle, View } from "sapling/view
 import * as Controls from "sapling/views/controls"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as PluginActions from "app/player/plugin_actions"
+import { AppState } from "app/player/state"
+import * as Quality from "app/quality"
+import * as PluginRow from "app/ui/settings/plugin_row"
+import * as SubscriptionsView from "app/ui/settings/subscriptions_view"
 
 function buildPluginsListView(
   ui: Scope,
@@ -72,10 +72,7 @@ function buildPluginsListView(
     title: I18n.lazy(st.tr, "plugins.install_file"),
     onClick: () => {
       if (
-        Dialogs.openFile(
-          title: I18n.t(st.tr, "plugins.install_file_title"),
-          extensions: ["js", "wasm"],
-        ) is Some(path)
+        Dialogs.openFile(title: I18n.t(st.tr, "plugins.install_file_title"), extensions: ["js", "wasm"]) is Some(path)
       ) {
         PluginActions.installPlugin(st, path)
       }
@@ -88,12 +85,7 @@ function buildPluginsListView(
     spacing: 6.0,
     alignment: Alignment.Center,
     children: [
-      Controls.text(
-        ui,
-        value: I18n.lazy(st.tr, "plugins.title"),
-        font: FontStyle.Semibold,
-        size: 14.0,
-      ),
+      Controls.text(ui, value: I18n.lazy(st.tr, "plugins.title"), font: FontStyle.Semibold, size: 14.0),
       busyText,
       Layout.spacer(ui),
       subsBtn,
@@ -108,13 +100,7 @@ function buildPluginsListView(
     ui,
     items: state.plugins.list,
     key: (p) => p.platform,
-    render: (rowScope, pluginAcc, indexAcc) => PluginRow.renderPluginRow(
-      rowScope,
-      st,
-      pluginAcc,
-      indexAcc,
-      commonMemo,
-    ),
+    render: (rowScope, pluginAcc, indexAcc) => PluginRow.renderPluginRow(rowScope, st, pluginAcc, indexAcc, commonMemo),
   )
 
   const listScroll = Layout.scroll(ui, child: listBody, maxHeight: 270.0)
@@ -122,16 +108,9 @@ function buildPluginsListView(
     ui,
     insets: Some(Views.padding(24.0)),
     alignment: Alignment.Center,
-    children: [
-      Controls.text(ui, value: I18n.lazy(st.tr, "plugins.empty"), color: ColorRole.Secondary),
-    ],
+    children: [Controls.text(ui, value: I18n.lazy(st.tr, "plugins.empty"), color: ColorRole.Secondary)],
   )
-  const body = Flow.switchView(
-    ui,
-    () => Arrays.length(st.plugins.list()) > 0,
-    listScroll,
-    emptyView,
-  )
+  const body = Flow.switchView(ui, () => Arrays.length(st.plugins.list()) > 0, listScroll, emptyView)
 
   return Layout.vstack(
     ui,
@@ -147,9 +126,7 @@ export function buildPluginsTab(ui: Scope, state: AppState): View uses io, alloc
   return Flow.showOr(
     ui,
     when: subViewOpen,
-    child: (
-      subScope,
-    ) => SubscriptionsView.buildSubscriptionsView(subScope, st, () => setSubViewOpen(false)),
+    child: (subScope) => SubscriptionsView.buildSubscriptionsView(subScope, st, () => setSubViewOpen(false)),
     fallback: (listScope) => buildPluginsListView(listScope, st, () => setSubViewOpen(true)),
     directional: true,
   )

@@ -10,11 +10,7 @@ extern {
   @extern("SPLStatusItemSetTitle")
   function spl_status_item_set_title(handle: int, title: Ptr<u8>)
   @extern("SPLStatusItemSetSymbol")
-  function spl_status_item_set_symbol(
-    handle: int,
-    symbol_name: Ptr<u8>,
-    accessibility_label: Ptr<u8>,
-  )
+  function spl_status_item_set_symbol(handle: int, symbol_name: Ptr<u8>, accessibility_label: Ptr<u8>)
   @extern("SPLStatusItemSetCustomView")
   function spl_status_item_set_custom_view(status_handle: int, view_handle: int, fixed_width: f64)
   @extern("SPLStatusItemSetMenu")
@@ -24,12 +20,7 @@ extern {
   @extern("SPLMenuSetItems")
   function spl_menu_set_items(menu_handle: int, item_handles: Ptr<int>, count: int)
   @extern("SPLMenuItemCreate")
-  function spl_menu_item_create(
-    title: Ptr<u8>,
-    key_equiv: Ptr<u8>,
-    modifiers: i32,
-    handler: u64,
-  ): int
+  function spl_menu_item_create(title: Ptr<u8>, key_equiv: Ptr<u8>, modifiers: i32, handler: u64): int
   @extern("SPLMenuItemSetTitle")
   function spl_menu_item_set_title(handle: int, title: Ptr<u8>)
   @extern("SPLMenuItemSetEnabled")

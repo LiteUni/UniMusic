@@ -47,11 +47,7 @@ function mapAsciiBytes(text: string, toUpper: bool): string {
   let j = 0
   while (j < len) {
     const b = Str.byteAt(text, j)
-    const converted = (
-      toUpper && b >= 97 && b <= 122
-        ? b - 32
-        : (!toUpper && b >= 65 && b <= 90 ? b + 32 : b)
-    )
+    const converted = (toUpper && b >= 97 && b <= 122 ? b - 32 : (!toUpper && b >= 65 && b <= 90 ? b + 32 : b))
     if (converted != b) {
       if (j > start) {
         if (Str.slice(text, start, j) is Some(chunk)) {
@@ -113,8 +109,7 @@ function isScriptSubtag(part: string): bool {
 
 function isRegionSubtag(part: string): bool {
   const len = Str.length(part)
-  return ((len == 2 && allBytes(part, isAsciiLetterByte)) ||
-    (len == 3 && allBytes(part, isAsciiDigitByte)))
+  return ((len == 2 && allBytes(part, isAsciiLetterByte)) || (len == 3 && allBytes(part, isAsciiDigitByte)))
 }
 
 function formatSubtag(part: string, index: int): string {
@@ -238,11 +233,7 @@ export function fallbackChain(tag: string, fallback: string = "en"): Array<strin
   return chain
 }
 
-export function negotiate(
-  preferred: Array<string>,
-  supported: Array<string>,
-  fallback: string,
-): string uses alloc {
+export function negotiate(preferred: Array<string>, supported: Array<string>, fallback: string): string uses alloc {
   let supportedCanonical: Array<string> = []
   for (const item of supported) {
     pushUnique(mutable supportedCanonical, normalize(item))
@@ -283,15 +274,7 @@ test "fallbackChain orders specificity chinese aliases and fallback" {
   Test.eq(fallbackChain("zh-Hans-CN"), ["zh-Hans-CN", "zh-Hans", "zh-CN", "zh", "en"])
   Test.eq(fallbackChain("zh-Hant-TW"), ["zh-Hant-TW", "zh-Hant", "zh-TW", "zh", "en"])
   Test.eq(fallbackChain("zh-Hans"), ["zh-Hans", "zh-CN", "zh-SG", "zh", "en"])
-  Test.eq(fallbackChain("zh-Hans-US"), [
-    "zh-Hans-US",
-    "zh-Hans",
-    "zh-US",
-    "zh-CN",
-    "zh-SG",
-    "zh",
-    "en",
-  ])
+  Test.eq(fallbackChain("zh-Hans-US"), ["zh-Hans-US", "zh-Hans", "zh-US", "zh-CN", "zh-SG", "zh", "en"])
   Test.eq(fallbackChain("zh-Hant"), ["zh-Hant", "zh-TW", "zh-HK", "zh-MO", "zh", "en"])
   Test.eq(fallbackChain("en-US", "en"), ["en-US", "en"])
   Test.eq(fallbackChain("zh-CN", "zh-Hans"), ["zh-CN", "zh-Hans", "zh"])

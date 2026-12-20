@@ -3,14 +3,6 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
 import * as I18n from "i18n"
-import * as Format from "app/format"
-import * as Queue from "app/player/queue"
-import * as State from "app/player/state"
-import { AppState } from "app/player/state"
-import * as Transport from "app/player/transport"
-import * as Quality from "app/quality"
-import { LOCAL_PLATFORM, PlayMode } from "app/types"
-import * as TrackActions from "app/ui/components/track_actions"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope, Setter } from "sapling/ui"
@@ -20,6 +12,14 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Format from "app/format"
+import * as Queue from "app/player/queue"
+import * as State from "app/player/state"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import * as Quality from "app/quality"
+import { LOCAL_PLATFORM, PlayMode } from "app/types"
+import * as TrackActions from "app/ui/components/track_actions"
 
 export const MINI_BAR_HEIGHT = 80.0
 const SIDE_ZONE_WIDTH = 248.0
@@ -50,10 +50,7 @@ export function buildMiniBar(
         if (!st.ui.searchVisible()) {
           return Cells.get(lastWholeSecCell)
         }
-        const whole = match (Float.truncate(st.playback.positionSec())) {
-          Some(n) => n < 0 ? 0 : n
-          None => 0
-        }
+        const whole = match (Float.truncate(st.playback.positionSec())) { Some(n) => n < 0 ? 0 : n, None => 0 }
         Cells.set(lastWholeSecCell, whole)
         return whole
       })
@@ -118,14 +115,10 @@ export function buildMiniBar(
             const artist = Format.displayArtist(track.artist, locale: loc)
             const fb = st.playback.fallbackPlatform()
             if (fb != "") {
-              return I18n.t(
-                st.tr,
-                "player.fallback_subtitle",
-                [
-                  I18n.param("platform", Format.displayPlatform(fb, locale: loc)),
-                  I18n.param("artist", artist),
-                ],
-              )
+              return I18n.t(st.tr, "player.fallback_subtitle", [
+                I18n.param("platform", Format.displayPlatform(fb, locale: loc)),
+                I18n.param("artist", artist),
+              ])
             }
             return artist
           }
@@ -149,12 +142,7 @@ export function buildMiniBar(
         st.playback.currentTrack,
         tooltip: Some(I18n.lazy(copy(st.tr), "player.download_current_tooltip")),
       )
-      const trackActions = Layout.hstack(
-        barScope,
-        spacing: 4.0,
-        alignment: Alignment.Center,
-        children: [favBtn, dlBtn],
-      )
+      const trackActions = Layout.hstack(barScope, spacing: 4.0, alignment: Alignment.Center, children: [favBtn, dlBtn])
 
       const leftZone = Layout.hstack(
         barScope,
@@ -180,11 +168,7 @@ export function buildMiniBar(
         prominent: true,
         glyphOffsetX: 1.0,
       )
-      Glass.setGlassButtonGlyphOffset(barScope, playBtn, () => (
-        st.playback.isPlaying()
-          ? 0.0
-          : 1.0
-      ))
+      Glass.setGlassButtonGlyphOffset(barScope, playBtn, () => (st.playback.isPlaying() ? 0.0 : 1.0))
       Modifiers.bindTooltip(barScope, playBtn, I18n.lazy(copy(st.tr), "player.play_pause_tooltip"))
 
       const nextBtn = Glass.glassIconButton(
@@ -200,12 +184,7 @@ export function buildMiniBar(
         spacing: 0.0,
         alignment: Alignment.Center,
         children: [
-          Layout.hstack(
-            barScope,
-            spacing: 12.0,
-            alignment: Alignment.Center,
-            children: [prevBtn, playBtn, nextBtn],
-          ),
+          Layout.hstack(barScope, spacing: 12.0, alignment: Alignment.Center, children: [prevBtn, playBtn, nextBtn]),
         ],
       )
 
@@ -254,17 +233,11 @@ export function buildMiniBar(
             return
           }
           const loc = st.locale()
-          const defaultQ = Quality.resolveTrackQuality(
-            st.library.settings(),
-            st.plugins.list(),
-            plat,
-          )
+          const defaultQ = Quality.resolveTrackQuality(st.library.settings(), st.plugins.list(), plat)
           let items = [
-            I18n.t(
-              st.tr,
-              "player.follow_source_quality",
-              [I18n.param("quality", Quality.qualityLabel(defaultQ, locale: loc))],
-            ),
+            I18n.t(st.tr, "player.follow_source_quality", [
+              I18n.param("quality", Quality.qualityLabel(defaultQ, locale: loc)),
+            ]),
             "-",
           ]
           let checked = 0
@@ -315,11 +288,7 @@ export function buildMiniBar(
         onChange: (frac) => Transport.setVolume(st, frac),
       )
       Modifiers.setSize(volumeScrubber, width: 54.0)
-      Modifiers.bindTooltip(
-        barScope,
-        volumeScrubber,
-        I18n.lazy(copy(st.tr), "player.volume_tooltip"),
-      )
+      Modifiers.bindTooltip(barScope, volumeScrubber, I18n.lazy(copy(st.tr), "player.volume_tooltip"))
 
       const volumeGroup = Layout.hstack(
         barScope,
@@ -334,11 +303,7 @@ export function buildMiniBar(
         onClick: () => setQueueOpen(!queueOpen()),
         size: 28.0,
       )
-      Glass.setGlassButtonTint(barScope, queueBtn, () => (
-        queueOpen()
-          ? ColorRole.Accent
-          : ColorRole.Secondary
-      ))
+      Glass.setGlassButtonTint(barScope, queueBtn, () => (queueOpen() ? ColorRole.Accent : ColorRole.Secondary))
       Modifiers.bindTooltip(barScope, queueBtn, I18n.lazy(copy(st.tr), "player.queue_tooltip"))
 
       const rightZone = Layout.hstack(
@@ -356,12 +321,7 @@ export function buildMiniBar(
         insets: Some(Insets { top: 4.0, right: 4.0, bottom: 6.0, left: 4.0 }),
         children: [
           progressRow,
-          Layout.hstack(
-            barScope,
-            spacing: 0.0,
-            alignment: Alignment.Fill,
-            children: [leftZone, centerZone, rightZone],
-          ),
+          Layout.hstack(barScope, spacing: 0.0, alignment: Alignment.Fill, children: [leftZone, centerZone, rightZone]),
         ],
       )
       Modifiers.setSize(barContent, height: MINI_BAR_HEIGHT)

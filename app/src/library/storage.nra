@@ -7,10 +7,10 @@ import * as Sets from "std/set"
 import { Set } from "std/set"
 import * as Str from "std/string"
 import * as Test from "std/test"
-import * as Native from "app/native"
-import { AppSettings, LOCAL_PLATFORM, LibraryData, Track } from "app/types"
-import * as Urls from "app/urls"
 import { Scope } from "sapling/ui"
+import * as Native from "app/native"
+import { AppSettings, LibraryData, LOCAL_PLATFORM, Track } from "app/types"
+import * as Urls from "app/urls"
 
 export function effectiveDownloadDir(settings: AppSettings): string uses alloc {
   if (settings.downloadDir != "") {
@@ -133,10 +133,7 @@ export function mergeHydratedTracksById(existing: Array<Track>, byId: Map<string
   return #[next, true]
 }
 
-export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[
-  Array<Track>,
-  bool,
-] uses alloc {
+export function mergeHydratedTracks(existing: Array<Track>, hydrated: Array<Track>): #[Array<Track>, bool] uses alloc {
   if (Arrays.length(hydrated) == 0 || Arrays.length(existing) == 0) {
     return #[copy(existing), false]
   }
@@ -191,18 +188,13 @@ export function scanLocalTracksAsync(
   }
   const paths = sanitizePathList(rawPaths)
   const cacheDir = Path.join(dataDir, "local-cache")
-  Native.scanLocalAudioAsync(
-    ui,
-    Str.join(paths, "\n"),
-    cacheDir,
-    (raw) => {
-      if (Json.decode<Array<Track>>(raw) is Ok(list)) {
-        onDone(Urls.sanitizeTracks(list, dataDir))
-      } else {
-        onDone([])
-      }
-    },
-  )
+  Native.scanLocalAudioAsync(ui, Str.join(paths, "\n"), cacheDir, (raw) => {
+    if (Json.decode<Array<Track>>(raw) is Ok(list)) {
+      onDone(Urls.sanitizeTracks(list, dataDir))
+    } else {
+      onDone([])
+    }
+  })
 }
 
 export function loadSettings(dataDir: string): AppSettings uses io, alloc {

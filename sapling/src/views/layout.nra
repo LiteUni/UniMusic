@@ -91,11 +91,7 @@ export function hscroll(ui: Scope, child: View, height: f64 = 32.0): View uses a
   return View { handle }
 }
 
-export function bindScrollHeight(
-  ui: Scope,
-  scrollView: View,
-  escaping height: () => f64 uses alloc,
-) uses io, alloc {
+export function bindScrollHeight(ui: Scope, scrollView: View, escaping height: () => f64 uses alloc) uses io, alloc {
   const handle = scrollView.handle
   Ui.effect(ui, height, (nextHeight) => NativeLayout.scrollSetHeight(handle, nextHeight))
 }
@@ -104,11 +100,7 @@ export function reveal(scrollView: View, target: View) {
   NativeLayout.scrollReveal(scrollView.handle, target.handle)
 }
 
-export function onScrollBottom(
-  ui: Scope,
-  scrollView: View,
-  escaping handler: () => void uses (io, alloc),
-) uses alloc {
+export function onScrollBottom(ui: Scope, scrollView: View, escaping handler: () => void uses (io, alloc)) uses alloc {
   const handlerId = Ui.registerHandler(ui, (_payload) => handler())
   NativeLayout.scrollOnBottom(scrollView.handle, handlerId)
 }

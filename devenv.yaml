@@ -12,6 +12,8 @@ inputs:
         follows: nixpkgs
   nixpkgs:
     url: github:cachix/devenv-nixpkgs/rolling
+  nox:
+    url: github:mzwing/nox
   nur-packages:
     url: github:mzwing/nur-packages
   rust-overlay:

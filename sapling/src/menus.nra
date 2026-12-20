@@ -1,6 +1,6 @@
 import * as Arrays from "std/array"
-import * as Native from "sapling/native/menus"
 import * as NativeApp from "sapling/native/app"
+import * as Native from "sapling/native/menus"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
 import { View } from "sapling/views"
@@ -28,11 +28,7 @@ export function header(ui: Scope, title: string): MenuItem uses alloc {
   return MenuItem { handle }
 }
 
-export function bindHeaderTitle(
-  ui: Scope,
-  menuItem: MenuItem,
-  escaping title: () => string uses alloc,
-) uses io, alloc {
+export function bindHeaderTitle(ui: Scope, menuItem: MenuItem, escaping title: () => string uses alloc) uses io, alloc {
   const handle = menuItem.handle
   Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
 }
@@ -57,39 +53,24 @@ export function item(
   return MenuItem { handle }
 }
 
-export function staticLabel(
-  ui: Scope,
-  escaping title: () => string uses alloc,
-): MenuItem uses io, alloc {
+export function staticLabel(ui: Scope, escaping title: () => string uses alloc): MenuItem uses io, alloc {
   const handle = Native.menuItemCreate("", "", 0, 0)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
   Ui.effect(ui, title, (nextTitle) => Native.menuItemSetTitle(handle, nextTitle))
   return MenuItem { handle }
 }
 
-export function bindItemEnabled(
-  ui: Scope,
-  menuItem: MenuItem,
-  escaping enabled: () => bool uses alloc,
-) uses io, alloc {
+export function bindItemEnabled(ui: Scope, menuItem: MenuItem, escaping enabled: () => bool uses alloc) uses io, alloc {
   const handle = menuItem.handle
   Ui.effect(ui, enabled, (isEnabled) => Native.menuItemSetEnabled(handle, isEnabled))
 }
 
-export function bindItemState(
-  ui: Scope,
-  menuItem: MenuItem,
-  escaping state: () => int uses alloc,
-) uses io, alloc {
+export function bindItemState(ui: Scope, menuItem: MenuItem, escaping state: () => int uses alloc) uses io, alloc {
   const handle = menuItem.handle
   Ui.effect(ui, state, (nextState) => Native.menuItemSetState(handle, nextState))
 }
 
-export function submenu(
-  ui: Scope,
-  escaping title: () => string uses alloc,
-  sub: Menu,
-): MenuItem uses io, alloc {
+export function submenu(ui: Scope, escaping title: () => string uses alloc, sub: Menu): MenuItem uses io, alloc {
   const handle = Native.menuItemCreate("", "", 0, 0)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
   Native.menuItemSetSubmenu(handle, sub.handle)

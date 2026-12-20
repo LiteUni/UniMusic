@@ -5,9 +5,8 @@ import * as Maps from "std/map"
 import * as Ptr from "std/ptr"
 import { Shape, Value } from "std/shape"
 import * as Test from "std/test"
-import { cstrOrEmpty } from "app/native"
 import * as App from "sapling/app"
-import * as Urls from "app/urls"
+import { cstrOrEmpty } from "app/native"
 import {
   CacheStats,
   MediaSource,
@@ -18,6 +17,7 @@ import {
   UserVariableDef,
   VarEntry,
 } from "app/types"
+import * as Urls from "app/urls"
 
 extern {
   export function uc_init(data_dir: Ptr<u8>, post: Ptr<u8>)
@@ -34,19 +34,8 @@ extern {
   export function uc_subscription_add(handler: u64, name: Ptr<u8>, url: Ptr<u8>)
   export function uc_subscription_remove(handler: u64, url: Ptr<u8>)
   export function uc_subscription_sync(handler: u64, url: Ptr<u8>)
-  export function uc_search(
-    handler: u64,
-    platform: Ptr<u8>,
-    query: Ptr<u8>,
-    page: int,
-    search_type: Ptr<u8>,
-  )
-  export function uc_media_source(
-    handler: u64,
-    platform: Ptr<u8>,
-    raw_item: Ptr<u8>,
-    quality: Ptr<u8>,
-  )
+  export function uc_search(handler: u64, platform: Ptr<u8>, query: Ptr<u8>, page: int, search_type: Ptr<u8>)
+  export function uc_media_source(handler: u64, platform: Ptr<u8>, raw_item: Ptr<u8>, quality: Ptr<u8>)
   export function uc_lyric(handler: u64, platform: Ptr<u8>, raw_item: Ptr<u8>)
   export function uc_top_lists(handler: u64, platform: Ptr<u8>)
   export function uc_top_list_detail(handler: u64, platform: Ptr<u8>, raw_item: Ptr<u8>, page: int)
@@ -140,18 +129,11 @@ function toPluginInfos(rawList: Array<PluginInfoRaw>): Array<PluginInfo> uses al
   return result
 }
 
-export function decodePluginListReply(
-  payload: string,
-): Result<Array<PluginInfo>, string> uses alloc {
-  return match (decodeReply<Array<PluginInfoRaw>>(payload)) {
-    Ok(raw) => Ok(toPluginInfos(raw))
-    Err(err) => Err(err)
-  }
+export function decodePluginListReply(payload: string): Result<Array<PluginInfo>, string> uses alloc {
+  return match (decodeReply<Array<PluginInfoRaw>>(payload)) { Ok(raw) => Ok(toPluginInfos(raw)), Err(err) => Err(err) }
 }
 
-export function decodeSubscriptionSyncReply(
-  payload: string,
-): Result<SubscriptionSyncResult, string> uses alloc {
+export function decodeSubscriptionSyncReply(payload: string): Result<SubscriptionSyncResult, string> uses alloc {
   return match (decodeReply<SubscriptionSyncRaw>(payload)) {
     Ok(raw) => Ok(SubscriptionSyncResult {
       subscriptions: copy(raw.subscriptions),
@@ -218,9 +200,7 @@ test "decodeReply decodes plugin list, search chunk, media source, and errors" {
     panic("expected null Ok")
   }
 
-  const fullMedia = decodeMediaReply(
-    `{"ok":{"url":"http://x/1.mp3","headers":{"Referer":"http://x"}}}`,
-  )
+  const fullMedia = decodeMediaReply(`{"ok":{"url":"http://x/1.mp3","headers":{"Referer":"http://x"}}}`)
   if (fullMedia is Ok(Some(ms))) {
     Test.eq(ms.url, "http://x/1.mp3")
   } else {

@@ -4,17 +4,8 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Sets from "std/set"
-import {
-  Accessor,
-  CompNode,
-  Dep,
-  NodeState,
-  Runtime,
-  Scope,
-  Setter,
-  SourceNode,
-} from "sapling/ui/model"
 import * as Model from "sapling/ui/model"
+import { Accessor, CompNode, Dep, NodeState, Runtime, Scope, Setter, SourceNode } from "sapling/ui/model"
 
 function setCompState(runtime: Runtime, compHandle: Handle<CompNode>, state: NodeState) uses alloc {
   let comps = Model.takeArena(runtime.comps)
@@ -43,9 +34,7 @@ export function bumpSourceVersion(runtime: Runtime, sourceHandle: Handle<SourceN
 }
 
 function propagateDirty(runtime: Runtime, directSubscribers: Array<Handle<CompNode>>) uses alloc {
-  let queue: Array<#[Handle<CompNode>, bool]> = Arrays.withCapacity(
-    Arrays.length(directSubscribers),
-  )
+  let queue: Array<#[Handle<CompNode>, bool]> = Arrays.withCapacity(Arrays.length(directSubscribers))
   for (const sub of directSubscribers) {
     Arrays.push(mutable queue, #[sub, true])
   }
@@ -143,18 +132,12 @@ export function flushEffects(runtime: Runtime) uses io, alloc {
   if (Cells.get(runtime.flushing)) {
     return
   }
-  if (
-    Arrays.length(Cells.get(runtime.pendingEffects)) == 0 &&
-      Arrays.length(Cells.get(runtime.postFlushHooks)) == 0
-  ) {
+  if (Arrays.length(Cells.get(runtime.pendingEffects)) == 0 && Arrays.length(Cells.get(runtime.postFlushHooks)) == 0) {
     return
   }
   Cells.set(runtime.flushing, true)
   let rounds = 0
-  while (
-    Arrays.length(Cells.get(runtime.pendingEffects)) > 0 ||
-      Arrays.length(Cells.get(runtime.postFlushHooks)) > 0
-  ) {
+  while (Arrays.length(Cells.get(runtime.pendingEffects)) > 0 || Arrays.length(Cells.get(runtime.postFlushHooks)) > 0) {
     let batch = Model.drainPendingEffects(runtime)
     while (Arrays.length(batch) > 0) {
       rounds = rounds + 1
@@ -247,10 +230,7 @@ export function signal<T: Equatable>(ui: Scope, initial: T): #[Accessor<T>, Sett
   return #[read, write]
 }
 
-export function memo<T: Equatable>(
-  ui: Scope,
-  escaping compute: () => T uses alloc,
-): Accessor<T> uses alloc {
+export function memo<T: Equatable>(ui: Scope, escaping compute: () => T uses alloc): Accessor<T> uses alloc {
   const runtime = copy(ui.runtime)
   const cached: Cell<Option<T>> = Cells.create(None)
   const sourceHandle = Model.addSourceHandle(runtime, ui.owner, SourceNode {
@@ -295,15 +275,11 @@ export function memo<T: Equatable>(
   }
 
   let initSources = Model.takeArena(runtime.sources)
-  const _ok = Arenas.update(
-    mutable initSources,
-    sourceHandle,
-    (src) => {
-      let updated = copy(src)
-      updated.refresh = Some(refresh)
-      return updated
-    },
-  )
+  const _ok = Arenas.update(mutable initSources, sourceHandle, (src) => {
+    let updated = copy(src)
+    updated.refresh = Some(refresh)
+    return updated
+  })
   Cells.set(runtime.sources, initSources)
 
   const readRuntime = copy(runtime)

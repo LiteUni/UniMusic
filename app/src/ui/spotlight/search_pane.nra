@@ -4,11 +4,6 @@ import { Cell } from "std/cell"
 import * as Maps from "std/map"
 import * as Str from "std/string"
 import * as I18n from "i18n"
-import * as Library from "app/library"
-import * as Transport from "app/player/transport"
-import * as SectionPane from "app/ui/components/section_pane"
-import * as TrackList from "app/ui/components/track_list"
-import { SearchState } from "app/ui/spotlight/search_state"
 import * as Flow from "sapling/flow"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope } from "sapling/ui"
@@ -16,6 +11,11 @@ import { Axis, View } from "sapling/views"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Library from "app/library"
+import * as Transport from "app/player/transport"
+import * as SectionPane from "app/ui/components/section_pane"
+import * as TrackList from "app/ui/components/track_list"
+import { SearchState } from "app/ui/spotlight/search_state"
 
 const TABS_BLOCK_HEIGHT = 53.0
 
@@ -141,39 +141,32 @@ export function buildSearchPane(
     return ""
   })
 
-  const resultsBody = Flow.show(
-    ui,
-    when: search.hasResultsSection,
-    child: (secScope) => {
-      const emptyState = SectionPane.buildStatusRow(
-        secScope,
-        symbol: () => {
-          if (search.errorText() != "") {
-            return "exclamationmark.triangle"
-          }
-          return search.pendingCount() > 0 ? "magnifyingglass" : "music.note"
-        },
-        message: statusText,
-        tooltip: search.rawErrorDetail,
-        actionTitle: () => I18n.t(
-          search.app.tr,
-          search.noPluginsError() ? "common.open_settings" : "common.retry",
-        ),
-        actionHidden: () => search.errorText() == "" || search.pendingCount() > 0,
-        onAction: () => {
-          if (search.noPluginsError()) {
-            onOpenSettings()
-            return
-          }
-          const term = Str.trim(search.query())
-          if (term != "") {
-            (search.runSearch)(term, search.selectedTabIndex())
-          }
-        },
-      )
-      return Flow.switchView(secScope, () => resultCount() > 0, trackList.view, emptyState)
-    },
-  )
+  const resultsBody = Flow.show(ui, when: search.hasResultsSection, child: (secScope) => {
+    const emptyState = SectionPane.buildStatusRow(
+      secScope,
+      symbol: () => {
+        if (search.errorText() != "") {
+          return "exclamationmark.triangle"
+        }
+        return search.pendingCount() > 0 ? "magnifyingglass" : "music.note"
+      },
+      message: statusText,
+      tooltip: search.rawErrorDetail,
+      actionTitle: () => I18n.t(search.app.tr, search.noPluginsError() ? "common.open_settings" : "common.retry"),
+      actionHidden: () => search.errorText() == "" || search.pendingCount() > 0,
+      onAction: () => {
+        if (search.noPluginsError()) {
+          onOpenSettings()
+          return
+        }
+        const term = Str.trim(search.query())
+        if (term != "") {
+          (search.runSearch)(term, search.selectedTabIndex())
+        }
+      },
+    )
+    return Flow.switchView(secScope, () => resultCount() > 0, trackList.view, emptyState)
+  })
 
   const tabsDivider = Layout.divider(ui)
   Modifiers.setHidden(ui, tabsDivider, () => !tabsVisible())

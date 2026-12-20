@@ -90,10 +90,7 @@ export function shortQualityLabel(quality: string, locale: string = "zh-Hans"): 
   }
 }
 
-export function pluginSupportedQualities(
-  plugins: Array<PluginInfo>,
-  platform: string,
-): Array<string> uses alloc {
+export function pluginSupportedQualities(plugins: Array<PluginInfo>, platform: string): Array<string> uses alloc {
   for (const p of plugins) {
     if (p.platform == platform) {
       return sortQualities(p.supportedQualities)
@@ -257,15 +254,7 @@ test "commonQualities returns empty with no quality-capable sources and intersec
   Test.eq(Arrays.length(commonQualities([])), 0)
   Test.eq(Arrays.length(commonQualities([makePlugin("Wasm", true, [])])), 0)
 
-  const wy = makePlugin("wy", true, [
-    "128k",
-    "320k",
-    "flac",
-    "hires",
-    "atmos",
-    "master",
-    "flac24bit",
-  ])
+  const wy = makePlugin("wy", true, ["128k", "320k", "flac", "hires", "atmos", "master", "flac24bit"])
   const qs = makePlugin("qs", true, ["32k", "64k", "128k", "256k", "320k", "flac"])
   const common = commonQualities([wy, qs])
   Test.eq(common, ["128k", "320k", "flac"])

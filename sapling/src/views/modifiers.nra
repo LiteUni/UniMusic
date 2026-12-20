@@ -6,11 +6,7 @@ import { Scope } from "sapling/ui"
 import * as Views from "sapling/views"
 import { MenuTrigger, RevealStyle, RowState, View } from "sapling/views"
 
-export function setHidden(
-  ui: Scope,
-  view: View,
-  escaping hidden: () => bool uses alloc,
-) uses io, alloc {
+export function setHidden(ui: Scope, view: View, escaping hidden: () => bool uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, hidden, (isHidden) => NativeSurfaces.viewSetHidden(handle, isHidden))
 }
@@ -26,19 +22,11 @@ export function setRevealed(
   Ui.effect(ui, visible, (isVisible) => NativeSurfaces.viewSetRevealed(handle, isVisible, code))
 }
 
-export function setExpanded(
-  ui: Scope,
-  view: View,
-  escaping expanded: () => bool uses alloc,
-) uses io, alloc {
+export function setExpanded(ui: Scope, view: View, escaping expanded: () => bool uses alloc) uses io, alloc {
   setRevealed(ui, view, expanded, RevealStyle.PopDown)
 }
 
-export function setToastVisible(
-  ui: Scope,
-  view: View,
-  escaping visible: () => bool uses alloc,
-) uses io, alloc {
+export function setToastVisible(ui: Scope, view: View, escaping visible: () => bool uses alloc) uses io, alloc {
   setRevealed(ui, view, visible, RevealStyle.Toast)
 }
 
@@ -50,11 +38,7 @@ export function setTooltip(view: View, tooltip: string) {
   NativeSurfaces.viewSetTooltip(view.handle, tooltip)
 }
 
-export function bindTooltip(
-  ui: Scope,
-  view: View,
-  escaping tooltip: () => string uses alloc,
-) uses io, alloc {
+export function bindTooltip(ui: Scope, view: View, escaping tooltip: () => string uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, tooltip, (tip) => NativeSurfaces.viewSetTooltip(handle, tip))
 }
@@ -68,12 +52,7 @@ export function menuTrigger(
   }
 }
 
-export function popMenu(
-  trigger: MenuTrigger,
-  anchor: View,
-  items: Array<string>,
-  checkedIndex: int = -1,
-) uses alloc {
+export function popMenu(trigger: MenuTrigger, anchor: View, items: Array<string>, checkedIndex: int = -1) uses alloc {
   NativeSurfaces.viewPopMenu(anchor.handle, Str.join(items, "\n"), checkedIndex, trigger.handlerId)
 }
 
@@ -89,10 +68,7 @@ export function popMenuAction(
   return () => {
     if (getAnchor() is Some(anchor)) {
       const labels = Ui.untrack(scopeCopy, () => items())
-      const checked = match (checkedIndex) {
-        Some(fn) => Ui.untrack(scopeCopy, () => fn())
-        None => -1
-      }
+      const checked = match (checkedIndex) { Some(fn) => Ui.untrack(scopeCopy, () => fn()), None => -1 }
       popMenu(trigger, anchor, labels, checked)
     }
   }
@@ -143,11 +119,7 @@ export function setHighlight(
   cornerRadius: f64 = 8.0,
 ) uses io, alloc {
   const handle = view.handle
-  Ui.effect(ui, highlighted, (isHighlighted) => NativeSurfaces.viewSetHighlight(
-    handle,
-    isHighlighted,
-    cornerRadius,
-  ))
+  Ui.effect(ui, highlighted, (isHighlighted) => NativeSurfaces.viewSetHighlight(handle, isHighlighted, cornerRadius))
 }
 
 export function setRowState(
@@ -164,29 +136,17 @@ export function setRowState(
   ))
 }
 
-export function onPress(
-  ui: Scope,
-  view: View,
-  escaping handler: () => void uses (io, alloc),
-) uses alloc {
+export function onPress(ui: Scope, view: View, escaping handler: () => void uses (io, alloc)) uses alloc {
   const handlerId = Ui.registerHandler(ui, (_payload) => handler())
   NativeSurfaces.viewOnPress(view.handle, handlerId)
 }
 
-export function onDoubleClick(
-  ui: Scope,
-  view: View,
-  escaping handler: () => void uses (io, alloc),
-) uses alloc {
+export function onDoubleClick(ui: Scope, view: View, escaping handler: () => void uses (io, alloc)) uses alloc {
   const handlerId = Ui.registerHandler(ui, (_payload) => handler())
   NativeSurfaces.viewOnDoubleClick(view.handle, handlerId)
 }
 
-export function onHover(
-  ui: Scope,
-  view: View,
-  escaping handler: (hovering: bool) => void uses (io, alloc),
-) uses alloc {
+export function onHover(ui: Scope, view: View, escaping handler: (hovering: bool) => void uses (io, alloc)) uses alloc {
   const handlerId = Ui.registerHandler(ui, (payload) => handler(payload == "1"))
   NativeSurfaces.viewOnHover(view.handle, handlerId)
 }

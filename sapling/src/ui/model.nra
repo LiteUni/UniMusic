@@ -157,10 +157,7 @@ export function filterHandles<T: Equatable>(handles: Array<T>, excluded: T): Arr
   return kept
 }
 
-export function filterOutHandles<T: Equatable & Hashable>(
-  handles: Array<T>,
-  excluded: Set<T>,
-): Array<T> uses alloc {
+export function filterOutHandles<T: Equatable & Hashable>(handles: Array<T>, excluded: Set<T>): Array<T> uses alloc {
   let kept: Array<T> = []
   for (const handle of handles) {
     if (!Sets.has(excluded, handle)) {
@@ -170,18 +167,13 @@ export function filterOutHandles<T: Equatable & Hashable>(
   return kept
 }
 
-export function enqueuePostFlushHook(
-  runtime: Runtime,
-  escaping hook: () => void uses (io, alloc),
-) uses alloc {
+export function enqueuePostFlushHook(runtime: Runtime, escaping hook: () => void uses (io, alloc)) uses alloc {
   let hooks = takeArray(runtime.postFlushHooks)
   Arrays.push(mutable hooks, hook)
   Cells.set(runtime.postFlushHooks, hooks)
 }
 
-export function drainPostFlushHooks(
-  runtime: Runtime,
-): Array<() => void uses (io, alloc)> uses alloc {
+export function drainPostFlushHooks(runtime: Runtime): Array<() => void uses (io, alloc)> uses alloc {
   return takeArray(runtime.postFlushHooks)
 }
 
@@ -189,10 +181,7 @@ export function isTracking(runtime: Runtime): bool {
   return Arrays.length(Cells.get(runtime.observerStack)) > 0
 }
 
-export function enqueuePendingEffects(
-  runtime: Runtime,
-  effects: Array<Handle<CompNode>>,
-) uses alloc {
+export function enqueuePendingEffects(runtime: Runtime, effects: Array<Handle<CompNode>>) uses alloc {
   if (Arrays.length(effects) == 0) {
     return
   }
@@ -260,10 +249,7 @@ export function removeSourceHandle(runtime: Runtime, sourceHandle: Handle<Source
   Cells.set(runtime.sources, sources)
 }
 
-export function removeSourceHandles(
-  runtime: Runtime,
-  sourceHandles: Array<Handle<SourceNode>>,
-) uses alloc {
+export function removeSourceHandles(runtime: Runtime, sourceHandles: Array<Handle<SourceNode>>) uses alloc {
   if (Arrays.length(sourceHandles) == 0) {
     return
   }
@@ -274,11 +260,7 @@ export function removeSourceHandles(
   Cells.set(runtime.sources, sources)
 }
 
-export function addCompHandle(
-  runtime: Runtime,
-  owner: Handle<OwnerNode>,
-  comp: CompNode,
-): Handle<CompNode> uses alloc {
+export function addCompHandle(runtime: Runtime, owner: Handle<OwnerNode>, comp: CompNode): Handle<CompNode> uses alloc {
   let comps = takeArena(runtime.comps)
   const handle = Arenas.insert(mutable comps, comp)
   Cells.set(runtime.comps, comps)
@@ -515,10 +497,7 @@ export function popObserver(runtime: Runtime): Array<Handle<SourceNode>> uses al
   return sources
 }
 
-export function recordObservedSource(
-  runtime: Runtime,
-  sourceHandle: Handle<SourceNode>,
-) uses alloc {
+export function recordObservedSource(runtime: Runtime, sourceHandle: Handle<SourceNode>) uses alloc {
   const stack = Cells.get(runtime.observerStack)
   const stackLen = Arrays.length(stack)
   if (stackLen == 0) {

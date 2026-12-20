@@ -1,9 +1,10 @@
 import * as CStrings from "std/cstring"
 import * as Results from "std/result"
 import * as U64 from "std/u64"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
 import * as Ffi from "app/core/ffi"
 import * as Native from "app/native"
-import * as Urls from "app/urls"
 import {
   CacheStats,
   DownloadOutcome,
@@ -14,20 +15,16 @@ import {
   TopListItem,
   Track,
 } from "app/types"
-import * as Ui from "sapling/ui"
-import { Scope } from "sapling/ui"
+import * as Urls from "app/urls"
 
 // Search uses registerHandler because wildcard "*" emits one chunk per enabled plugin;
 // callers dispose its child Scope once settled or superseded
 function decodeSanitizedChunk(payload: string): Result<SearchChunk, string> uses alloc {
-  return Results.map(
-    Ffi.decodeReply<SearchChunk>(payload),
-    (chunk) => SearchChunk {
-      platform: chunk.platform,
-      isEnd: chunk.isEnd,
-      data: Urls.sanitizeTracks(chunk.data),
-    },
-  )
+  return Results.map(Ffi.decodeReply<SearchChunk>(payload), (chunk) => SearchChunk {
+    platform: chunk.platform,
+    isEnd: chunk.isEnd,
+    data: Urls.sanitizeTracks(chunk.data),
+  })
 }
 
 @trusted
@@ -41,11 +38,7 @@ export function search(
   singleResponse: bool = false,
 ) uses alloc {
   const cb = (payload: string) => onChunk(decodeSanitizedChunk(payload))
-  const handlerId = (
-    singleResponse
-      ? Ui.registerOnceHandler(requestScope, cb)
-      : Ui.registerHandler(requestScope, cb)
-  )
+  const handlerId = (singleResponse ? Ui.registerOnceHandler(requestScope, cb) : Ui.registerHandler(requestScope, cb))
   const cPlatform = Native.cstrOrEmpty(platform)
   const cQuery = Native.cstrOrEmpty(query)
   const cType = Native.cstrOrEmpty(searchType)
@@ -121,12 +114,7 @@ export function getTopListDetail(
   const cPlatform = Native.cstrOrEmpty(item.platform)
   const cRaw = Native.cstrOrEmpty(item.raw)
   unsafe {
-    Ffi.uc_top_list_detail(
-      U64.wrap(handlerId),
-      CStrings.pointer(cPlatform),
-      CStrings.pointer(cRaw),
-      page,
-    )
+    Ffi.uc_top_list_detail(U64.wrap(handlerId), CStrings.pointer(cPlatform), CStrings.pointer(cRaw), page)
   }
 }
 

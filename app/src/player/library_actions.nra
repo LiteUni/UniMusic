@@ -6,6 +6,9 @@ import * as Maps from "std/map"
 import * as Sets from "std/set"
 import { Set } from "std/set"
 import * as Test from "std/test"
+import * as I18n from "i18n"
+import * as Dialogs from "sapling/dialogs"
+import * as Ui from "sapling/ui"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Format from "app/format"
@@ -17,11 +20,8 @@ import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Playlists from "app/playlists"
 import * as Quality from "app/quality"
-import { AppSettings, LOCAL_PLATFORM, LibraryData, Playlist, PlaylistsData, Track } from "app/types"
+import { AppSettings, LibraryData, LOCAL_PLATFORM, Playlist, PlaylistsData, Track } from "app/types"
 import * as Urls from "app/urls"
-import * as Dialogs from "sapling/dialogs"
-import * as Ui from "sapling/ui"
-import * as I18n from "i18n"
 
 function persistLibrary(state: AppState) uses io, alloc {
   Library.saveLibrary(state.dataDir, LibraryData {
@@ -37,18 +37,14 @@ export function recordTrackRecent(state: AppState, track: Track) uses io, alloc 
   persistLibrary(state)
 }
 
-function mergeHydratedIntoTargets(
-  state: AppState,
-  deltaById: Map<string, Track>,
-  includeLocalTracks: bool,
-): #[bool, bool] uses io, alloc {
+function mergeHydratedIntoTargets(state: AppState, deltaById: Map<string, Track>, includeLocalTracks: bool): #[
+  bool,
+  bool,
+] uses io, alloc {
   let saveLib = false
   let savePl = false
   if (includeLocalTracks) {
-    const #[nextLocal, localChanged] = Library.mergeHydratedTracksById(
-      state.library.localTracks(),
-      deltaById,
-    )
+    const #[nextLocal, localChanged] = Library.mergeHydratedTracksById(state.library.localTracks(), deltaById)
     if (localChanged) {
       state.library.setLocalTracks(nextLocal)
     }
@@ -71,26 +67,17 @@ function mergeHydratedIntoTargets(
       }
     }
   }
-  const #[nextFavs, favChanged] = Library.mergeHydratedTracksById(
-    state.library.favorites(),
-    deltaById,
-  )
+  const #[nextFavs, favChanged] = Library.mergeHydratedTracksById(state.library.favorites(), deltaById)
   if (favChanged) {
     state.library.setFavorites(nextFavs)
     saveLib = true
   }
-  const #[nextRecent, recentChanged] = Library.mergeHydratedTracksById(
-    state.library.recent(),
-    deltaById,
-  )
+  const #[nextRecent, recentChanged] = Library.mergeHydratedTracksById(state.library.recent(), deltaById)
   if (recentChanged) {
     state.library.setRecent(nextRecent)
     saveLib = true
   }
-  const #[nextPlaylists, plChanged] = Playlists.applyHydratedToPlaylists(
-    state.library.playlists(),
-    deltaById,
-  )
+  const #[nextPlaylists, plChanged] = Playlists.applyHydratedToPlaylists(state.library.playlists(), deltaById)
   if (plChanged) {
     state.library.setPlaylists(nextPlaylists)
     savePl = true
@@ -167,26 +154,16 @@ function flushQueuedHydration(state: AppState, expectedSeq: int) uses io, alloc 
     return
   }
   const st = copy(state)
-  Library.hydrateLocalTracksAsync(
-    state.scope,
-    state.dataDir,
+  Library.hydrateLocalTracksAsync(state.scope, state.dataDir, paths, (hydrated) => applyLocalHydrationResult(
+    st,
+    expectedSeq,
     paths,
-    (hydrated) => applyLocalHydrationResult(st, expectedSeq, paths, hydrated),
-  )
+    hydrated,
+  ))
 }
 
-export function preloadLocalRange(
-  state: AppState,
-  tracks: Array<Track>,
-  start: int,
-  end: int,
-) uses io, alloc {
-  const paths = Library.collectUnhydratedPaths(
-    tracks,
-    start,
-    end,
-    Cells.get(state.library.hydratingLocalPaths),
-  )
+export function preloadLocalRange(state: AppState, tracks: Array<Track>, start: int, end: int) uses io, alloc {
+  const paths = Library.collectUnhydratedPaths(tracks, start, end, Cells.get(state.library.hydratingLocalPaths))
   if (Arrays.length(paths) == 0) {
     return
   }
@@ -316,9 +293,7 @@ export function removeLocalFolder(state: AppState, dir: string) uses io, alloc {
 
 export function clearLocalSources(state: AppState) uses io, alloc {
   let nextSettings = copy(state.library.settings())
-  if (
-    Arrays.length(nextSettings.localFolders) == 0 && Arrays.length(nextSettings.localFiles) == 0
-  ) {
+  if (Arrays.length(nextSettings.localFolders) == 0 && Arrays.length(nextSettings.localFiles) == 0) {
     return
   }
   nextSettings.localFolders = []
@@ -390,12 +365,7 @@ export function setDefaultQuality(state: AppState, quality: string) uses io, all
   State.updateSettings(state, nextSettings)
 }
 
-export function setHotkey(
-  state: AppState,
-  keyCode: int,
-  modifiers: int,
-  label: string,
-) uses io, alloc {
+export function setHotkey(state: AppState, keyCode: int, modifiers: int, label: string) uses io, alloc {
   let nextSettings = copy(state.library.settings())
   nextSettings.hotkeyKeyCode = keyCode
   nextSettings.hotkeyModifiers = modifiers
@@ -483,11 +453,7 @@ export function downloadTrack(state: AppState, track: Track) uses io, alloc {
     return
   }
 
-  let q = Quality.resolveTrackQuality(
-    state.library.settings(),
-    state.plugins.list(),
-    track.platform,
-  )
+  let q = Quality.resolveTrackQuality(state.library.settings(), state.plugins.list(), track.platform)
   if (state.playback.currentTrack() is Some(cur)) {
     if (Library.trackKey(cur) == key) {
       if (state.playback.tempQualityOverride() is Some(overQ)) {
@@ -504,24 +470,14 @@ export function downloadTrack(state: AppState, track: Track) uses io, alloc {
       Ok(_out) => {
         refreshLocalTracks(st)
         refreshCacheStats(st)
-        State.showNotice(
-          st,
-          I18n.t(st.tr, "track.downloaded_notice", [I18n.param("title", trackCopy.title)]),
-        )
+        State.showNotice(st, I18n.t(st.tr, "track.downloaded_notice", [I18n.param("title", trackCopy.title)]))
       }
       Err(msg) => Dialogs.showAlert(
         I18n.t(st.tr, "track.download_failed_title"),
-        message: I18n.t(
-          st.tr,
-          "track.download_failed_message",
-          [
-            I18n.param("title", trackCopy.title),
-            I18n.param(
-              "error",
-              Errors.formatUserError(msg, trackCopy.platform, locale: st.locale()),
-            ),
-          ],
-        ),
+        message: I18n.t(st.tr, "track.download_failed_message", [
+          I18n.param("title", trackCopy.title),
+          I18n.param("error", Errors.formatUserError(msg, trackCopy.platform, locale: st.locale())),
+        ]),
         buttonLabel: I18n.t(st.tr, "common.ok"),
       )
     }
@@ -575,38 +531,22 @@ export function deletePlaylist(state: AppState, playlistId: string) uses io, all
   }
 }
 
-export function addTracksToPlaylist(
-  state: AppState,
-  playlistId: string,
-  tracks: Array<Track>,
-): int uses io, alloc {
-  const #[freshTracks, _changed] = Library.mergeHydratedTracksById(
-    tracks,
-    Cells.get(state.library.hydratedLocalTracks),
-  )
+export function addTracksToPlaylist(state: AppState, playlistId: string, tracks: Array<Track>): int uses io, alloc {
+  const #[freshTracks, _changed] = Library.mergeHydratedTracksById(tracks, Cells.get(state.library.hydratedLocalTracks))
   let next = copy(state.library.playlists())
   const added = Playlists.addTracks(mutable next, playlistId, freshTracks)
   savePlaylists(state, next)
   return added
 }
 
-export function removeTrackFromPlaylist(
-  state: AppState,
-  playlistId: string,
-  index: int,
-) uses io, alloc {
+export function removeTrackFromPlaylist(state: AppState, playlistId: string, index: int) uses io, alloc {
   let next = copy(state.library.playlists())
   if (Playlists.removeTrackAt(mutable next, playlistId, index)) {
     savePlaylists(state, next)
   }
 }
 
-export function moveTrackInPlaylist(
-  state: AppState,
-  playlistId: string,
-  fromIndex: int,
-  toIndex: int,
-) uses io, alloc {
+export function moveTrackInPlaylist(state: AppState, playlistId: string, fromIndex: int, toIndex: int) uses io, alloc {
   let next = copy(state.library.playlists())
   if (Playlists.moveTrack(mutable next, playlistId, fromIndex, toIndex)) {
     savePlaylists(state, next)

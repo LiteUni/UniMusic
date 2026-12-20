@@ -19,28 +19,15 @@ export function text(
   color: ColorRole = ColorRole.Primary,
   maxLines: int = 0,
 ): View uses io, alloc {
-  const handle = NativeControls.textCreate(
-    "",
-    Views.fontCode(font),
-    size,
-    Views.colorCode(color),
-    maxLines,
-  )
+  const handle = NativeControls.textCreate("", Views.fontCode(font), size, Views.colorCode(color), maxLines)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
   Ui.effect(ui, value, (nextText) => NativeControls.textSetString(handle, nextText))
   return View { handle }
 }
 
-export function setTextColor(
-  ui: Scope,
-  view: View,
-  escaping color: () => ColorRole uses alloc,
-) uses io, alloc {
+export function setTextColor(ui: Scope, view: View, escaping color: () => ColorRole uses alloc) uses io, alloc {
   const handle = view.handle
-  Ui.effect(ui, color, (nextColor) => NativeControls.textSetColor(
-    handle,
-    Views.colorCode(nextColor),
-  ))
+  Ui.effect(ui, color, (nextColor) => NativeControls.textSetColor(handle, Views.colorCode(nextColor)))
 }
 
 export function hasAsciiControlChars(text: string): bool {
@@ -360,22 +347,14 @@ function isAllowedNumericIpv4(parts: Array<string>, allowLiteralLoopback: bool):
 }
 
 function isAllowedRemoteHost(rawHost: string, allowLiteralLoopback: bool): bool uses alloc {
-  if (
-    rawHost == "" ||
-      Str.contains(rawHost, "%") ||
-      Str.contains(rawHost, "\\") ||
-      Str.contains(rawHost, "@")
-  ) {
+  if (rawHost == "" || Str.contains(rawHost, "%") || Str.contains(rawHost, "\\") || Str.contains(rawHost, "@")) {
     return false
   }
   if (Str.startsWith(rawHost, "[")) {
     if (!Str.endsWith(rawHost, "]") || Str.length(rawHost) < 4) {
       return false
     }
-    const inner = match (Str.slice(rawHost, 1, Str.length(rawHost) - 1)) {
-      Some(s) => s
-      None => ""
-    }
+    const inner = match (Str.slice(rawHost, 1, Str.length(rawHost) - 1)) { Some(s) => s, None => "" }
     if (Str.contains(inner, "[") || Str.contains(inner, "]")) {
       return false
     }
@@ -443,10 +422,7 @@ export function parseAllowedHttpUrl(
         if (Str.length(trimmed) < prefixLen + 3) {
           return None
         }
-        const sep = match (Str.slice(trimmed, prefixLen, prefixLen + 3)) {
-          Some(s) => s
-          None => ""
-        }
+        const sep = match (Str.slice(trimmed, prefixLen, prefixLen + 3)) { Some(s) => s, None => "" }
         if (sep != "://") {
           return None
         }
@@ -482,18 +458,12 @@ function hasParentTraversal(path: string): bool uses alloc {
   return false
 }
 
-export function sanitizeImageUrlWithLoopback(
-  raw: string,
-  allowLiteralLoopback: bool,
-): string uses alloc {
+export function sanitizeImageUrlWithLoopback(raw: string, allowLiteralLoopback: bool): string uses alloc {
   const trimmed = Str.trim(raw)
   if (Str.startsWith(trimmed, "/")) {
     return hasAsciiControlChars(trimmed) || hasParentTraversal(trimmed) ? "" : trimmed
   }
-  return match (parseAllowedHttpUrl(trimmed, allowLiteralLoopback, false)) {
-    Some(cleanUrl) => cleanUrl
-    None => ""
-  }
+  return match (parseAllowedHttpUrl(trimmed, allowLiteralLoopback, false)) { Some(cleanUrl) => cleanUrl, None => "" }
 }
 
 export function sanitizeImageUrl(raw: string): string uses alloc {
@@ -509,11 +479,7 @@ export function imageUrl(
 ): View uses io, alloc {
   const handle = NativeControls.imageCreate(size, cornerRadius, placeholderSymbol)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
-  Ui.effect(
-    ui,
-    () => sanitizeImageUrl(url()),
-    (nextUrl) => NativeControls.imageSetUrl(handle, nextUrl),
-  )
+  Ui.effect(ui, () => sanitizeImageUrl(url()), (nextUrl) => NativeControls.imageSetUrl(handle, nextUrl))
   return View { handle }
 }
 
@@ -555,11 +521,7 @@ export function iconButton(
   return View { handle }
 }
 
-export function setButtonEnabled(
-  ui: Scope,
-  view: View,
-  escaping enabled: () => bool uses alloc,
-) uses io, alloc {
+export function setButtonEnabled(ui: Scope, view: View, escaping enabled: () => bool uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, enabled, (isEnabled) => NativeControls.buttonSetEnabled(handle, isEnabled))
 }
@@ -578,11 +540,7 @@ export function searchField(
   return View { handle }
 }
 
-export function bindSearchText(
-  ui: Scope,
-  view: View,
-  escaping value: () => string uses alloc,
-) uses io, alloc {
+export function bindSearchText(ui: Scope, view: View, escaping value: () => string uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, value, (textValue) => NativeControls.searchFieldSetText(handle, textValue))
 }
@@ -597,10 +555,7 @@ export function setSearchPlaceholder(
   escaping placeholder: () => string uses alloc,
 ) uses io, alloc {
   const handle = view.handle
-  Ui.effect(ui, placeholder, (textValue) => NativeControls.searchFieldSetPlaceholder(
-    handle,
-    textValue,
-  ))
+  Ui.effect(ui, placeholder, (textValue) => NativeControls.searchFieldSetPlaceholder(handle, textValue))
 }
 
 export function textField(
@@ -617,11 +572,7 @@ export function textField(
   return View { handle }
 }
 
-export function bindTextField(
-  ui: Scope,
-  view: View,
-  escaping value: () => string uses alloc,
-) uses io, alloc {
+export function bindTextField(ui: Scope, view: View, escaping value: () => string uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, value, (textValue) => NativeControls.textFieldSetText(handle, textValue))
 }
@@ -632,10 +583,7 @@ export function bindTextFieldPlaceholder(
   escaping placeholder: () => string uses alloc,
 ) uses io, alloc {
   const handle = view.handle
-  Ui.effect(ui, placeholder, (nextPlaceholder) => NativeControls.textFieldSetPlaceholder(
-    handle,
-    nextPlaceholder,
-  ))
+  Ui.effect(ui, placeholder, (nextPlaceholder) => NativeControls.textFieldSetPlaceholder(handle, nextPlaceholder))
 }
 
 export function toggle(
@@ -701,10 +649,7 @@ export function shortcutRecorder(
   })
   const handle = NativeControls.shortcutRecorderCreate(prompt, handlerId)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
-  Ui.effect(ui, display, (nextDisplay) => NativeControls.shortcutRecorderSetDisplay(
-    handle,
-    nextDisplay,
-  ))
+  Ui.effect(ui, display, (nextDisplay) => NativeControls.shortcutRecorderSetDisplay(handle, nextDisplay))
   return View { handle }
 }
 
@@ -714,10 +659,7 @@ export function bindShortcutRecorderPrompt(
   escaping prompt: () => string uses alloc,
 ) uses io, alloc {
   const handle = view.handle
-  Ui.effect(ui, prompt, (nextPrompt) => NativeControls.shortcutRecorderSetPrompt(
-    handle,
-    nextPrompt,
-  ))
+  Ui.effect(ui, prompt, (nextPrompt) => NativeControls.shortcutRecorderSetPrompt(handle, nextPrompt))
 }
 
 test "sanitizeImageUrl allows http(s) and safe local paths while blocking dangerous schemes" {

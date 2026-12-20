@@ -2,14 +2,14 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as I18n from "i18n"
-import * as Transport from "app/player/transport"
-import { SearchState } from "app/ui/spotlight/search_state"
 import { Accessor, Scope } from "sapling/ui"
 import { Alignment, ColorRole, Insets, SearchCommand, View } from "sapling/views"
 import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Transport from "app/player/transport"
+import { SearchState } from "app/ui/spotlight/search_state"
 
 export const TOP_BAR_HEIGHT = 48.0
 const SEARCH_CAPSULE_WIDTH = 456.0
@@ -66,7 +66,9 @@ export function buildTopBar(
         }
         SearchCommand.Tab => onStepTab(1)
         SearchCommand.ShiftTab => onStepTab(-1)
-        SearchCommand.Unknown(_) => {}
+        SearchCommand.Unknown(_) => {
+          // ignore unknown command
+        }
       }
     },
   )
@@ -116,11 +118,7 @@ export function buildTopBar(
     size: 24.0,
   )
   Glass.setGlassButtonTint(ui, clearQueryBtn, () => ColorRole.Secondary)
-  Modifiers.bindTooltip(
-    ui,
-    clearQueryBtn,
-    I18n.lazy(copy(search.app.tr), "spotlight.clear_input_tooltip"),
-  )
+  Modifiers.bindTooltip(ui, clearQueryBtn, I18n.lazy(copy(search.app.tr), "spotlight.clear_input_tooltip"))
   const clearQueryReveal = Glass.fadeReveal(ui, clearQueryBtn, () => search.query() != "")
 
   const searchCapsuleInner = Layout.hstack(
@@ -128,12 +126,7 @@ export function buildTopBar(
     spacing: 10.0,
     alignment: Alignment.Fill,
     insets: Some(Insets { top: 0.0, right: 14.0, bottom: 0.0, left: 16.0 }),
-    children: [
-      Controls.imageSymbol(ui, () => "magnifyingglass", size: 18.0),
-      scopePill,
-      searchInput,
-      clearQueryReveal,
-    ],
+    children: [Controls.imageSymbol(ui, () => "magnifyingglass", size: 18.0), scopePill, searchInput, clearQueryReveal],
   )
   const searchCapsule = Glass.glass(ui, cornerRadius: 24.0, child: searchCapsuleInner)
   Modifiers.setSize(searchCapsule, width: SEARCH_CAPSULE_WIDTH, height: TOP_BAR_HEIGHT)
@@ -165,11 +158,7 @@ export function buildTopBar(
     onClick: () => onSwitchMode(activeMode() == 3 ? 0 : 3),
     size: 48.0,
   )
-  Modifiers.bindTooltip(
-    ui,
-    playlistsOrb,
-    I18n.lazy(copy(search.app.tr), "spotlight.playlists_tooltip"),
-  )
+  Modifiers.bindTooltip(ui, playlistsOrb, I18n.lazy(copy(search.app.tr), "spotlight.playlists_tooltip"))
   Modifiers.setPanelEntranceOrder(playlistsOrb, 2)
 
   const settingsOrb = Glass.glassOrb(
@@ -179,11 +168,7 @@ export function buildTopBar(
     onClick: onOpenSettings,
     size: 48.0,
   )
-  Modifiers.bindTooltip(
-    ui,
-    settingsOrb,
-    I18n.lazy(copy(search.app.tr), "spotlight.settings_tooltip"),
-  )
+  Modifiers.bindTooltip(ui, settingsOrb, I18n.lazy(copy(search.app.tr), "spotlight.settings_tooltip"))
   Modifiers.setPanelEntranceOrder(settingsOrb, 3)
 
   const view = Layout.hstack(

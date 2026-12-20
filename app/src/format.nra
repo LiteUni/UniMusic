@@ -153,11 +153,11 @@ export function formatCacheUsage(stats: CacheStats, locale: string = "zh-Hans"):
   const tracksParam = AppI18n.param("tracks", tracksText)
   if (stats.promotedCount > 0) {
     const promotedText = AppI18n.tn(locale, "cache.usage_promoted", stats.promotedCount)
-    return AppI18n.t(
-      locale,
-      "cache.usage_with_promoted",
-      [sizeParam, tracksParam, AppI18n.param("promoted", promotedText)],
-    )
+    return AppI18n.t(locale, "cache.usage_with_promoted", [
+      sizeParam,
+      tracksParam,
+      AppI18n.param("promoted", promotedText),
+    ])
   }
   return AppI18n.t(locale, "cache.usage_with_tracks", [sizeParam, tracksParam])
 }
@@ -187,19 +187,13 @@ export function stepCacheLimitBytes(currentBytes: int, delta: int): int {
 test "formatters render playback time, track labels, versions, and subscription titles" {
   Test.eq(formatTime(-3.0), "00:00")
   Test.eq(formatTime(125.9), "02:05")
-  Test.eq(
-    formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: "Artist" }),
-    "Artist - Song",
-  )
+  Test.eq(formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: "Artist" }), "Artist - Song")
   Test.eq(formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: "" }), "Song")
   Test.eq(formatVersion(Some("1.2.3")), "v1.2.3")
   Test.eq(formatVersion(Some("v2.0")), "v2.0")
   Test.eq(formatVersion(None), "")
   Test.eq(formatSubscriptionTitle("  My Feed ", "https://a.example/x.json"), "My Feed")
-  Test.eq(
-    formatSubscriptionTitle("", "https://example.com/feeds/music.json?t=1"),
-    "music.json · example.com",
-  )
+  Test.eq(formatSubscriptionTitle("", "https://example.com/feeds/music.json?t=1"), "music.json · example.com")
   Test.eq(formatBytes(0), "0 MB")
   Test.eq(formatBytes(512 * 1024), "512 KB")
   Test.eq(formatBytes(88290099), "84.2 MB")
@@ -227,10 +221,7 @@ test "formatters localize platform names, cache limit, and cache usage for zh-Ha
   Test.eq(displayArtist(UNKNOWN_ARTIST), "未知歌手")
   Test.eq(displayArtist(UNKNOWN_ARTIST, "en"), "Unknown Artist")
   Test.eq(displayArtist("Artist", "en"), "Artist")
-  Test.eq(
-    formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: UNKNOWN_ARTIST }),
-    "未知歌手 - Song",
-  )
+  Test.eq(formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: UNKNOWN_ARTIST }), "未知歌手 - Song")
   Test.eq(
     formatTrackLabel(Track { platform: "A", id: "1", title: "Song", artist: UNKNOWN_ARTIST }, "en"),
     "Unknown Artist - Song",

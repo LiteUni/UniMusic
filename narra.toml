@@ -1,8 +1,2 @@
 [workspace]
 members = ["i18n", "sapling", "sapling/examples/*", "app"]
-
-[fmt]
-printWidth = 100
-tabWidth = 2
-useTabs = false
-trailingComma = "all"

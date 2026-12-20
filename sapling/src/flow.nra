@@ -12,10 +12,7 @@ export type VirtualScrollList = Virtual.VirtualScrollList
 export type SlotReuse = VirtualPlan.SlotReuse
 export type VirtualSlotPlan = VirtualPlan.VirtualSlotPlan
 
-export function planReconcile<K: Equatable & Hashable>(
-  oldKeys: Array<K>,
-  newKeys: Array<K>,
-): ReconcilePlan uses alloc {
+export function planReconcile<K: Equatable & Hashable>(oldKeys: Array<K>, newKeys: Array<K>): ReconcilePlan uses alloc {
   return Reconcile.planReconcile(oldKeys, newKeys)
 }
 
@@ -66,14 +63,7 @@ export function computeVirtualRange(
   overscanBehind: int,
   overscanAhead: int,
 ): VirtualRange uses alloc {
-  return VirtualPlan.computeVirtualRange(
-    totalCount,
-    rowHeight,
-    offsetY,
-    viewportHeight,
-    overscanBehind,
-    overscanAhead,
-  )
+  return VirtualPlan.computeVirtualRange(totalCount, rowHeight, offsetY, viewportHeight, overscanBehind, overscanAhead)
 }
 
 export function planVirtualSlots<K: Equatable & Hashable>(
@@ -85,15 +75,7 @@ export function planVirtualSlots<K: Equatable & Hashable>(
   newKeys: Array<K>,
   dataChanged: bool,
 ): VirtualSlotPlan uses alloc {
-  return VirtualPlan.planVirtualSlots(
-    slotActive,
-    slotIndices,
-    slotKeys,
-    windowStart,
-    windowCount,
-    newKeys,
-    dataChanged,
-  )
+  return VirtualPlan.planVirtualSlots(slotActive, slotIndices, slotKeys, windowStart, windowCount, newKeys, dataChanged)
 }
 
 export function virtualEach<T: Equatable, K: Equatable & Hashable>(

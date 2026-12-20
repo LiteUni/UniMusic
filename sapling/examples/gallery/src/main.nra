@@ -1,10 +1,4 @@
 import * as Cells from "std/cell"
-import * as Model from "sapling_gallery/model"
-import { GalleryState } from "sapling_gallery/model"
-import * as MotionTab from "sapling_gallery/motion_tab"
-import * as Palette from "sapling_gallery/palette"
-import * as ReactiveTab from "sapling_gallery/reactive_tab"
-import * as VirtualTab from "sapling_gallery/virtual_tab"
 import * as App from "sapling/app"
 import * as Dialogs from "sapling/dialogs"
 import * as Ui from "sapling/ui"
@@ -18,6 +12,12 @@ import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
 import * as Windows from "sapling/windows"
 import { TabSpec } from "sapling/windows"
+import * as Model from "sapling_gallery/model"
+import { GalleryState } from "sapling_gallery/model"
+import * as MotionTab from "sapling_gallery/motion_tab"
+import * as Palette from "sapling_gallery/palette"
+import * as ReactiveTab from "sapling_gallery/reactive_tab"
+import * as VirtualTab from "sapling_gallery/virtual_tab"
 
 function buildPreferencesWindow(ui: Scope, state: GalleryState) uses io, alloc {
   const st = copy(state)
@@ -47,8 +47,7 @@ function buildPreferencesWindow(ui: Scope, state: GalleryState) uses io, alloc {
       ),
       Controls.text(
         ui,
-        () =>
-          "Record a global macOS shortcut to toggle the Spotlight Command Palette from anywhere.",
+        () => "Record a global macOS shortcut to toggle the Spotlight Command Palette from anywhere.",
         size: 12.0,
         color: ColorRole.Secondary,
       ),

@@ -23,20 +23,11 @@ export function buildSectionToolbar(
   let children: Array<View> = []
   if (onBack is Some(backFn)) {
     const backLabel = match (backTitle) { Some(fn) => fn, None => () => "←" }
-    Arrays.push(
-      mutable children,
-      Controls.button(ui, title: backLabel, style: ButtonStyle.Accessory, onClick: backFn),
-    )
+    Arrays.push(mutable children, Controls.button(ui, title: backLabel, style: ButtonStyle.Accessory, onClick: backFn))
   }
-  Arrays.push(
-    mutable children,
-    Controls.text(ui, value: title, font: FontStyle.Semibold, size: 13.0, maxLines: 1),
-  )
+  Arrays.push(mutable children, Controls.text(ui, value: title, font: FontStyle.Semibold, size: 13.0, maxLines: 1))
   if (hint is Some(hintFn)) {
-    Arrays.push(
-      mutable children,
-      Controls.text(ui, value: hintFn, size: 11.0, color: ColorRole.Tertiary, maxLines: 1),
-    )
+    Arrays.push(mutable children, Controls.text(ui, value: hintFn, size: 11.0, color: ColorRole.Tertiary, maxLines: 1))
   }
   Arrays.push(mutable children, Layout.spacer(ui))
   for (const item of trailing) {
@@ -47,10 +38,7 @@ export function buildSectionToolbar(
   return bar
 }
 
-export function buildEmptyBox(
-  ui: Scope,
-  escaping message: () => string uses alloc,
-): View uses io, alloc {
+export function buildEmptyBox(ui: Scope, escaping message: () => string uses alloc): View uses io, alloc {
   const row = Layout.hstack(
     ui,
     insets: Some(Insets { top: 10.0, right: 10.0, bottom: 10.0, left: 10.0 }),
@@ -70,20 +58,9 @@ export function buildStatusRow(
   escaping onAction: () => void uses (io, alloc),
 ): View uses io, alloc {
   const icon = Controls.imageSymbol(ui, symbol, size: 16.0)
-  const label = Controls.text(
-    ui,
-    value: message,
-    size: 13.0,
-    color: ColorRole.Secondary,
-    maxLines: 2,
-  )
+  const label = Controls.text(ui, value: message, size: 13.0, color: ColorRole.Secondary, maxLines: 2)
   Modifiers.bindTooltip(ui, label, tooltip)
-  const actionBtn = Controls.button(
-    ui,
-    title: actionTitle,
-    style: ButtonStyle.Accessory,
-    onClick: onAction,
-  )
+  const actionBtn = Controls.button(ui, title: actionTitle, style: ButtonStyle.Accessory, onClick: onAction)
   Modifiers.setHidden(ui, actionBtn, actionHidden)
   const row = Layout.hstack(
     ui,

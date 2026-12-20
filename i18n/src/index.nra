@@ -23,11 +23,7 @@ export function fallbackChain(tag: string, fallback: string = "en"): Array<strin
   return LocaleMod.fallbackChain(tag, fallback)
 }
 
-export function negotiate(
-  preferred: Array<string>,
-  supported: Array<string>,
-  fallback: string,
-): string uses alloc {
+export function negotiate(preferred: Array<string>, supported: Array<string>, fallback: string): string uses alloc {
   return LocaleMod.negotiate(preferred, supported, fallback)
 }
 
@@ -95,20 +91,11 @@ export function addCatalog<T: Shape>(
   return BundleMod.addCatalog(mutable bundle, locale, catalog)
 }
 
-export function mustAddCatalog<T: Shape>(
-  mutable bundle: Bundle,
-  locale: string,
-  catalog: T,
-) uses alloc {
+export function mustAddCatalog<T: Shape>(mutable bundle: Bundle, locale: string, catalog: T) uses alloc {
   BundleMod.mustAddCatalog(mutable bundle, locale, catalog)
 }
 
-export function translate(
-  bundle: Bundle,
-  locale: string,
-  key: string,
-  params: Params = [],
-): string uses alloc {
+export function translate(bundle: Bundle, locale: string, key: string, params: Params = []): string uses alloc {
   return BundleMod.translate(bundle, locale, key, params)
 }
 
@@ -122,18 +109,11 @@ export function translatePlural(
   return BundleMod.translatePlural(bundle, locale, key, count, params)
 }
 
-export function missingKeys(
-  bundle: Bundle,
-  referenceLocale: string,
-  targetLocale: string,
-): Array<string> uses alloc {
+export function missingKeys(bundle: Bundle, referenceLocale: string, targetLocale: string): Array<string> uses alloc {
   return BundleMod.missingKeys(bundle, referenceLocale, targetLocale)
 }
 
-export function translator(
-  bundle: Bundle,
-  escaping locale: () => string uses alloc,
-): Translator uses alloc {
+export function translator(bundle: Bundle, escaping locale: () => string uses alloc): Translator uses alloc {
   return BundleMod.translator(bundle, locale)
 }
 
@@ -145,12 +125,7 @@ export function t(tr: Translator, key: string, params: Params = []): string uses
   return BundleMod.t(tr, key, params)
 }
 
-export function tn(
-  tr: Translator,
-  key: string,
-  count: int,
-  params: Params = [],
-): string uses alloc {
+export function tn(tr: Translator, key: string, count: int, params: Params = []): string uses alloc {
   return BundleMod.tn(tr, key, count, params)
 }
 
@@ -182,10 +157,7 @@ test "index re-exports full public API" {
   Test.eq(Results.map(fromToml("k = \"v\"\n"), (d) => Maps.entries(d)), Ok([#["k", "v"]]))
 
   let b: Bundle = createBundle("en")
-  addDict(mutable b, "en", Map {
-    "count_one": "{{ count }} item",
-    "count_other": "{{ count }} items",
-  })
+  addDict(mutable b, "en", Map { "count_one": "{{ count }} item", "count_other": "{{ count }} items" })
   Test.eq(addCatalog(mutable b, "zh-Hans", IndexCatalog { greeting: "你好" }), Ok(1))
   mustAddCatalog(mutable b, "fr", IndexCatalog { greeting: "Salut" })
   Test.eq(translate(b, "zh-CN", "greeting"), "你好")

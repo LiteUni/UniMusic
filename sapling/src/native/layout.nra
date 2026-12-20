@@ -75,15 +75,7 @@ export function stackCreate(
 ): int {
   let handle = 0
   unsafe {
-    handle = spl_stack_create(
-      I32.wrap(axis),
-      spacing,
-      I32.wrap(alignment),
-      padTop,
-      padRight,
-      padBottom,
-      padLeft,
-    )
+    handle = spl_stack_create(I32.wrap(axis), spacing, I32.wrap(alignment), padTop, padRight, padBottom, padLeft)
   }
   return handle
 }

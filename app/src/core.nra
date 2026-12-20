@@ -1,3 +1,4 @@
+import { Scope } from "sapling/ui"
 import * as Catalog from "app/core/catalog"
 import * as Plugins from "app/core/plugins"
 import {
@@ -14,7 +15,6 @@ import {
   Track,
   VarEntry,
 } from "app/types"
-import { Scope } from "sapling/ui"
 
 export function init(dataDir: string) {
   Plugins.init(dataDir)

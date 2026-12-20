@@ -182,23 +182,11 @@ export function glassOrbSetActive(handle: int, active: bool) {
 }
 
 @trusted
-export function glassButtonCreate(
-  symbol: string,
-  sizePt: f64,
-  prominent: bool,
-  glyphOffsetX: f64,
-  handler: int,
-): int {
+export function glassButtonCreate(symbol: string, sizePt: f64, prominent: bool, glyphOffsetX: f64, handler: int): int {
   const cSymbol = Ffi.cstrOrEmpty(symbol)
   let handle = 0
   unsafe {
-    handle = spl_glass_button_create(
-      CStrings.pointer(cSymbol),
-      sizePt,
-      prominent,
-      glyphOffsetX,
-      U64.wrap(handler),
-    )
+    handle = spl_glass_button_create(CStrings.pointer(cSymbol), sizePt, prominent, glyphOffsetX, U64.wrap(handler))
   }
   return handle
 }
@@ -313,12 +301,7 @@ export function viewSetRowState(handle: int, state: int, cornerRadius: f64) {
 export function viewPopMenu(viewHandle: int, itemsNl: string, checkedIndex: int, handler: int) {
   const cItems = Ffi.cstrOrEmpty(itemsNl)
   unsafe {
-    spl_view_pop_menu(
-      viewHandle,
-      CStrings.pointer(cItems),
-      I32.wrap(checkedIndex),
-      U64.wrap(handler),
-    )
+    spl_view_pop_menu(viewHandle, CStrings.pointer(cItems), I32.wrap(checkedIndex), U64.wrap(handler))
   }
 }
 

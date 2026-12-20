@@ -33,14 +33,8 @@ const FOLDED_ERROR_RULES: Array<#[Array<string>, string]> = [
   #[["is disabled", "unknown plugin"], "errors.plugin_unavailable"],
   #[["is not allowed", "err_host_not_allowed"], "errors.host_not_allowed"],
   #[["proxy failed", "connect proxy", "proxy server"], "errors.proxy_failed"],
-  #[
-    ["connection refused", "os error 61", "os error 111", "econnrefused"],
-    "errors.connection_refused",
-  ],
-  #[
-    ["timed out", "timeout", "econnaborted", "etimedout", "execution interrupted"],
-    "errors.timeout",
-  ],
+  #[["connection refused", "os error 61", "os error 111", "econnrefused"], "errors.connection_refused"],
+  #[["timed out", "timeout", "econnaborted", "etimedout", "execution interrupted"], "errors.timeout"],
   #[["certificate", "tls", "ssl", "handshake", "rustls", "webpki"], "errors.tls_failed"],
   #[
     [
@@ -229,9 +223,7 @@ function isJsStackFrameLine(line: string): bool uses alloc {
   if (!Str.startsWith(trimmed, "at ")) {
     return false
   }
-  return Str.contains(trimmed, "(") ||
-    Str.contains(trimmed, "<input>") ||
-    Str.contains(trimmed, ":")
+  return Str.contains(trimmed, "(") || Str.contains(trimmed, "<input>") || Str.contains(trimmed, ":")
 }
 
 export function summarizeRawError(raw: string): string uses alloc {
@@ -336,11 +328,7 @@ function classifyError(rawClean: string, locale: string): string uses alloc {
   return truncateText(clean, MAX_ASCII_FALLBACK_CHARS)
 }
 
-export function formatUserError(
-  raw: string,
-  platform: string = "",
-  locale: string = "zh-Hans",
-): string uses alloc {
+export function formatUserError(raw: string, platform: string = "", locale: string = "zh-Hans"): string uses alloc {
   const #[taggedPlatform, body] = stripPlatformTag(raw)
   const effectivePlatform = platform != "" ? platform : taggedPlatform
   const clean = summarizeRawError(body)
@@ -368,10 +356,7 @@ test "formatUserError preserves platform tag and translates HTTP and network fai
   const tagged403 = "[网易云音乐] AxiosError: Request failed with status code 403\n    at AxiosError (<input>:1:1)"
   assert(formatUserError(tagged403) == "「网易云音乐」音源鉴权失败或访问受限（HTTP 401/403），请检查插件配置或登录凭证")
   assert(formatUserError("timeout exceeded", "QQ 音乐") == "「QQ 音乐」请求超时，请检查网络后重试")
-  assert(
-    formatUserError("CONNECT proxy failed: proxy server responded 400/400") ==
-      "网络代理连接失败，请检查系统或终端代理设置",
-  )
+  assert(formatUserError("CONNECT proxy failed: proxy server responded 400/400") == "网络代理连接失败，请检查系统或终端代理设置")
   assert(formatUserError("invalid TLS certificate for host") == "安全连接失败（TLS 证书校验异常），请检查网络或代理环境")
   assert(formatUserError("invalid plugin JSON result: expected value") == "音源返回的数据格式异常，可能需要更新插件")
   assert(formatUserError("HTTP request to https://evil.com is not allowed") == "请求的目标域名未在插件白名单中")
@@ -393,22 +378,13 @@ test "formatUserError translates network, HTTP, runtime, and platform tags to En
     formatUserError("timeout exceeded", "QQ Music", "en"),
     "[QQ Music] Request timed out. Check your network and try again.",
   )
-  Test.eq(
-    formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "en"),
-    "[Local Music] Local file not found",
-  )
-  Test.eq(
-    formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "zh-Hans"),
-    "「本地音乐」找不到对应的本地文件",
-  )
+  Test.eq(formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "en"), "[Local Music] Local file not found")
+  Test.eq(formatUserError("No such file (os error 2)", LOCAL_PLATFORM, "zh-Hans"), "「本地音乐」找不到对应的本地文件")
   Test.eq(
     formatUserError(`[${LOCAL_PLATFORM}] os error 13`, "", "en"),
     "[Local Music] Permission denied. Check folder read/write permissions.",
   )
-  Test.eq(
-    formatUserError("Request failed with status code 418", "", "en"),
-    "Source request failed (HTTP 418)",
-  )
+  Test.eq(formatUserError("Request failed with status code 418", "", "en"), "Source request failed (HTTP 418)")
   Test.eq(
     formatUserError("TypeError: undefined is not an object", "", "en"),
     "Plugin runtime error. Try updating this plugin.",
@@ -424,24 +400,15 @@ test "formatUserError translates all 19 core and JS runtime Chinese errors" {
     #["无法获取该歌曲的下载链接", "Unable to get a download URL for this track"],
     #["本地文件无需下载", "Local files do not need to be downloaded"],
     #["目标地址返回的不是音频流", "Target URL did not return an audio stream"],
-    #[
-      "检测到订阅 JSON 清单，请点击「订阅管理」添加订阅",
-      "Detected a subscription JSON feed. Add it in Subscriptions instead.",
-    ],
+    #["检测到订阅 JSON 清单，请点击「订阅管理」添加订阅", "Detected a subscription JSON feed. Add it in Subscriptions instead."],
     #["该插件没有可用的远程更新地址", "This plugin has no remote update URL"],
-    #[
-      "目标地址返回了 HTML 网页而非插件或订阅源码",
-      "Target URL returned an HTML webpage instead of plugin or subscription source",
-    ],
+    #["目标地址返回了 HTML 网页而非插件或订阅源码", "Target URL returned an HTML webpage instead of plugin or subscription source"],
     #["目标地址返回了网页而非音频文件", "Target URL returned a webpage instead of an audio file"],
     #["音频文件超出大小限制", "Audio file exceeds the size limit"],
     #["音频文件为空", "Audio file is empty"],
     #["无效的订阅 JSON（缺少 plugins 数组）", "Invalid subscription JSON (missing plugins array)"],
     #["订阅清单中没有可用的插件地址", "No valid plugin URLs found in subscription"],
-    #[
-      "请输入以 http:// 或 https:// 开头的订阅 JSON 链接",
-      "Enter a subscription JSON URL starting with http:// or https://",
-    ],
+    #["请输入以 http:// 或 https:// 开头的订阅 JSON 链接", "Enter a subscription JSON URL starting with http:// or https://"],
     #["请输入有效的 http:// 或 https:// 订阅地址", "Enter a valid http:// or https:// subscription URL"],
     #["当前没有可同步的订阅源", "No subscriptions available to sync"],
     #[

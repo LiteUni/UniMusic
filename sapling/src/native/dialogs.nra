@@ -122,11 +122,7 @@ export function showAlert(title: string, message: string, buttonLabel: string) {
   const cMessage = Ffi.cstrOrEmpty(message)
   const cButton = Ffi.cstrOrEmpty(buttonLabel)
   unsafe {
-    spl_dialog_show_alert(
-      CStrings.pointer(cTitle),
-      CStrings.pointer(cMessage),
-      CStrings.pointer(cButton),
-    )
+    spl_dialog_show_alert(CStrings.pointer(cTitle), CStrings.pointer(cMessage), CStrings.pointer(cButton))
   }
 }
 

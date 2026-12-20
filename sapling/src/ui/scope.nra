@@ -4,6 +4,7 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import * as Maps from "std/map"
 import * as Sets from "std/set"
+import * as Model from "sapling/ui/model"
 import {
   Cleanup,
   CompNode,
@@ -15,7 +16,6 @@ import {
   ScopeSlot,
   SourceNode,
 } from "sapling/ui/model"
-import * as Model from "sapling/ui/model"
 import * as Reactive from "sapling/ui/reactive"
 
 export function root<effect E>(run: (ui: Scope) => void uses E): Scope uses alloc, E {
@@ -56,10 +56,7 @@ export function createChild(parent: Scope): Scope uses alloc {
   return Scope { runtime: copy(parent.runtime), owner }
 }
 
-export function createScope<effect E>(
-  parent: Scope,
-  run: (ui: Scope) => void uses E,
-): Scope uses alloc, E {
+export function createScope<effect E>(parent: Scope, run: (ui: Scope) => void uses E): Scope uses alloc, E {
   const scope = createChild(parent)
   run(copy(scope))
   return scope
@@ -202,11 +199,7 @@ function disposeNode(scope: Scope, notifyParent: bool, isRootTearDown: bool) use
   const tearDownRoot = isRootTearDown || parentHandle is None
   let childIndex = Arrays.length(children) - 1
   while (childIndex >= 0) {
-    disposeNode(
-      Scope { runtime: copy(scope.runtime), owner: children[childIndex] },
-      false,
-      tearDownRoot,
-    )
+    disposeNode(Scope { runtime: copy(scope.runtime), owner: children[childIndex] }, false, tearDownRoot)
     childIndex = childIndex - 1
   }
 

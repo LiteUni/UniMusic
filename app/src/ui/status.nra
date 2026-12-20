@@ -1,6 +1,11 @@
 import * as Arrays from "std/array"
 import * as Int from "std/int"
 import * as I18n from "i18n"
+import * as App from "sapling/app"
+import * as Menus from "sapling/menus"
+import { MenuItem } from "sapling/menus"
+import * as Ui from "sapling/ui"
+import { Scope } from "sapling/ui"
 import * as Format from "app/format"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
@@ -12,11 +17,6 @@ import * as Playlists from "app/playlists"
 import { Track } from "app/types"
 import * as StatusLyric from "app/ui/status_lyric"
 import { APP_VERSION } from "app/version"
-import * as App from "sapling/app"
-import * as Menus from "sapling/menus"
-import { MenuItem } from "sapling/menus"
-import * as Ui from "sapling/ui"
-import { Scope } from "sapling/ui"
 
 const MAX_MENU_TRACKS = 40
 
@@ -92,19 +92,11 @@ export function buildStatusUI(
   Menus.bindItemEnabled(ui, playItem, () => stPlay.playback.queueCount() > 0)
 
   const stPrev = copy(state)
-  const prevItem = Menus.item(
-    ui,
-    I18n.lazy(copy(stPrev.tr), "menu.previous"),
-    () => Transport.prev(stPrev),
-  )
+  const prevItem = Menus.item(ui, I18n.lazy(copy(stPrev.tr), "menu.previous"), () => Transport.prev(stPrev))
   Menus.bindItemEnabled(ui, prevItem, () => stPrev.playback.queueCount() > 0)
 
   const stNext = copy(state)
-  const nextItem = Menus.item(
-    ui,
-    I18n.lazy(copy(stNext.tr), "menu.next"),
-    () => Transport.next(stNext, true),
-  )
+  const nextItem = Menus.item(ui, I18n.lazy(copy(stNext.tr), "menu.next"), () => Transport.next(stNext, true))
   Menus.bindItemEnabled(ui, nextItem, () => stNext.playback.queueCount() > 0)
 
   const browseItem = Menus.item(
@@ -126,11 +118,7 @@ export function buildStatusUI(
     Menus.bindItemState(ui, m, () => stMode.playback.queueMode() == mode ? 1 : 0)
     Arrays.push(mutable modeItems, m)
   }
-  const modeSub = Menus.submenu(
-    ui,
-    I18n.lazy(copy(stMode.tr), "menu.play_mode"),
-    Menus.menu(ui, modeItems),
-  )
+  const modeSub = Menus.submenu(ui, I18n.lazy(copy(stMode.tr), "menu.play_mode"), Menus.menu(ui, modeItems))
 
   const stLib = copy(state)
   const favCurrentItem = Menus.item(
@@ -161,11 +149,7 @@ export function buildStatusUI(
 
   const favSubItem = Menus.submenu(
     ui,
-    () => I18n.t(
-      stLib.tr,
-      "menu.favorites_count",
-      [I18n.intParam("count", Arrays.length(stLib.library.favorites()))],
-    ),
+    () => I18n.t(stLib.tr, "menu.favorites_count", [I18n.intParam("count", Arrays.length(stLib.library.favorites()))]),
     Menus.dynamicMenu(
       ui,
       () => menuSlice(stLib.library.favorites()),
@@ -186,9 +170,7 @@ export function buildStatusUI(
 
   const localSubItem = Menus.submenu(
     ui,
-    () => I18n.t(stLib.tr, "menu.local_count", [
-      I18n.intParam("count", Arrays.length(stLib.library.localTracks())),
-    ]),
+    () => I18n.t(stLib.tr, "menu.local_count", [I18n.intParam("count", Arrays.length(stLib.library.localTracks()))]),
     Menus.dynamicMenu(
       ui,
       () => #[menuSlice(stLib.library.localTracks()), stLib.library.localScanning()],
@@ -210,9 +192,7 @@ export function buildStatusUI(
 
   const recentSubItem = Menus.submenu(
     ui,
-    () => I18n.t(stLib.tr, "menu.recent_count", [
-      I18n.intParam("count", Arrays.length(stLib.library.recent())),
-    ]),
+    () => I18n.t(stLib.tr, "menu.recent_count", [I18n.intParam("count", Arrays.length(stLib.library.recent()))]),
     Menus.dynamicMenu(
       ui,
       () => menuSlice(stLib.library.recent()),
@@ -244,11 +224,7 @@ export function buildStatusUI(
   ))
   const playlistsSub = Menus.submenu(
     ui,
-    () => I18n.t(
-      stPlaylists.tr,
-      "menu.playlists_count",
-      [I18n.intParam("count", Arrays.length(playlistIds()))],
-    ),
+    () => I18n.t(stPlaylists.tr, "menu.playlists_count", [I18n.intParam("count", Arrays.length(playlistIds()))]),
     Menus.dynamicMenu(ui, playlistIds, (plScope, ids) => {
       if (Arrays.length(ids) == 0) {
         return [Menus.staticLabel(plScope, I18n.lazy(copy(stPlaylists.tr), "menu.playlists_empty"))]

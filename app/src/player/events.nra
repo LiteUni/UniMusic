@@ -3,6 +3,7 @@ import * as Float from "std/float"
 import * as Json from "std/json"
 import { Value } from "std/shape"
 import * as Test from "std/test"
+import { Scope } from "sapling/ui"
 import * as Errors from "app/errors"
 import * as Native from "app/native"
 import * as LibraryActions from "app/player/library_actions"
@@ -10,7 +11,6 @@ import { QueueState } from "app/player/queue"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Transport from "app/player/transport"
-import { Scope } from "sapling/ui"
 
 export struct PlayerEvent derives Equatable, Show {
   kind: string
@@ -114,10 +114,7 @@ function handlePlayerEvent(state: AppState, payload: string) uses io, alloc {
       LibraryActions.refreshCacheStats(state)
       Transport.next(state, false)
     } else if (ev.kind == "failed") {
-      const reason = match (ev.message) {
-        Some(m) => Errors.formatUserError(m, locale: state.locale())
-        None => ""
-      }
+      const reason = match (ev.message) { Some(m) => Errors.formatUserError(m, locale: state.locale()), None => "" }
       Transport.handleTrackFailure(state, true, reason)
     } else if (ev.kind == "cmd") {
       if (ev.action is Some(act)) {

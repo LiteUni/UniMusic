@@ -4,24 +4,18 @@ import * as Path from "std/path"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
-import { LOCAL_PLATFORM, TopListGroup, TopListItem, Track } from "app/types"
 import * as Controls from "sapling/views/controls"
+import { LOCAL_PLATFORM, TopListGroup, TopListItem, Track } from "app/types"
 
 export function hasAsciiControlChars(text: string): bool {
   return Controls.hasAsciiControlChars(text)
 }
 
 function asciiLowerPrefix(text: string, count: int): string uses alloc {
-  return match (Str.slice(text, 0, count)) {
-    Some(prefix) => Unicode.toLowerCase(prefix)
-    None => ""
-  }
+  return match (Str.slice(text, 0, count)) { Some(prefix) => Unicode.toLowerCase(prefix), None => "" }
 }
 
-export function normalizeHttpUrlWithLoopback(
-  raw: string,
-  allowLiteralLoopback: bool,
-): Option<string> uses alloc {
+export function normalizeHttpUrlWithLoopback(raw: string, allowLiteralLoopback: bool): Option<string> uses alloc {
   return Controls.parseAllowedHttpUrl(raw, allowLiteralLoopback, true)
 }
 
@@ -99,11 +93,7 @@ export function isPathWithinDir(rawPath: string, rawBaseDir: string): bool uses 
   return false
 }
 
-export function sanitizeArtworkUrl(
-  raw: string,
-  platform: string,
-  dataDir: string,
-): string uses alloc {
+export function sanitizeArtworkUrl(raw: string, platform: string, dataDir: string): string uses alloc {
   const trimmed = Str.trim(raw)
   if (trimmed == "") {
     return ""
@@ -131,10 +121,7 @@ export function sanitizeTrack(track: Track, dataDir: string = ""): Track uses al
   return { ...track, id: nextId, artwork: nextArt }
 }
 
-export function sanitizeTracks(
-  tracks: Array<Track>,
-  dataDir: string = "",
-): Array<Track> uses alloc {
+export function sanitizeTracks(tracks: Array<Track>, dataDir: string = ""): Array<Track> uses alloc {
   let out: Array<Track> = Arrays.withCapacity(Arrays.length(tracks))
   for (const t of tracks) {
     Arrays.push(mutable out, sanitizeTrack(t, dataDir))
@@ -148,10 +135,7 @@ export function sanitizeTopListGroups(groups: Array<TopListGroup>): Array<TopLis
     let items: Array<TopListItem> = Arrays.withCapacity(Arrays.length(g.data))
     for (const item of g.data) {
       const cleanArt = sanitizeArtworkUrl(item.artwork, item.platform, "")
-      Arrays.push(
-        mutable items,
-        cleanArt == item.artwork ? copy(item) : { ...item, artwork: cleanArt },
-      )
+      Arrays.push(mutable items, cleanArt == item.artwork ? copy(item) : { ...item, artwork: cleanArt })
     }
     Arrays.push(mutable out, TopListGroup { title: g.title, data: items })
   }
@@ -173,10 +157,7 @@ export function isAllowedMediaUrl(raw: string, platform: string, dataDir: string
 
 test "normalizeHttpUrl enforces http(s) allowlist and handles non-ascii paths" {
   Test.eq(normalizeHttpUrl("  HTTPS://Example.com/p.js "), Some("https://Example.com/p.js"))
-  Test.eq(
-    normalizeHttpUrl("https://example.com/音源 春·清明.js?v=1"),
-    Some("https://example.com/音源 春·清明.js?v=1"),
-  )
+  Test.eq(normalizeHttpUrl("https://example.com/音源 春·清明.js?v=1"), Some("https://example.com/音源 春·清明.js?v=1"))
   assert(normalizeHttpUrl("file:///etc/passwd") is None)
   assert(normalizeHttpUrl("javascript:alert(1)") is None)
   assert(normalizeHttpUrl("smb://attacker/share") is None)
@@ -235,10 +216,7 @@ test "normalizeHttpUrl rejects userinfo, private IPs, and disallowed hosts while
   Test.eq(normalizeHttpUrl("https://100.128.0.1/a.mp3"), Some("https://100.128.0.1/a.mp3"))
   Test.eq(normalizeHttpUrl("https://192.169.0.1/a.mp3"), Some("https://192.169.0.1/a.mp3"))
   Test.eq(normalizeHttpUrl("https://8.8.8.8/a.mp3"), Some("https://8.8.8.8/a.mp3"))
-  Test.eq(
-    normalizeHttpUrl("https://[2001:4860:4860::8888]/a.mp3"),
-    Some("https://[2001:4860:4860::8888]/a.mp3"),
-  )
+  Test.eq(normalizeHttpUrl("https://[2001:4860:4860::8888]/a.mp3"), Some("https://[2001:4860:4860::8888]/a.mp3"))
   Test.eq(normalizeHttpUrl("https://123.com/a.mp3"), Some("https://123.com/a.mp3"))
 
   Test.eq(normalizeHttpUrl("http://127.0.0.1:8080/a.mp3"), Some("http://127.0.0.1:8080/a.mp3"))
@@ -272,10 +250,7 @@ test "sanitizeLocalPath and isPathWithinDir block traversal and control chars" {
 test "sanitizeArtworkUrl and isAllowedMediaUrl guard plugin outputs" {
   Test.eq(sanitizeArtworkUrl("file:///etc/passwd", "wy", "/data"), "")
   Test.eq(sanitizeArtworkUrl("/Users/victim/a.png", "wy", "/data"), "")
-  Test.eq(
-    sanitizeArtworkUrl("/data/local-cache/abc.jpg", LOCAL_PLATFORM, "/data"),
-    "/data/local-cache/abc.jpg",
-  )
+  Test.eq(sanitizeArtworkUrl("/data/local-cache/abc.jpg", LOCAL_PLATFORM, "/data"), "/data/local-cache/abc.jpg")
   Test.eq(sanitizeArtworkUrl("/etc/passwd", LOCAL_PLATFORM, "/data"), "")
   assert(isAllowedMediaUrl("https://cdn.example.com/1.mp3", "wy", "/data"))
   assert(isAllowedMediaUrl("/data/audio-cache/files/1.mp3", "wy", "/data"))

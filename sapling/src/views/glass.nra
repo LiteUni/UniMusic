@@ -34,20 +34,12 @@ export function collapsible(
         NativeSurfaces.collapseSetState(handle, isExpanded, nextHeight)
       },
     )
-    None => Ui.effect(ui, expanded, (isExpanded) => NativeSurfaces.collapseSetState(
-      handle,
-      isExpanded,
-      -1.0,
-    ))
+    None => Ui.effect(ui, expanded, (isExpanded) => NativeSurfaces.collapseSetState(handle, isExpanded, -1.0))
   }
   return View { handle }
 }
 
-export function fadeReveal(
-  ui: Scope,
-  child: View,
-  escaping visible: () => bool uses alloc,
-): View uses io, alloc {
+export function fadeReveal(ui: Scope, child: View, escaping visible: () => bool uses alloc): View uses io, alloc {
   const handle = NativeSurfaces.fadeCreate(child.handle)
   Ui.onCleanup(ui, () => NativeApp.release(handle))
   Ui.effect(ui, visible, (isVisible) => NativeSurfaces.fadeSetVisible(handle, isVisible))
@@ -68,11 +60,7 @@ export function commitTransition(box: View) {
   NativeSurfaces.transitionBoxCommit(box.handle)
 }
 
-export function runTransition<effect E>(
-  box: View,
-  direction: int,
-  mutate: () => void uses E,
-) uses E {
+export function runTransition<effect E>(box: View, direction: int, mutate: () => void uses E) uses E {
   NativeSurfaces.transitionBoxPrepare(box.handle, direction)
   mutate()
   NativeSurfaces.transitionBoxCommit(box.handle)
@@ -108,11 +96,7 @@ export function glassIconButton(
   return View { handle }
 }
 
-export function setGlassButtonTint(
-  ui: Scope,
-  view: View,
-  escaping tint: () => ColorRole uses alloc,
-) uses io, alloc {
+export function setGlassButtonTint(ui: Scope, view: View, escaping tint: () => ColorRole uses alloc) uses io, alloc {
   const handle = view.handle
   Ui.effect(ui, tint, (role) => NativeSurfaces.glassButtonSetTint(handle, Views.colorCode(role)))
 }

@@ -122,11 +122,7 @@ function findTrackIndex(tracks: Array<Track>, target: Track): Option<int> {
   return None
 }
 
-export function insertNext(
-  mutable tracks: Array<Track>,
-  currentIndex: int,
-  nextTrack: Track,
-): int uses alloc {
+export function insertNext(mutable tracks: Array<Track>, currentIndex: int, nextTrack: Track): int uses alloc {
   const len = Arrays.length(tracks)
   if (len == 0 || currentIndex < 0 || currentIndex >= len) {
     Arrays.push(mutable tracks, nextTrack)

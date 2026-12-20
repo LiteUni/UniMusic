@@ -1,0 +1,5 @@
+[lint]
+preset = "mzwing"
+
+[fmt]
+preset = "mzwing"

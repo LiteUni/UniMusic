@@ -1,16 +1,16 @@
-import * as Format from "app/format"
 import * as I18n from "i18n"
-import { AppState } from "app/player/state"
-import * as Transport from "app/player/transport"
-import { Track } from "app/types"
-import * as MediaRow from "app/ui/components/media_row"
-import * as TrackActions from "app/ui/components/track_actions"
 import { Scope } from "sapling/ui"
 import { Alignment, ColorRole, FontStyle, RowState, View } from "sapling/views"
 import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import * as Format from "app/format"
+import { AppState } from "app/player/state"
+import * as Transport from "app/player/transport"
+import { Track } from "app/types"
+import * as MediaRow from "app/ui/components/media_row"
+import * as TrackActions from "app/ui/components/track_actions"
 
 export const ROW_HEIGHT = 56.0
 
@@ -48,12 +48,7 @@ export function renderTrackRow(
   const plBtn = TrackActions.playlistMenuButton(rowScope, st, trackAcc)
   const dlBtn = TrackActions.downloadIconButton(rowScope, st, currentOpt)
 
-  const rmBtn = Glass.glassIconButton(
-    rowScope,
-    symbol: () => "xmark",
-    onClick: onRemove,
-    size: 28.0,
-  )
+  const rmBtn = Glass.glassIconButton(rowScope, symbol: () => "xmark", onClick: onRemove, size: 28.0)
   Modifiers.setHidden(rowScope, rmBtn, () => !canRemove)
   Modifiers.bindTooltip(rowScope, rmBtn, I18n.lazy(copy(st.tr), "track.remove_tooltip"))
 
@@ -90,12 +85,7 @@ export function renderTrackRow(
     rowHeight: ROW_HEIGHT,
   )
 
-  Modifiers.setRowState(
-    rowScope,
-    row,
-    () => isSelected() ? RowState.Selected : RowState.Idle,
-    cornerRadius: 10.0,
-  )
+  Modifiers.setRowState(rowScope, row, () => isSelected() ? RowState.Selected : RowState.Idle, cornerRadius: 10.0)
   Modifiers.onPress(rowScope, row, onSelect)
   Modifiers.onDoubleClick(rowScope, row, onDoubleClick)
   return row

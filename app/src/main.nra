@@ -1,4 +1,12 @@
 import * as Arrays from "std/array"
+import * as I18n from "i18n"
+import * as App from "sapling/app"
+import * as Dialogs from "sapling/dialogs"
+import * as Hot from "sapling/hot"
+import { ReloadKind } from "sapling/hot"
+import * as Ui from "sapling/ui"
+import * as Windows from "sapling/windows"
+import { SettingsWindow } from "sapling/windows"
 import * as Core from "app/core"
 import * as Hotkey from "app/hotkey"
 import * as Library from "app/library"
@@ -13,14 +21,6 @@ import * as Playlists from "app/playlists"
 import * as SettingsUI from "app/ui/settings/window"
 import * as SpotlightPanel from "app/ui/spotlight/panel"
 import * as StatusUI from "app/ui/status"
-import * as App from "sapling/app"
-import * as Dialogs from "sapling/dialogs"
-import * as Hot from "sapling/hot"
-import { ReloadKind } from "sapling/hot"
-import * as Ui from "sapling/ui"
-import * as Windows from "sapling/windows"
-import { SettingsWindow } from "sapling/windows"
-import * as I18n from "i18n"
 
 function openSettings(state: AppState, win: SettingsWindow) uses io, alloc {
   LibraryActions.refreshCacheStats(state)
@@ -74,9 +74,7 @@ export function run(_args: Array<string>): int {
     }
 
     const stHotkey = copy(state)
-    const hotkeys = Hotkey.binding(s, () => stHotkey.ui.setSearchVisible(
-      !stHotkey.ui.searchVisible(),
-    ))
+    const hotkeys = Hotkey.binding(s, () => stHotkey.ui.setSearchVisible(!stHotkey.ui.searchVisible()))
     if (!Hotkey.register(hotkeys, initialSettings.hotkeyKeyCode, initialSettings.hotkeyModifiers)) {
       Dialogs.showAlert(
         I18n.t(state.tr, "hotkey.register_failed_title"),

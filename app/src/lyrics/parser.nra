@@ -86,7 +86,7 @@ function parseFractionMs(raw: string): Option<int> uses alloc {
 }
 
 function parseTimestampMs(tag: string): Option<#[int, int]> uses alloc {
-  if (Str.indexOf(tag, ":") is None) {
+  if (!Str.contains(tag, ":")) {
     if (Str.indexOf(tag, ",") is Some(commaIdx)) {
       const startStr = match (Str.slice(tag, 0, commaIdx)) { Some(s) => s, None => "" }
       const durStr = Str.sliceFrom(tag, commaIdx + 1)
@@ -203,11 +203,7 @@ function shiftMs(ms: int, offsetMs: int): int {
   return shifted < 0 ? 0 : shifted
 }
 
-function stripAndExtractWords(text: string, offsetMs: int): #[
-  string,
-  Array<LyricWord>,
-  bool,
-] uses alloc {
+function stripAndExtractWords(text: string, offsetMs: int): #[string, Array<LyricWord>, bool] uses alloc {
   const len = Str.length(text)
   const sb = Str.builder()
   let words: Array<LyricWord> = []
@@ -268,10 +264,7 @@ function stripAndExtractWords(text: string, offsetMs: int): #[
           if (parseTimestampMs(tagInner) is Some(#[tagMs, _])) {
             const shiftedTag = shiftMs(tagMs, offsetMs)
             if (pendingAngleStart >= 0) {
-              const prevSeg = match (Str.slice(text, pendingAngleChunkStart, i)) {
-                Some(s) => s
-                None => ""
-              }
+              const prevSeg = match (Str.slice(text, pendingAngleChunkStart, i)) { Some(s) => s, None => "" }
               if (prevSeg != "") {
                 Arrays.push(mutable words, LyricWord {
                   startMs: pendingAngleStart,
@@ -368,11 +361,7 @@ function parseTimedEntries(raw: string): Array<TimedEntry> uses alloc {
     }
 
     let lineTimes: Array<#[int, int]> = []
-    while (
-      cur < trimEnd &&
-        Str.byteAt(raw, cur) == 91 &&
-        Arrays.length(lineTimes) < MAX_TIMESTAMPS_PER_LINE
-    ) {
+    while (cur < trimEnd && Str.byteAt(raw, cur) == 91 && Arrays.length(lineTimes) < MAX_TIMESTAMPS_PER_LINE) {
       let closePos = -1
       let scan = cur + 1
       while (scan < trimEnd) {

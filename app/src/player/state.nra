@@ -3,6 +3,12 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
 import * as Test from "std/test"
+import * as I18n from "i18n"
+import * as App from "sapling/app"
+import { Debouncer } from "sapling/app"
+import * as Hot from "sapling/hot"
+import * as Ui from "sapling/ui"
+import { Accessor, ReactiveSet, Scope, ScopeSlot, Setter } from "sapling/ui"
 import * as Format from "app/format"
 import * as AppI18n from "app/i18n"
 import * as Library from "app/library"
@@ -20,12 +26,6 @@ import {
   SubscriptionInfo,
   Track,
 } from "app/types"
-import * as App from "sapling/app"
-import { Debouncer } from "sapling/app"
-import * as Hot from "sapling/hot"
-import * as Ui from "sapling/ui"
-import { Accessor, ReactiveSet, Scope, ScopeSlot, Setter } from "sapling/ui"
-import * as I18n from "i18n"
 
 export struct PlaybackState {
   queue: Accessor<QueueState>
@@ -224,11 +224,7 @@ function buildPlaybackState(
     return nextRev
   })
   const noTempQ: Option<string> = None
-  const #[tempQualityOverride, setTempQualityOverride] = Hot.signal(
-    ui,
-    "app.playback.tempQuality",
-    noTempQ,
-  )
+  const #[tempQualityOverride, setTempQualityOverride] = Hot.signal(ui, "app.playback.tempQuality", noTempQ)
   const #[activeQuality, setActiveQuality] = Hot.signal(ui, "app.playback.quality", "")
   const #[fallbackPlatform, setFallbackPlatform] = Hot.signal(ui, "app.playback.fallback", "")
 
@@ -237,16 +233,9 @@ function buildPlaybackState(
       return StatusLyricFrame { lineIndex: -1, text: "", progress: 0.0 }
     }
     const posMs = match (Float.truncate(positionSec() * 1000.0)) { Some(ms) => ms, None => 0 }
-    return Lyrics.computePreparedFrame(
-      Cells.get(preparedLyricsCell),
-      posMs,
-      settings().statusBarLyricTranslation,
-    )
+    return Lyrics.computePreparedFrame(Cells.get(preparedLyricsCell), posMs, settings().statusBarLyricTranslation)
   })
-  const statusBarLyricActive = Ui.memo(
-    ui,
-    (): bool => (settings().statusBarLyrics && statusBarLyric().text != ""),
-  )
+  const statusBarLyricActive = Ui.memo(ui, (): bool => (settings().statusBarLyrics && statusBarLyric().text != ""))
 
   return PlaybackState {
     queue,
@@ -351,20 +340,10 @@ export function createState(
 ): AppState uses io, alloc {
   const effectiveSystemLocale = systemLocale == "" ? Native.systemLocale() : systemLocale
   const #[settings, setSettings] = Ui.signal(ui, initialSettings)
-  const locale = Ui.memo(ui, (): string => AppI18n.resolveLocale(
-    settings().language,
-    effectiveSystemLocale,
-  ))
+  const locale = Ui.memo(ui, (): string => AppI18n.resolveLocale(settings().language, effectiveSystemLocale))
   const tr = AppI18n.createTranslator(locale)
   const playback = buildPlaybackState(ui, initialSettings, settings)
-  const library = buildLibraryState(
-    ui,
-    dataDir,
-    settings,
-    setSettings,
-    initialLibrary,
-    initialPlaylists,
-  )
+  const library = buildLibraryState(ui, dataDir, settings, setSettings, initialLibrary, initialPlaylists)
 
   const emptyPlugins: Array<PluginInfo> = []
   const #[list, setList] = Hot.signal(ui, "app.plugins.list", emptyPlugins)
@@ -400,7 +379,7 @@ export function createState(
   }
 }
 
-test "AppState derives reactive locale and translator from settings and systemLocale" {
+test "createState derives reactive locale and translator from settings and systemLocale" {
   const rootUi = Ui.root((s) => {
     const state = createState(
       s,
@@ -433,9 +412,7 @@ test "AppState derives reactive locale and translator from settings and systemLo
       PlaylistsData {},
     )
     assert(defaultState.systemLocale != "")
-    assert(
-      defaultState.locale() == AppI18n.LOCALE_ZH_HANS || defaultState.locale() == AppI18n.LOCALE_EN,
-    )
+    assert(defaultState.locale() == AppI18n.LOCALE_ZH_HANS || defaultState.locale() == AppI18n.LOCALE_EN)
   })
   Ui.dispose(rootUi)
 }

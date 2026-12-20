@@ -30,10 +30,7 @@ export function formatHotkey(modifiers: int, label: string): string uses alloc {
   return Str.build(sb)
 }
 
-export function binding(
-  ui: Scope,
-  escaping onPress: () => void uses (io, alloc),
-): HotkeyBinding uses alloc {
+export function binding(ui: Scope, escaping onPress: () => void uses (io, alloc)): HotkeyBinding uses alloc {
   return HotkeyBinding { slot: Ui.createSlot(ui), handle: Cells.create(0), onPress }
 }
 

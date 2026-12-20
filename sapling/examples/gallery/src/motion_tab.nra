@@ -2,7 +2,6 @@ import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
 import * as Int from "std/int"
-import { GalleryState } from "sapling_gallery/model"
 import * as App from "sapling/app"
 import * as Ui from "sapling/ui"
 import { Scope } from "sapling/ui"
@@ -13,6 +12,7 @@ import * as Controls from "sapling/views/controls"
 import * as Glass from "sapling/views/glass"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
+import { GalleryState } from "sapling_gallery/model"
 
 const SPEED_OPTIONS = [#[0.5, "0.5×"], #[1.0, "1.0×"], #[2.0, "2.0×"]]
 
@@ -39,12 +39,7 @@ function buildTimelineCard(ui: Scope, state: GalleryState): View uses io, alloc 
     (st.setTimelineProgress)(next >= 1.0 ? next - 1.0 : next)
   })
 
-  const title = Controls.text(
-    ui,
-    () => "Liquid Glass Timeline & Scrubber",
-    font: FontStyle.Semibold,
-    size: 13.5,
-  )
+  const title = Controls.text(ui, () => "Liquid Glass Timeline & Scrubber", font: FontStyle.Semibold, size: 13.5)
   const speedMenu = Components.glassMenuPill(
     ui,
     title: () => speedLabel((st.timelineSpeedIdx)()),
@@ -78,16 +73,11 @@ function buildTimelineCard(ui: Scope, state: GalleryState): View uses io, alloc 
   )
   Modifiers.setTooltip(resetBtn, "Reset timeline to 0%")
 
-  const scrubber = Glass.scrubber(ui, value: st.timelineProgress, onChange: (
-    frac,
-  ) => (st.setTimelineProgress)(frac))
+  const scrubber = Glass.scrubber(ui, value: st.timelineProgress, onChange: (frac) => (st.setTimelineProgress)(frac))
   const percentText = Controls.text(
     ui,
     value: () => {
-      const pct = match (Float.truncate((st.timelineProgress)() * 100.0)) {
-        Some(n) => n
-        None => 0
-      }
+      const pct = match (Float.truncate((st.timelineProgress)() * 100.0)) { Some(n) => n, None => 0 }
       return `${Int.toString(pct)}%`
     },
     font: FontStyle.Monospaced,
@@ -134,12 +124,7 @@ function sceneNavRow(
     ],
   )
   Modifiers.setSize(row, height: 34.0)
-  Modifiers.setRowState(
-    ui,
-    row,
-    () => selectedScene() == index ? RowState.Selected : RowState.Idle,
-    cornerRadius: 8.0,
-  )
+  Modifiers.setRowState(ui, row, () => selectedScene() == index ? RowState.Selected : RowState.Idle, cornerRadius: 8.0)
   Modifiers.onPress(ui, row, () => onPick(index))
   return row
 }
@@ -152,13 +137,7 @@ function makeOrbColumn(
   escaping active: () => bool uses alloc,
   escaping toggle: () => void uses (io, alloc),
 ): View uses io, alloc {
-  const orb = Glass.glassOrb(
-    ui,
-    symbol: () => active() ? symOn : symOff,
-    active: active,
-    onClick: toggle,
-    size: 48.0,
-  )
+  const orb = Glass.glassOrb(ui, symbol: () => active() ? symOn : symOff, active: active, onClick: toggle, size: 48.0)
   const caption = Controls.text(
     ui,
     value: () => active() ? `${label}: On` : `${label}: Off`,
@@ -180,30 +159,9 @@ function buildOrbStage(ui: Scope, state: GalleryState): View uses io, alloc {
     spacing: 24.0,
     alignment: Alignment.Center,
     children: [
-      makeOrbColumn(
-        ui,
-        "sparkles",
-        "sparkles",
-        "Glass",
-        glassActive,
-        () => setGlassActive(!glassActive()),
-      ),
-      makeOrbColumn(
-        ui,
-        "waveform",
-        "waveform.circle.fill",
-        "Audio",
-        audioActive,
-        () => setAudioActive(!audioActive()),
-      ),
-      makeOrbColumn(
-        ui,
-        "bookmark",
-        "bookmark.fill",
-        "Saved",
-        savedActive,
-        () => setSavedActive(!savedActive()),
-      ),
+      makeOrbColumn(ui, "sparkles", "sparkles", "Glass", glassActive, () => setGlassActive(!glassActive())),
+      makeOrbColumn(ui, "waveform", "waveform.circle.fill", "Audio", audioActive, () => setAudioActive(!audioActive())),
+      makeOrbColumn(ui, "bookmark", "bookmark.fill", "Saved", savedActive, () => setSavedActive(!savedActive())),
     ],
   )
 
@@ -247,16 +205,10 @@ function buildOrbStage(ui: Scope, state: GalleryState): View uses io, alloc {
     spacing: 14.0,
     alignment: Alignment.Leading,
     children: [
+      Controls.text(ui, () => "48pt Liquid Glass Orbs & Tinted Controls", font: FontStyle.Semibold, size: 13.5),
       Controls.text(
         ui,
-        () => "48pt Liquid Glass Orbs & Tinted Controls",
-        font: FontStyle.Semibold,
-        size: 13.5,
-      ),
-      Controls.text(
-        ui,
-        () =>
-          "Click orbs and icon buttons to inspect press springs, rim highlights, and SF Symbol swaps.",
+        () => "Click orbs and icon buttons to inspect press springs, rim highlights, and SF Symbol swaps.",
         size: 12.0,
         color: ColorRole.Secondary,
       ),
@@ -328,12 +280,7 @@ function buildMotionStage(ui: Scope): View uses io, alloc {
     spacing: 12.0,
     alignment: Alignment.Leading,
     children: [
-      Controls.text(
-        ui,
-        () => "Spring Collapsible & Asymmetric Reveal",
-        font: FontStyle.Semibold,
-        size: 13.5,
-      ),
+      Controls.text(ui, () => "Spring Collapsible & Asymmetric Reveal", font: FontStyle.Semibold, size: 13.5),
       controlsRow,
       collapsibleCard,
       popBadge,
@@ -382,12 +329,7 @@ function buildMenusStage(ui: Scope, state: GalleryState): View uses io, alloc {
     spacing: 12.0,
     alignment: Alignment.Leading,
     children: [
-      Controls.text(
-        ui,
-        () => "Fluid Pill Strips, Segmented & Anchored Menus",
-        font: FontStyle.Semibold,
-        size: 13.5,
-      ),
+      Controls.text(ui, () => "Fluid Pill Strips, Segmented & Anchored Menus", font: FontStyle.Semibold, size: 13.5),
       pill,
       Layout.hstack(
         ui,
@@ -436,14 +378,7 @@ export function buildMotionTab(ui: Scope, state: GalleryState): View uses io, al
     children: [
       sceneNavRow(ui, 0, "sparkles", "Liquid Glass Orbs", scene, switchScene),
       sceneNavRow(ui, 1, "rectangle.expand.vertical", "Spring Collapsible", scene, switchScene),
-      sceneNavRow(
-        ui,
-        2,
-        "contextualmenu.and.cursorarrow",
-        "Menus & Pill Strips",
-        scene,
-        switchScene,
-      ),
+      sceneNavRow(ui, 2, "contextualmenu.and.cursorarrow", "Menus & Pill Strips", scene, switchScene),
     ],
   )
   Modifiers.enableFluidHover(navStack, cornerRadius: 8.0)

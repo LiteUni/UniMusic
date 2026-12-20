@@ -2,20 +2,20 @@ import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import { Cell } from "std/cell"
 import * as Float from "std/float"
+import {
+  clampScrollHeight,
+  computeVirtualRange,
+  globalReorderIndices,
+  planVirtualSlots,
+  SlotReuse,
+  VirtualRange,
+} from "sapling/flow/virtual_plan"
 import * as NativeSurfaces from "sapling/native/surfaces"
 import * as Ui from "sapling/ui"
 import { Accessor, Scope, Setter } from "sapling/ui"
 import { View } from "sapling/views"
 import * as Layout from "sapling/views/layout"
 import * as Modifiers from "sapling/views/modifiers"
-import {
-  SlotReuse,
-  VirtualRange,
-  clampScrollHeight,
-  computeVirtualRange,
-  globalReorderIndices,
-  planVirtualSlots,
-} from "sapling/flow/virtual_plan"
 
 export struct VirtualList {
   view: View
@@ -77,14 +77,7 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
   })
 
   const range = Ui.memo(ui, (): VirtualRange => {
-    return computeVirtualRange(
-      itemCount(),
-      rowHeight,
-      offsetY(),
-      viewportH(),
-      overscanBehind,
-      overscanAhead,
-    )
+    return computeVirtualRange(itemCount(), rowHeight, offsetY(), viewportH(), overscanBehind, overscanAhead)
   })
 
   const emptyPool: Array<VirtualSlot<T, K>> = []
@@ -168,15 +161,7 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
         Arrays.push(mutable slotKeys, copy(s.key))
       }
 
-      const plan = planVirtualSlots(
-        slotActive,
-        slotIndices,
-        slotKeys,
-        winStart,
-        winCount,
-        newKeys,
-        dataChanged,
-      )
+      const plan = planVirtualSlots(slotActive, slotIndices, slotKeys, winStart, winCount, newKeys, dataChanged)
 
       const curHover = Cells.get(hoveredGlobalIdx)
       let nextPool = copy(poolSnap)
@@ -279,13 +264,7 @@ export function virtualEach<T: Equatable, K: Equatable & Hashable>(
             Cells.set(lastSyncedTotal, nextTotal)
             Cells.set(lastSyncedStart, nextStart)
             Cells.set(lastSyncedHandles, nextHandles)
-            Layout.syncVirtualCanvas(
-              syncCanvas,
-              Float.fromInt(nextTotal) * rowHeight,
-              rowHeight,
-              nextStart,
-              nextViews,
-            )
+            Layout.syncVirtualCanvas(syncCanvas, Float.fromInt(nextTotal) * rowHeight, rowHeight, nextStart, nextViews)
           })
         }
       }
@@ -345,10 +324,7 @@ export function virtualScrollList<T: Equatable, K: Equatable & Hashable>(
   const clampedHeight = Ui.memo(ui, () => clampScrollHeight(countAcc(), rowHeight, maxHeight))
   const scrollView = Layout.scroll(ui, copy(list.view), maxHeight)
   Layout.bindScrollHeight(ui, scrollView, clampedHeight)
-  Layout.onScrollViewport(ui, scrollView, (offsetY, viewportHeight) => (list.setViewport)(
-    offsetY,
-    viewportHeight,
-  ))
+  Layout.onScrollViewport(ui, scrollView, (offsetY, viewportHeight) => (list.setViewport)(offsetY, viewportHeight))
 
   if (onBottom is Some(cb)) {
     Layout.onScrollBottom(ui, scrollView, cb)

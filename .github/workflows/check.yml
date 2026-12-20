@@ -39,7 +39,7 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v32
         with:
-          # Pull prebuilt narra from mzwing's public binary cache instead of bootstrapping narrac from source
+          # Pull prebuilt narra and nox from mzwing's public binary cache instead of building from source
           extra_nix_config: |
             extra-substituters = https://nix-cache.service.mzwing.eu.org
             extra-trusted-public-keys = nix-cache.service.mzwing.eu.org-1:ZI+74ziFu8O5j5jSAz45VTPo09uLYH7O8F2dBYBQYsk=

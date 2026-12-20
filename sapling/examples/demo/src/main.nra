@@ -48,29 +48,13 @@ export function run(args: Array<string>): int {
     const decBtn = Glass.glassIconButton(s, symbol: () => "minus", onClick: decrement, size: 36.0)
     Modifiers.setTooltip(decBtn, "Decrement (⌘-)")
 
-    const resetBtn = Controls.button(
-      s,
-      title: () => "Reset",
-      style: ButtonStyle.Accessory,
-      onClick: resetCount,
-    )
+    const resetBtn = Controls.button(s, title: () => "Reset", style: ButtonStyle.Accessory, onClick: resetCount)
     Controls.setButtonEnabled(s, resetBtn, () => count() != 0)
 
-    const incBtn = Glass.glassIconButton(
-      s,
-      symbol: () => "plus",
-      onClick: increment,
-      size: 36.0,
-      prominent: true,
-    )
+    const incBtn = Glass.glassIconButton(s, symbol: () => "plus", onClick: increment, size: 36.0, prominent: true)
     Modifiers.setTooltip(incBtn, "Increment (⌘=)")
 
-    const actions = Layout.hstack(
-      s,
-      spacing: 12.0,
-      alignment: Alignment.Center,
-      children: [decBtn, resetBtn, incBtn],
-    )
+    const actions = Layout.hstack(s, spacing: 12.0, alignment: Alignment.Center, children: [decBtn, resetBtn, incBtn])
 
     const cardBody = Layout.vstack(
       s,
@@ -81,13 +65,7 @@ export function run(args: Array<string>): int {
     )
     const card = Glass.glass(s, cardBody, cornerRadius: 20.0)
 
-    const caption = Controls.text(
-      s,
-      value: summary,
-      size: 11.5,
-      color: ColorRole.Secondary,
-      maxLines: 1,
-    )
+    const caption = Controls.text(s, value: summary, size: 11.5, color: ColorRole.Secondary, maxLines: 1)
     const captionRow = Layout.hstack(s, alignment: Alignment.Center, children: [
       Layout.spacer(s),
       caption,
@@ -104,11 +82,7 @@ export function run(args: Array<string>): int {
     Modifiers.onKeyEquivalent(
       s,
       rootView,
-      [
-        Views.keyCombo("-", App.MOD_CMD),
-        Views.keyCombo("=", App.MOD_CMD),
-        Views.keyCombo("0", App.MOD_CMD),
-      ],
+      [Views.keyCombo("-", App.MOD_CMD), Views.keyCombo("=", App.MOD_CMD), Views.keyCombo("0", App.MOD_CMD)],
       (key, _mods) => {
         if (key == "-") {
           decrement()

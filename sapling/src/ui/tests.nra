@@ -5,9 +5,9 @@ import { Cell } from "std/cell"
 import * as Int from "std/int"
 import * as Maps from "std/map"
 import * as Sets from "std/set"
+import * as Test from "std/test"
 import * as Ui from "sapling/ui"
 import { Accessor, Resolve, Resource, Scope, Setter } from "sapling/ui"
-import * as Test from "std/test"
 
 function pushLog(log: Cell<Array<string>>, entry: string) uses alloc {
   Cells.update(log, (items) => {
@@ -321,7 +321,7 @@ test "disposeChildren prunes sibling scopes in one batch and postFlush waits for
   Ui.dispose(ui)
 }
 
-test "ScopeSlot replaces previous child and cleans up on parent dispose" {
+test "createSlot replaces previous child and cleans up on parent dispose" {
   const log: Cell<Array<string>> = Cells.create([])
   const ui = Ui.root((s) => {
     const slot = Ui.createSlot(s)

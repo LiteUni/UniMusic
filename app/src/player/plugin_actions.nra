@@ -1,9 +1,9 @@
+import * as I18n from "i18n"
+import * as Dialogs from "sapling/dialogs"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import { AppState } from "app/player/state"
 import { PluginInfo, SubscriptionSyncResult, VarEntry } from "app/types"
-import * as Dialogs from "sapling/dialogs"
-import * as I18n from "i18n"
 
 function showActionError(state: AppState, titleKey: string, msg: string) uses io, alloc {
   Dialogs.showAlert(
@@ -13,11 +13,7 @@ function showActionError(state: AppState, titleKey: string, msg: string) uses io
   )
 }
 
-function handlePluginsReply(
-  state: AppState,
-  res: Result<Array<PluginInfo>, string>,
-  alertOnErr: bool,
-) uses io, alloc {
+function handlePluginsReply(state: AppState, res: Result<Array<PluginInfo>, string>, alertOnErr: bool) uses io, alloc {
   match (res) {
     Ok(list) => state.plugins.setList(list)
     Err(msg) => {
@@ -28,10 +24,7 @@ function handlePluginsReply(
   }
 }
 
-function finishBusyPluginsOp(
-  state: AppState,
-  res: Result<Array<PluginInfo>, string>,
-) uses io, alloc {
+function finishBusyPluginsOp(state: AppState, res: Result<Array<PluginInfo>, string>) uses io, alloc {
   state.plugins.setBusy("")
   handlePluginsReply(state, res, true)
   if (res is Err) {
@@ -39,10 +32,7 @@ function finishBusyPluginsOp(
   }
 }
 
-function finishBusySubOp(
-  state: AppState,
-  res: Result<SubscriptionSyncResult, string>,
-) uses io, alloc {
+function finishBusySubOp(state: AppState, res: Result<SubscriptionSyncResult, string>) uses io, alloc {
   state.plugins.setBusy("")
   match (res) {
     Ok(outcome) => {
@@ -101,11 +91,7 @@ export function movePlugin(state: AppState, platform: string, newIndex: int) use
   Core.movePlugin(state.scope, platform, newIndex, (res) => handlePluginsReply(st, res, true))
 }
 
-export function setPluginVariables(
-  state: AppState,
-  platform: string,
-  vars: Array<VarEntry>,
-) uses alloc {
+export function setPluginVariables(state: AppState, platform: string, vars: Array<VarEntry>) uses alloc {
   const st = copy(state)
   Core.setPluginVariables(state.scope, platform, vars, (res) => handlePluginsReply(st, res, true))
 }

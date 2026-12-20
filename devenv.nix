@@ -4,6 +4,7 @@
   pkgs,
   ...
 }: let
+  inherit (inputs.nox.packages.${pkgs.stdenv.hostPlatform.system}) nox;
   inherit (inputs.nur-packages.packages.${pkgs.stdenv.hostPlatform.system}) narra;
 in {
   overlays = [inputs.js-toolchain-overlay.overlays.default];
@@ -43,6 +44,7 @@ in {
       clang-tools
       deadnix
       narra
+      nox
       oxfmt
       oxlint
       shellcheck
@@ -66,10 +68,22 @@ in {
     };
     rustfmt.enable = true;
     clippy.enable = true;
-    narrac-fmt = {
+    nox-fmt = {
       enable = true;
-      entry = "narrac fmt --check";
-      files = "\\.nra$";
+      entry = "nox fmt --check";
+      files = "(\\.nra|(^|/)nox\\.toml)$";
+      pass_filenames = false;
+    };
+    nox-lint = {
+      enable = true;
+      entry = "nox lint --max-warnings 0";
+      files = "(\\.nra|(^|/)(narra|nox)\\.toml)$";
+      pass_filenames = false;
+    };
+    nox-check = {
+      enable = true;
+      entry = "bash scripts/nox-check.sh";
+      files = "(\\.nra|(^|/)narra\\.toml)$";
       pass_filenames = false;
     };
   };
@@ -84,6 +98,7 @@ in {
       build-app
       bash "$DEVENV_ROOT/scripts/dmg.sh"
     '';
+    nox-check.exec = ''bash "$DEVENV_ROOT/scripts/nox-check.sh" "$@"'';
     lint-all.exec = ''bash "$DEVENV_ROOT/scripts/lint-all.sh" "$@"'';
     sync-version.exec = ''bash "$DEVENV_ROOT/scripts/sync-version.sh" "$@"'';
     test-all.exec = ''
@@ -91,6 +106,7 @@ in {
       build-core
       build-plugins
       cargo test --workspace --exclude archive-org
+      nox-check "$DEVENV_ROOT"
       CC="$DEVENV_ROOT/scripts/cc" narrac check --all-targets "$DEVENV_ROOT"
       NARRA_CHECK_LEAKS=1 CC="$DEVENV_ROOT/scripts/cc" narrac test "$DEVENV_ROOT"
     '';
@@ -117,6 +133,7 @@ in {
 
   enterTest = ''
     narrac --version
+    nox --help >/dev/null
     cc --version
     rustc --version
     cargo --version

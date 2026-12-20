@@ -1,6 +1,13 @@
 import * as Arrays from "std/array"
 import * as Str from "std/string"
 import * as I18n from "i18n"
+import * as Flow from "sapling/flow"
+import * as Ui from "sapling/ui"
+import { Accessor, Scope } from "sapling/ui"
+import { ButtonStyle } from "sapling/views"
+import * as Controls from "sapling/views/controls"
+import * as Layout from "sapling/views/layout"
+import * as Modifiers from "sapling/views/modifiers"
 import * as Library from "app/library"
 import * as LibraryActions from "app/player/library_actions"
 import * as State from "app/player/state"
@@ -12,13 +19,6 @@ import * as Sections from "app/ui/components/section_pane"
 import { SectionPane } from "app/ui/components/section_pane"
 import * as TrackList from "app/ui/components/track_list"
 import * as Overview from "app/ui/playlists/overview"
-import * as Flow from "sapling/flow"
-import * as Ui from "sapling/ui"
-import { Accessor, Scope } from "sapling/ui"
-import { ButtonStyle } from "sapling/views"
-import * as Controls from "sapling/views/controls"
-import * as Layout from "sapling/views/layout"
-import * as Modifiers from "sapling/views/modifiers"
 
 export function buildPlaylistsSection(
   ui: Scope,
@@ -49,10 +49,7 @@ export function buildPlaylistsSection(
     Some(pl) => copy(pl.tracks)
     None => []
   }))
-  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(
-    detailTracks(),
-    filterQuery(),
-  )))
+  const filteredDetailTracks = Ui.memo(ui, (): Array<Track> => (Library.filterTracks(detailTracks(), filterQuery())))
   const filteredDetailCount = Ui.memo(ui, (): int => Arrays.length(filteredDetailTracks()))
 
   const overview = Overview.buildPlaylistsOverview(
@@ -68,10 +65,7 @@ export function buildPlaylistsSection(
 
   const detailImportBtn = Controls.button(
     ui,
-    title: () => I18n.t(
-      st.tr,
-      importing() ? "playlists.detail_importing" : "playlists.detail_import_button",
-    ),
+    title: () => I18n.t(st.tr, importing() ? "playlists.detail_importing" : "playlists.detail_import_button"),
     style: ButtonStyle.Borderless,
     onClick: () => Overview.importIntoPlaylist(ui, st, activeId(), setImporting),
   )
@@ -146,21 +140,10 @@ export function buildPlaylistsSection(
     st.tr,
     Str.trim(filterQuery()) != "" ? "playlists.detail_empty_filtered" : "playlists.detail_empty",
   ))
-  const detailBody = Flow.switchView(
-    ui,
-    () => filteredDetailCount() > 0,
-    detailList.view,
-    detailEmpty,
-  )
+  const detailBody = Flow.switchView(ui, () => filteredDetailCount() > 0, detailList.view, detailEmpty)
   const detailPane = Layout.vstack(ui, spacing: 8.0, children: [detailToolbar, detailBody])
 
-  const switchedBody = Flow.switchView(
-    ui,
-    () => activePlaylist() is Some,
-    detailPane,
-    overview.view,
-    directional: true,
-  )
+  const switchedBody = Flow.switchView(ui, () => activePlaylist() is Some, detailPane, overview.view, directional: true)
 
   const detailHeight = detailList.height
   const overviewHeight = overview.scrollHeight
