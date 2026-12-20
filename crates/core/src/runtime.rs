@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use plugin_js::{FetchPool, JsHost, JsPlugin};
@@ -11,7 +10,7 @@ use crate::net::{
     MAX_PLUGIN_FETCH_BYTES, is_http_url, normalize_optional_http_url, read_bounded_local_file,
 };
 use crate::storage::{ensure_no_symlink, is_plain_filename};
-use crate::types::{Entry, PersistedPlugin, PluginKind};
+use crate::types::{PersistedPlugin, PluginKind};
 
 pub(crate) fn bytes_digest_128(bytes: &[u8]) -> u128 {
     let mut hi = 0xcbf2_9ce4_8422_2325_u64;
@@ -34,6 +33,13 @@ impl LoadedPlugin {
         match self {
             Self::Js(p) => p.meta().clone(),
             Self::Wasm(p) => p.meta(),
+        }
+    }
+
+    pub(crate) fn granted_hosts(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Js(_) => None,
+            Self::Wasm(p) => Some(p.granted_hosts()),
         }
     }
 
@@ -134,72 +140,54 @@ pub(crate) fn load_plugin_from_bytes(
     }
 }
 
-pub(crate) fn load_persisted_entry(
+pub(crate) struct LoadedEntryRuntime {
+    pub(crate) plugin: LoadedPlugin,
+    pub(crate) hosts: Option<Vec<String>>,
+    pub(crate) digest: u128,
+}
+
+pub(crate) struct EntryLoadError {
+    pub(crate) digest: Option<u128>,
+    pub(crate) message: String,
+}
+
+pub(crate) fn load_entry_runtime(
     plugins_dir: &Path,
-    mut record: PersistedPlugin,
+    kind: PluginKind,
+    file: &str,
+    vars: HashMap<String, String>,
     fetch_pool: &FetchPool,
     js_host: &JsHost,
-) -> Entry {
-    if !record.enabled {
-        return Entry {
-            record,
-            loaded: None,
-            error: None,
-            bytes_digest: None,
-        };
+) -> Result<LoadedEntryRuntime, EntryLoadError> {
+    if !is_plain_filename(file) {
+        return Err(EntryLoadError {
+            digest: None,
+            message: "invalid plugin file path".to_owned(),
+        });
     }
-    if !is_plain_filename(&record.file) {
-        return Entry {
-            record,
-            loaded: None,
-            error: Some("invalid plugin file path".to_owned()),
-            bytes_digest: None,
-        };
-    }
-    let path = plugins_dir.join(&record.file);
+    let path = plugins_dir.join(file);
     if let Err(err) = ensure_no_symlink(&path) {
-        return Entry {
-            record,
-            loaded: None,
-            error: Some(err),
-            bytes_digest: None,
-        };
+        return Err(EntryLoadError {
+            digest: None,
+            message: err,
+        });
     }
-    match read_bounded_local_file(&path, MAX_PLUGIN_FETCH_BYTES) {
-        Ok(bytes) => {
-            let digest = bytes_digest_128(&bytes);
-            match load_plugin_from_bytes(
-                record.kind,
-                &bytes,
-                record.variables.clone(),
-                fetch_pool,
-                js_host,
-            ) {
-                Ok((plugin, hosts)) => {
-                    let meta = plugin.meta();
-                    apply_meta_to_record(&mut record, &meta);
-                    record.granted_hosts = hosts;
-                    Entry {
-                        record,
-                        loaded: Some(Arc::new(plugin)),
-                        error: None,
-                        bytes_digest: Some(digest),
-                    }
-                }
-                Err(err) => Entry {
-                    record,
-                    loaded: None,
-                    error: Some(err),
-                    bytes_digest: Some(digest),
-                },
-            }
-        }
-        Err(err) => Entry {
-            record,
-            loaded: None,
-            error: Some(format!("read plugin file: {err}")),
-            bytes_digest: None,
-        },
+    let bytes =
+        read_bounded_local_file(&path, MAX_PLUGIN_FETCH_BYTES).map_err(|err| EntryLoadError {
+            digest: None,
+            message: format!("read plugin file: {err}"),
+        })?;
+    let digest = bytes_digest_128(&bytes);
+    match load_plugin_from_bytes(kind, &bytes, vars, fetch_pool, js_host) {
+        Ok((plugin, hosts)) => Ok(LoadedEntryRuntime {
+            plugin,
+            hosts,
+            digest,
+        }),
+        Err(message) => Err(EntryLoadError {
+            digest: Some(digest),
+            message,
+        }),
     }
 }
 

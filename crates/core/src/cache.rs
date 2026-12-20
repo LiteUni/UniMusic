@@ -67,6 +67,7 @@ struct PendingStream {
 }
 
 struct IngestJob {
+    clear_gen: u64,
     platform: String,
     track_id: String,
     requested_quality: String,
@@ -335,6 +336,7 @@ struct CommitSpec {
     part_path: PathBuf,
     size_bytes: u64,
     expected_stream_gen: Option<u64>,
+    expected_clear_gen: u64,
 }
 
 struct StreamGuard {
@@ -371,6 +373,7 @@ pub(crate) struct AudioCache {
     idle_cv: Condvar,
     workers: Mutex<Vec<JoinHandle<()>>>,
     stream_gen: AtomicU64,
+    clear_gen: AtomicU64,
     part_seq: AtomicU64,
     #[cfg(test)]
     test_now: AtomicU64,
@@ -434,6 +437,7 @@ impl AudioCache {
             idle_cv: Condvar::new(),
             workers: Mutex::new(Vec::new()),
             stream_gen: AtomicU64::new(0),
+            clear_gen: AtomicU64::new(0),
             part_seq: AtomicU64::new(0),
             #[cfg(test)]
             test_now: AtomicU64::new(0),
@@ -502,6 +506,14 @@ impl AudioCache {
 
     fn current_stream_gen(&self) -> u64 {
         self.stream_gen.load(Ordering::SeqCst)
+    }
+
+    fn next_clear_gen(&self) -> u64 {
+        self.clear_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn current_clear_gen(&self) -> u64 {
+        self.clear_gen.load(Ordering::SeqCst)
     }
 
     fn next_part_seq(&self) -> u64 {
@@ -719,7 +731,9 @@ impl AudioCache {
         {
             return;
         }
+        let clear_gen = self.current_clear_gen();
         guard.pending_ingests.push_back(IngestJob {
+            clear_gen,
             platform: platform.to_owned(),
             track_id: track_id.to_owned(),
             requested_quality: requested_quality.to_owned(),
@@ -732,6 +746,9 @@ impl AudioCache {
     }
 
     fn run_ingest_job(&self, job: IngestJob) {
+        if job.clear_gen != self.current_clear_gen() {
+            return;
+        }
         let Ok(meta) = fs::symlink_metadata(&job.src_path) else {
             return;
         };
@@ -763,7 +780,7 @@ impl AudioCache {
             })
             .is_ok();
         drop(part_file);
-        if !copy_ok {
+        if !copy_ok || job.clear_gen != self.current_clear_gen() {
             let _ = fs::remove_file(&part_path);
             return;
         }
@@ -776,6 +793,7 @@ impl AudioCache {
             part_path: part_path.clone(),
             size_bytes,
             expected_stream_gen: None,
+            expected_clear_gen: job.clear_gen,
         });
         let _ = fs::remove_file(part_path);
     }
@@ -832,6 +850,9 @@ impl AudioCache {
         final_path: &Path,
         to_delete: &mut Vec<String>,
     ) -> bool {
+        if self.current_clear_gen() != spec.expected_clear_gen {
+            return false;
+        }
         if let Some(expected_gen) = spec.expected_stream_gen
             && self.current_stream_gen() != expected_gen
         {
@@ -953,8 +974,10 @@ impl AudioCache {
 
     pub(crate) fn clear(&self) -> Result<CacheStatsDto, String> {
         let _ = self.next_stream_gen();
-        let (to_delete, dto) = {
+        let (to_delete, dto, is_idle) = {
             let mut guard = self.state.lock().expect("audio cache lock poisoned");
+            let _ = self.next_clear_gen();
+            guard.pending_ingests.clear();
             let entries = std::mem::take(&mut guard.manifest.entries);
             guard.exact_index.clear();
             guard.track_index.clear();
@@ -963,9 +986,13 @@ impl AudioCache {
             guard.next_expiry = u64::MAX;
             guard.mark_structural();
             let dto = guard.stats();
+            let is_idle = guard.is_idle();
             drop(guard);
-            (entries, dto)
+            (entries, dto, is_idle)
         };
+        if is_idle {
+            self.idle_cv.notify_all();
+        }
         for entry in to_delete {
             if is_plain_filename(&entry.file_name) {
                 let _ = fs::remove_file(self.files_dir.join(&entry.file_name));
@@ -1088,6 +1115,7 @@ fn cache_maint_loop(weak: &Weak<AudioCache>) {
 
 fn run_stream_job(stream_gen: u64, req: CacheRequest, stream_guard: &StreamGuard) {
     let cache = &stream_guard.cache;
+    let clear_gen = cache.current_clear_gen();
     if cache.current_stream_gen() != stream_gen {
         return;
     }
@@ -1141,6 +1169,7 @@ fn run_stream_job(stream_gen: u64, req: CacheRequest, stream_guard: &StreamGuard
         part_path: stream_guard.part_path.clone(),
         size_bytes: written,
         expected_stream_gen: Some(stream_gen),
+        expected_clear_gen: clear_gen,
     });
 }
 
@@ -1256,5 +1285,67 @@ fn cleanup_orphan_files(files_dir: &Path, entries: &[CacheEntry]) {
         if !live.contains(name) {
             let _ = fs::remove_file(item.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CacheTempDir(PathBuf);
+
+    impl Drop for CacheTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stale_clear_gen_prevents_inflight_ingest_and_commit_from_reappearing() {
+        let dir = CacheTempDir(std::env::temp_dir().join(format!(
+            "unimusic-cache-gen-{}-{}",
+            std::process::id(),
+            system_now_secs()
+        )));
+        fs::create_dir_all(&dir.0).expect("mkdir temp");
+        let cache = AudioCache::open(&dir.0);
+
+        let src_path = dir.0.join("song.flac");
+        fs::write(&src_path, b"FLAC_STALE_INGEST_BYTES").expect("write src");
+        let stale_gen = cache.current_clear_gen();
+        cache.clear().expect("clear advances clear_gen");
+        assert_ne!(cache.current_clear_gen(), stale_gen);
+
+        // 1. Stale clear_gen in run_ingest_job is ignored
+        cache.run_ingest_job(IngestJob {
+            clear_gen: stale_gen,
+            platform: "Mock".to_owned(),
+            track_id: "stale-1".to_owned(),
+            requested_quality: "flac".to_owned(),
+            actual_quality: None,
+            ext: "flac".to_owned(),
+            src_path,
+        });
+        assert_eq!(cache.stats().entry_count, 0);
+
+        // 2. Stale expected_clear_gen inside commit_part_locked refuses rename/publish
+        let part_path = cache.files_dir.join("stale.part");
+        fs::write(&part_path, b"FLAC_PART").expect("write part");
+        cache.commit_part_file(CommitSpec {
+            platform: "Mock".to_owned(),
+            track_id: "stale-2".to_owned(),
+            requested_quality: "flac".to_owned(),
+            actual_quality: None,
+            ext: "flac".to_owned(),
+            part_path: part_path.clone(),
+            size_bytes: 9,
+            expected_stream_gen: None,
+            expected_clear_gen: stale_gen,
+        });
+        let _ = fs::remove_file(&part_path);
+        assert_eq!(cache.stats().entry_count, 0);
+        assert!(cache.peek_file("Mock", "stale-2", "flac").is_none());
+
+        cache.shutdown();
     }
 }

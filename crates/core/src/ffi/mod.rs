@@ -1,3 +1,4 @@
+mod http;
 mod playback;
 mod plugins;
 
@@ -13,6 +14,9 @@ use serde::Serialize;
 
 use crate::registry::{Core, TaskPool};
 
+pub use http::{
+    uc_http_fetch_bounded, uc_http_free_bytes, uc_http_free_cstr, uc_http_preflight_media,
+};
 pub use playback::{
     uc_cache_clear, uc_cache_set_max_bytes, uc_cache_stats, uc_download_track, uc_import_playlist,
     uc_lyric, uc_media_source, uc_search, uc_top_list_detail, uc_top_lists,
@@ -55,6 +59,10 @@ pub(super) fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 pub(super) fn ffi_guard<F: FnOnce()>(f: F) {
     let _ = catch_unwind(AssertUnwindSafe(f));
+}
+
+pub(super) fn ffi_guard_or<T, F: FnOnce() -> T>(default: T, f: F) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
 }
 
 pub(super) fn post_result<T: Serialize>(handler: u64, res: &Result<T, String>) {

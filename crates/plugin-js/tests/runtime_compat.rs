@@ -468,3 +468,108 @@ module.exports = {
     let res = plugin.search("q", 1, "music").expect("codec search");
     assert_eq!(res.data[0]["title"], "10:10:2:4:true");
 }
+
+fn module_isolation_plugin_source(platform: &str, setup_js: &str, extra_field_js: &str) -> String {
+    format!(
+        r#"
+const dayjs = require("dayjs");
+const he = require("he");
+const qs = require("qs");
+{setup_js}
+module.exports = {{
+    platform: "{platform}",
+    async search(probeLocale) {{
+        if (probeLocale === "try_fr") {{
+            dayjs.locale("fr");
+        }}
+        let strictDecodeFailed = false;
+        try {{
+            he.decode("&bogus;");
+        }} catch (_err) {{
+            strictDecodeFailed = true;
+        }}
+        const inst = dayjs("2024-01-15");
+        const unixInst = dayjs.unix(1705276800);
+        return {{
+            isEnd: true,
+            data: [{{
+                id: "1",
+                title: [
+                    dayjs.locale(),
+                    inst.locale(),
+                    inst.format("MMMM"),
+                    unixInst.locale(),
+                    {extra_field_js}
+                    he.encode("<"),
+                    strictDecodeFailed,
+                    qs.stringify({{ a: "x y" }}),
+                ].join("|"),
+            }}],
+        }};
+    }},
+}};
+"#
+    )
+}
+
+#[test]
+fn isolates_dayjs_locale_and_module_options_across_plugins_and_unload() {
+    let host = JsHost::spawn(FetchPool::new(1));
+    let fr_setup = r#"
+dayjs.extend((_opt, _Dayjs, d) => {
+    d.unimusicTestMarker = "ok";
+});
+dayjs.locale("fr", {
+    name: "fr",
+    weekdays: "dimanche_lundi_mardi_mercredi_jeudi_vendredi_samedi".split("_"),
+    months: "janvier_février_mars_avril_mai_juin_juillet_août_septembre_octobre_novembre_décembre".split("_"),
+});
+he.encode.options.useNamedReferences = true;
+he.decode.options.strict = true;
+qs.formats.default = "RFC1738";
+"#;
+    let src_en_a = module_isolation_plugin_source("PluginEnA", "", "");
+    let src_fr = module_isolation_plugin_source("PluginFr", fr_setup, "dayjs.unimusicTestMarker,");
+    let src_en_c = module_isolation_plugin_source("PluginEnC", "", "");
+
+    let plugin_a = host.load(&src_en_a, &HashMap::new()).expect("load A");
+    assert_eq!(
+        plugin_a.search("init", 1, "music").expect("A before").data[0]["title"],
+        "en|en|January|en|&#x3C;|false|a=x%20y"
+    );
+
+    let plugin_b = host.load(&src_fr, &HashMap::new()).expect("load B");
+    assert_eq!(
+        plugin_b.search("fr", 1, "music").expect("B search").data[0]["title"],
+        "fr|fr|janvier|fr|ok|&lt;|true|a=x+y"
+    );
+
+    // Plugin A must stay on 'en' and default module options even when probing 'fr'
+    assert_eq!(
+        plugin_a
+            .search("try_fr", 1, "music")
+            .expect("A while B loaded")
+            .data[0]["title"],
+        "en|en|January|en|&#x3C;|false|a=x%20y"
+    );
+
+    drop(plugin_b);
+
+    let plugin_c = host
+        .load(&src_en_c, &HashMap::new())
+        .expect("load C after B unload");
+    assert_eq!(
+        plugin_c
+            .search("init", 1, "music")
+            .expect("C after unload")
+            .data[0]["title"],
+        "en|en|January|en|&#x3C;|false|a=x%20y"
+    );
+    assert_eq!(
+        plugin_a
+            .search("init", 1, "music")
+            .expect("A after unload")
+            .data[0]["title"],
+        "en|en|January|en|&#x3C;|false|a=x%20y"
+    );
+}

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, MappedRwLockReadGuard, Mutex, RwLock, RwLockReadGuard};
+use std::time::Instant;
 
 use base64::Engine as _;
 use extism::convert::MemoryHandle;
 use extism::{CurrentPlugin, EXTISM_ENV_MODULE, Function, UserData, Val, ValType};
-use plugin_http::{FetchPool, execute_batch_request};
+use plugin_http::{BatchBudget, FetchPool, execute_batch_request};
 use plugin_types::HttpBatchRequest;
 use serde::Deserialize;
 
@@ -287,12 +288,33 @@ fn validate_batch_request(req: &HttpBatchRequest) -> Result<(), extism::Error> {
     Ok(())
 }
 
+fn remaining_timeout_ms(deadline: Option<Instant>) -> Result<Option<u64>, extism::Error> {
+    let Some(dl) = deadline else {
+        return Ok(None);
+    };
+    let remaining = dl.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(extism::Error::msg("timeout exceeded"));
+    }
+    Ok(Some(
+        u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+    ))
+}
+
+fn ensure_within_deadline(deadline: Option<Instant>) -> Result<(), extism::Error> {
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Err(extism::Error::msg("timeout exceeded"));
+    }
+    Ok(())
+}
+
 fn handle_http_batch(
     plugin: &mut CurrentPlugin,
     inputs: &[Val],
     outputs: &mut [Val],
     user_data: UserData<Arc<WasmSharedState>>,
 ) -> Result<(), extism::Error> {
+    let deadline = plugin.time_remaining().map(|rem| Instant::now() + rem);
     let state = clone_user_data(&user_data)?;
     drop(user_data);
     let generation = state.generation_for(plugin.id().as_u128())?;
@@ -313,18 +335,26 @@ fn handle_http_batch(
             "http_batch exceeds maximum {MAX_HTTP_BATCH_REQUESTS} requests"
         )));
     }
-    let max_timeout_ms = plugin
-        .time_remaining()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .map(|ms| ms.max(100));
     for req in &mut reqs {
         validate_batch_request(req)?;
-        if let Some(budget_ms) = max_timeout_ms {
+        if let Some(budget_ms) = remaining_timeout_ms(deadline)? {
             req.timeout_ms = Some(req.timeout_ms.map_or(budget_ms, |t| t.min(budget_ms)));
         }
     }
+    ensure_within_deadline(deadline)?;
 
-    let resps = state.fetch_pool.execute_batch(reqs, Some(hosts));
+    let resps = state
+        .fetch_pool
+        .execute_batch_with_budget(
+            reqs,
+            Some(hosts),
+            BatchBudget {
+                deadline,
+                max_output_bytes: Some(MAX_HTTP_BATCH_OUTPUT_BYTES),
+            },
+        )
+        .map_err(extism::Error::msg)?;
+    ensure_within_deadline(deadline)?;
     let encoded = serde_json::to_vec(&resps)?;
     drop(resps);
     if encoded.len() > MAX_HTTP_BATCH_OUTPUT_BYTES {
@@ -332,6 +362,7 @@ fn handle_http_batch(
             "http_batch response exceeds maximum size",
         ));
     }
+    ensure_within_deadline(deadline)?;
     plugin.memory_set_val(&mut outputs[0], encoded)?;
     Ok(())
 }
@@ -437,6 +468,7 @@ fn handle_extism_http_request(
     outputs: &mut [Val],
     user_data: UserData<Arc<WasmSharedState>>,
 ) -> Result<(), extism::Error> {
+    let deadline = plugin.time_remaining().map(|rem| Instant::now() + rem);
     let state = clone_user_data(&user_data)?;
     drop(user_data);
 
@@ -473,9 +505,7 @@ fn handle_extism_http_request(
         ));
     };
 
-    let timeout_ms = plugin
-        .time_remaining()
-        .and_then(|d| u64::try_from(d.as_millis()).ok());
+    let timeout_ms = remaining_timeout_ms(deadline)?;
     let batch_req = HttpBatchRequest {
         method: req.method.unwrap_or_else(|| "GET".to_owned()),
         url: req.url,
@@ -493,6 +523,7 @@ fn handle_extism_http_request(
     if let Some(err) = resp.error {
         return Err(extism::Error::msg(err));
     }
+    ensure_within_deadline(deadline)?;
 
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(encoded_body.trim())

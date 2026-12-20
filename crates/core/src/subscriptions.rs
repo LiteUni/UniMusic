@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::install::InstallBatch;
+use crate::install::{InstallBatch, InstallOrigin};
 use crate::net::{
     MAX_SUBSCRIPTION_BYTES, fetch_http_bytes, fetch_http_bytes_limited, is_http_url,
     normalize_http_url,
@@ -100,10 +100,13 @@ impl Core {
     fn install_subscription_urls(
         &self,
         urls: Vec<String>,
-        subscription_url: Option<&str>,
+        subscription_url: &str,
         batch: &mut InstallBatch,
         errors: &mut Vec<String>,
     ) {
+        let origin = InstallOrigin::Subscription {
+            sub_url: subscription_url.to_owned(),
+        };
         let mut seen_urls = HashSet::with_capacity(urls.len());
         for url in urls {
             // Remote subscription manifests must only reference HTTP(S) plugin URLs, never local files
@@ -117,9 +120,9 @@ impl Core {
             if !seen_urls.insert(item_src.clone()) {
                 continue;
             }
-            if let Err(err) = fetch_http_bytes(&item_src, true).and_then(|b| {
-                batch.stage_bytes(self, &b, &item_src, subscription_url.map(str::to_owned))
-            }) {
+            if let Err(err) = fetch_http_bytes(&item_src, true)
+                .and_then(|b| batch.stage_bytes(self, &b, &item_src, origin.clone()))
+            {
                 errors.push(format!("{url}: {err}"));
             }
         }
@@ -139,7 +142,7 @@ impl Core {
         self.upsert_subscription(name, &sub_url)?;
         let mut batch = InstallBatch::default();
         let mut errors = Vec::new();
-        self.install_subscription_urls(urls, Some(&sub_url), &mut batch, &mut errors);
+        self.install_subscription_urls(urls, &sub_url, &mut batch, &mut errors);
         if let Err(err) = self.commit_install_batch(batch, &mut errors) {
             errors.push(err);
         }
@@ -209,7 +212,7 @@ impl Core {
         for sub_url in sub_urls {
             match fetch_subscription_plugin_urls(&sub_url) {
                 Ok(urls) => {
-                    self.install_subscription_urls(urls, Some(&sub_url), &mut batch, &mut errors);
+                    self.install_subscription_urls(urls, &sub_url, &mut batch, &mut errors);
                 }
                 Err(err) => errors.push(format!("{sub_url}: {err}")),
             }

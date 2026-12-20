@@ -1,9 +1,11 @@
 import * as Arrays from "std/array"
 import * as Cells from "std/cell"
 import * as Float from "std/float"
+import * as Fs from "std/fs"
 import * as Maps from "std/map"
 import * as Sets from "std/set"
 import { Set } from "std/set"
+import * as Test from "std/test"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Format from "app/format"
@@ -35,13 +37,14 @@ export function recordTrackRecent(state: AppState, track: Track) uses io, alloc 
   persistLibrary(state)
 }
 
-function applyHydratedById(state: AppState, deltaById: Map<string, Track>) uses io, alloc {
-  if (Maps.size(deltaById) == 0) {
-    return
-  }
+function mergeHydratedIntoTargets(
+  state: AppState,
+  deltaById: Map<string, Track>,
+  includeLocalTracks: bool,
+): #[bool, bool] uses io, alloc {
   let saveLib = false
   let savePl = false
-  Ui.batch(state.scope, () => {
+  if (includeLocalTracks) {
     const #[nextLocal, localChanged] = Library.mergeHydratedTracksById(
       state.library.localTracks(),
       deltaById,
@@ -49,49 +52,53 @@ function applyHydratedById(state: AppState, deltaById: Map<string, Track>) uses 
     if (localChanged) {
       state.library.setLocalTracks(nextLocal)
     }
-    const q = state.playback.queue()
-    const #[nextQueueTracks, qChanged] = Library.mergeHydratedTracksById(q.tracks, deltaById)
-    if (qChanged) {
-      state.playback.setQueue(QueueState {
-        tracks: nextQueueTracks,
-        currentIndex: q.currentIndex,
-        mode: q.mode,
-        failedCount: q.failedCount,
-      })
-      if (state.playback.currentTrack() is Some(cur)) {
-        if (cur.platform == LOCAL_PLATFORM) {
-          if (state.playback.durationSec() <= 0.0 && cur.duration > 0) {
-            state.playback.setDurationSec(Float.fromInt(cur.duration))
-          }
-          State.syncNowPlaying(state)
+  }
+  const q = state.playback.queue()
+  const #[nextQueueTracks, qChanged] = Library.mergeHydratedTracksById(q.tracks, deltaById)
+  if (qChanged) {
+    state.playback.setQueue(QueueState {
+      tracks: nextQueueTracks,
+      currentIndex: q.currentIndex,
+      mode: q.mode,
+      failedCount: q.failedCount,
+    })
+    if (state.playback.currentTrack() is Some(cur)) {
+      if (cur.platform == LOCAL_PLATFORM) {
+        if (state.playback.durationSec() <= 0.0 && cur.duration > 0) {
+          state.playback.setDurationSec(Float.fromInt(cur.duration))
         }
+        State.syncNowPlaying(state)
       }
     }
-    const #[nextFavs, favChanged] = Library.mergeHydratedTracksById(
-      state.library.favorites(),
-      deltaById,
-    )
-    if (favChanged) {
-      state.library.setFavorites(nextFavs)
-      saveLib = true
-    }
-    const #[nextRecent, recentChanged] = Library.mergeHydratedTracksById(
-      state.library.recent(),
-      deltaById,
-    )
-    if (recentChanged) {
-      state.library.setRecent(nextRecent)
-      saveLib = true
-    }
-    const #[nextPlaylists, plChanged] = Playlists.applyHydratedToPlaylists(
-      state.library.playlists(),
-      deltaById,
-    )
-    if (plChanged) {
-      state.library.setPlaylists(nextPlaylists)
-      savePl = true
-    }
-  })
+  }
+  const #[nextFavs, favChanged] = Library.mergeHydratedTracksById(
+    state.library.favorites(),
+    deltaById,
+  )
+  if (favChanged) {
+    state.library.setFavorites(nextFavs)
+    saveLib = true
+  }
+  const #[nextRecent, recentChanged] = Library.mergeHydratedTracksById(
+    state.library.recent(),
+    deltaById,
+  )
+  if (recentChanged) {
+    state.library.setRecent(nextRecent)
+    saveLib = true
+  }
+  const #[nextPlaylists, plChanged] = Playlists.applyHydratedToPlaylists(
+    state.library.playlists(),
+    deltaById,
+  )
+  if (plChanged) {
+    state.library.setPlaylists(nextPlaylists)
+    savePl = true
+  }
+  return #[saveLib, savePl]
+}
+
+function persistUpdatedCollections(state: AppState, saveLib: bool, savePl: bool) uses io, alloc {
   if (saveLib) {
     persistLibrary(state)
   }
@@ -100,11 +107,62 @@ function applyHydratedById(state: AppState, deltaById: Map<string, Track>) uses 
   }
 }
 
-function flushQueuedHydration(state: AppState) uses io, alloc {
+function applyHydratedById(state: AppState, deltaById: Map<string, Track>) uses io, alloc {
+  if (Maps.size(deltaById) == 0) {
+    return
+  }
+  let saveLib = false
+  let savePl = false
+  Ui.batch(state.scope, () => {
+    const #[sLib, sPl] = mergeHydratedIntoTargets(state, deltaById, true)
+    saveLib = sLib
+    savePl = sPl
+  })
+  persistUpdatedCollections(state, saveLib, savePl)
+}
+
+function applyLocalHydrationResult(
+  state: AppState,
+  expectedSeq: int,
+  paths: Array<string>,
+  hydrated: Array<Track>,
+) uses io, alloc {
+  if (Cells.get(state.library.localHydrateSeq) != expectedSeq) {
+    return
+  }
+  let inFlight = copy(Cells.get(state.library.hydratingLocalPaths))
+  Cells.set(state.library.hydratingLocalPaths, Map<string, bool> {})
+  for (const p of paths) {
+    const _rm = Maps.remove(mutable inFlight, p)
+  }
+  Cells.set(state.library.hydratingLocalPaths, inFlight)
+  if (Arrays.length(hydrated) == 0) {
+    return
+  }
+  let deltaById: Map<string, Track> = Map {}
+  let cached = copy(Cells.get(state.library.hydratedLocalTracks))
+  Cells.set(state.library.hydratedLocalTracks, Map<string, Track> {})
+  for (const h of hydrated) {
+    cached[h.id] = copy(h)
+    deltaById[h.id] = copy(h)
+  }
+  Cells.set(state.library.hydratedLocalTracks, cached)
+  applyHydratedById(state, deltaById)
+}
+
+function takeQueuedHydrationBatch(state: AppState, expectedSeq: int): Array<string> uses alloc {
+  if (Cells.get(state.library.localHydrateSeq) != expectedSeq) {
+    return []
+  }
   Cells.set(state.library.hydrateFlushScheduled, false)
   const paths = copy(Cells.get(state.library.queuedHydratePaths))
   const emptyQueue: Array<string> = []
   Cells.set(state.library.queuedHydratePaths, emptyQueue)
+  return paths
+}
+
+function flushQueuedHydration(state: AppState, expectedSeq: int) uses io, alloc {
+  const paths = takeQueuedHydrationBatch(state, expectedSeq)
   if (Arrays.length(paths) == 0) {
     return
   }
@@ -113,26 +171,7 @@ function flushQueuedHydration(state: AppState) uses io, alloc {
     state.scope,
     state.dataDir,
     paths,
-    (hydrated) => {
-      let inFlight = copy(Cells.get(st.library.hydratingLocalPaths))
-      Cells.set(st.library.hydratingLocalPaths, Map<string, bool> {})
-      for (const p of paths) {
-        const _rm = Maps.remove(mutable inFlight, p)
-      }
-      Cells.set(st.library.hydratingLocalPaths, inFlight)
-      if (Arrays.length(hydrated) == 0) {
-        return
-      }
-      let deltaById: Map<string, Track> = Map {}
-      let cached = copy(Cells.get(st.library.hydratedLocalTracks))
-      Cells.set(st.library.hydratedLocalTracks, Map<string, Track> {})
-      for (const h of hydrated) {
-        cached[h.id] = copy(h)
-        deltaById[h.id] = copy(h)
-      }
-      Cells.set(st.library.hydratedLocalTracks, cached)
-      applyHydratedById(st, deltaById)
-    },
+    (hydrated) => applyLocalHydrationResult(st, expectedSeq, paths, hydrated),
   )
 }
 
@@ -180,28 +219,63 @@ export function preloadLocalRange(
   Cells.set(state.library.queuedHydratePaths, queued)
   if (!Cells.get(state.library.hydrateFlushScheduled)) {
     Cells.set(state.library.hydrateFlushScheduled, true)
+    const expectedSeq = Cells.get(state.library.localHydrateSeq)
     const st = copy(state)
-    Ui.onPostFlush(state.scope, () => flushQueuedHydration(st))
+    Ui.onPostFlush(state.scope, () => flushQueuedHydration(st, expectedSeq))
   }
 }
 
-export function refreshLocalTracks(state: AppState) uses io, alloc {
+function beginLocalScan(state: AppState): int uses io, alloc {
+  const scanSeq = State.bumpRequestSeq(state.library.localHydrateSeq)
   const emptyQueue: Array<string> = []
+  Cells.set(state.library.hydratedLocalTracks, Map<string, Track> {})
   Cells.set(state.library.hydratingLocalPaths, Map<string, bool> {})
   Cells.set(state.library.queuedHydratePaths, emptyQueue)
+  Cells.set(state.library.hydrateFlushScheduled, false)
   state.library.setLocalScanning(true)
+  return scanSeq
+}
+
+function applyLocalScanResult(state: AppState, scanSeq: int, tracks: Array<Track>) uses io, alloc {
+  if (Cells.get(state.library.localHydrateSeq) != scanSeq) {
+    return
+  }
+  const postRescan = Cells.get(state.library.hydratedLocalTracks)
+  let nextCache: Map<string, Track> = Map {}
+  for (const t of tracks) {
+    if (t.platform == LOCAL_PLATFORM && t.raw != "unhydrated") {
+      nextCache[t.id] = copy(t)
+    }
+  }
+  // Keep entries hydrated after beginLocalScan while dropping any pre-rescan metadata
+  for (const #[id, h] of Maps.entries(postRescan)) {
+    nextCache[id] = copy(h)
+  }
+  Cells.set(state.library.hydratedLocalTracks, nextCache)
+  const #[nextLocal, _changed] = Library.mergeHydratedTracksById(tracks, nextCache)
+  let saveLib = false
+  let savePl = false
+  Ui.batch(state.scope, () => {
+    state.library.setLocalTracks(nextLocal)
+    state.library.setLocalScanning(false)
+    if (Maps.size(nextCache) > 0) {
+      const #[sLib, sPl] = mergeHydratedIntoTargets(state, nextCache, false)
+      saveLib = sLib
+      savePl = sPl
+    }
+  })
+  persistUpdatedCollections(state, saveLib, savePl)
+}
+
+export function refreshLocalTracks(state: AppState) uses io, alloc {
+  const scanSeq = beginLocalScan(state)
   const st = copy(state)
   const _started = Ui.replaceSlot(state.library.localScanSlot, (scanScope) => {
     Library.scanLocalTracksAsync(
       scanScope,
       st.dataDir,
       st.library.settings(),
-      (tracks) => Ui.batch(st.scope, () => {
-        const cached = Cells.get(st.library.hydratedLocalTracks)
-        const #[merged, changed] = Library.mergeHydratedTracksById(tracks, cached)
-        st.library.setLocalTracks(changed ? merged : tracks)
-        st.library.setLocalScanning(false)
-      }),
+      (tracks) => applyLocalScanResult(st, scanSeq, tracks),
     )
     return 0
   })
@@ -537,4 +611,134 @@ export function moveTrackInPlaylist(
   if (Playlists.moveTrack(mutable next, playlistId, fromIndex, toIndex)) {
     savePlaylists(state, next)
   }
+}
+
+test "rescan invalidates pre-rescan hydration cache and callbacks while propagating fresh metadata" {
+  const tmpDir = "/tmp/unimusic_test_library_actions_07"
+  const _rmBefore = Fs.removeDirAll(tmpDir)
+  const _mk = Fs.createDirAll(tmpDir)
+  const pathA = "/tmp/test_a.flac"
+  const pathB = "/tmp/test_b.flac"
+  const pathC = "/tmp/test_c.flac"
+  const oldA = Track {
+    platform: LOCAL_PLATFORM,
+    id: pathA,
+    title: "Old Title A",
+    artist: "Old Artist",
+    duration: 120,
+    raw: "",
+  }
+  const unhydratedA = Track {
+    platform: LOCAL_PLATFORM,
+    id: pathA,
+    title: "test_a",
+    artist: "未知歌手",
+    duration: 0,
+    raw: "unhydrated",
+  }
+  const freshA = Track {
+    platform: LOCAL_PLATFORM,
+    id: pathA,
+    title: "New Title A",
+    artist: "New Artist",
+    album: "New Album",
+    duration: 245,
+    raw: "",
+  }
+  const freshB = Track {
+    platform: LOCAL_PLATFORM,
+    id: pathB,
+    title: "Track B",
+    artist: "Artist B",
+    duration: 180,
+    raw: "",
+  }
+  const freshC = Track {
+    platform: LOCAL_PLATFORM,
+    id: pathC,
+    title: "Post Rescan C",
+    artist: "Artist C",
+    duration: 200,
+    raw: "",
+  }
+  const rootUi = Ui.root((s) => {
+    let initPlaylists = PlaylistsData {}
+    if (Playlists.createPlaylist(mutable initPlaylists, "Local Mix") is Some(pl)) {
+      const _added = Playlists.addTracks(mutable initPlaylists, pl.id, [copy(oldA)])
+    }
+    const state = State.createState(
+      s,
+      tmpDir,
+      AppSettings {},
+      LibraryData { favorites: [copy(oldA)], recent: [copy(oldA)] },
+      initPlaylists,
+      systemLocale: "en",
+    )
+    state.playback.setQueue(QueueState {
+      tracks: [copy(oldA)],
+      currentIndex: 0,
+      mode: state.playback.queueMode(),
+      failedCount: 0,
+    })
+
+    // Seed pre-rescan cache and in-flight state at seq 0
+    const preSeq = Cells.get(state.library.localHydrateSeq)
+    Cells.set(state.library.hydratedLocalTracks, Map { [pathA]: copy(oldA) })
+    Cells.set(state.library.hydratingLocalPaths, Map { [pathA]: true })
+    Cells.set(state.library.queuedHydratePaths, [pathA])
+    Cells.set(state.library.hydrateFlushScheduled, true)
+
+    const scanSeq = beginLocalScan(state)
+    assert(scanSeq > preSeq)
+    Test.eq(Maps.size(Cells.get(state.library.hydratedLocalTracks)), 0)
+    Test.eq(Maps.size(Cells.get(state.library.hydratingLocalPaths)), 0)
+    Test.eq(Arrays.length(Cells.get(state.library.queuedHydratePaths)), 0)
+    assert(!Cells.get(state.library.hydrateFlushScheduled))
+
+    // Stale pre-rescan batch flush and hydration callback must be ignored
+    Test.eq(Arrays.length(takeQueuedHydrationBatch(state, preSeq)), 0)
+    applyLocalHydrationResult(state, preSeq, [pathA], [copy(oldA)])
+    Test.eq(Maps.size(Cells.get(state.library.hydratedLocalTracks)), 0)
+
+    // Post-rescan hydration during scanSeq is preserved across scan completion
+    const postUnhydratedC = Track {
+      platform: LOCAL_PLATFORM,
+      id: pathC,
+      title: "test_c",
+      artist: "未知歌手",
+      raw: "unhydrated",
+    }
+    applyLocalHydrationResult(state, scanSeq, [pathC], [copy(freshC)])
+
+    // Scan returns modified pathA as unhydrated, unchanged pathB already hydrated, and pathC still unhydrated
+    applyLocalScanResult(state, scanSeq, [copy(unhydratedA), copy(freshB), copy(postUnhydratedC)])
+    assert(!state.library.localScanning())
+    const scanned = state.library.localTracks()
+    Test.eq(Arrays.length(scanned), 3)
+    Test.eq(scanned[0].raw, "unhydrated")
+    Test.eq(scanned[0].title, "test_a")
+    Test.eq(scanned[1].title, "Track B")
+    Test.eq(scanned[2].title, "Post Rescan C")
+    Test.eq(scanned[2].raw, "")
+    const cachedAfterScan = Cells.get(state.library.hydratedLocalTracks)
+    assert(cachedAfterScan[pathA] is None)
+    assert(cachedAfterScan[pathB] is Some)
+    assert(cachedAfterScan[pathC] is Some)
+
+    // Stale scan generation is ignored
+    applyLocalScanResult(state, preSeq, [copy(oldA)])
+    Test.eq(Arrays.length(state.library.localTracks()), 3)
+
+    // Re-hydrating modified pathA propagates fresh metadata across localTracks, queue, favorites, recent, and playlists
+    applyLocalHydrationResult(state, scanSeq, [pathA], [copy(freshA)])
+    Test.eq(state.library.localTracks()[0].title, "New Title A")
+    Test.eq(state.library.localTracks()[0].duration, 245)
+    Test.eq(state.playback.queue().tracks[0].title, "New Title A")
+    Test.eq(state.library.favorites()[0].title, "New Title A")
+    Test.eq(state.library.recent()[0].title, "New Title A")
+    Test.eq(state.library.playlists().playlists[0].tracks[0].title, "New Title A")
+    Test.eq(state.playback.durationSec(), 245.0)
+  })
+  Ui.dispose(rootUi)
+  const _rmAfter = Fs.removeDirAll(tmpDir)
 }

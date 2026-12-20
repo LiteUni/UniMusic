@@ -270,8 +270,10 @@ static void FlushIndexPersist(void) {
   NSData *idxData = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
   BOOL wrote = (idxData != nil) && [idxData writeToFile:pathCopy atomically:YES];
   dispatch_sync(CacheIndexQueue(), ^{
-    if (wrote && gIndexRevision == snapRev && [gIndexPath isEqualToString:pathCopy]) {
-      gIndexDirty = NO;
+    if (gIndexRevision == snapRev && [gIndexPath isEqualToString:pathCopy]) {
+      if (wrote) {
+        gIndexDirty = NO;
+      }
     } else if (gIndexDirty && !gPersistScheduled) {
       ScheduleCoalescedPersistLocked();
     }

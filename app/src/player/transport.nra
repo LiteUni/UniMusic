@@ -3,6 +3,7 @@ import * as Cells from "std/cell"
 import * as Float from "std/float"
 import * as Fs from "std/fs"
 import * as Random from "std/random"
+import * as Test from "std/test"
 import * as Core from "app/core"
 import * as Errors from "app/errors"
 import * as Library from "app/library"
@@ -14,7 +15,7 @@ import { QueueState } from "app/player/queue"
 import * as State from "app/player/state"
 import { AppState } from "app/player/state"
 import * as Quality from "app/quality"
-import { LOCAL_PLATFORM, PlayMode, Track } from "app/types"
+import { AppSettings, LOCAL_PLATFORM, LibraryData, PlayMode, PlaylistsData, Track } from "app/types"
 import * as Urls from "app/urls"
 import * as Ui from "sapling/ui"
 import * as I18n from "i18n"
@@ -24,14 +25,22 @@ function nextRandomSeed(): int uses io {
   return match (Random.nextInt(mutable rng, 0, 1000000)) { Some(n) => n, None => 1 }
 }
 
+function stopAndInvalidateRequests(state: AppState): int uses io, alloc {
+  const seq = State.bumpRequestSeq(state.playback.requestSeq)
+  Ui.resetSlot(state.playback.fallbackSearchSlot)
+  Ui.resetSlot(state.playback.lyricSlot)
+  Native.playerStop()
+  return seq
+}
+
 function stopAfterFailure(
   state: AppState,
   nextQueue: QueueState,
   resetPosition: bool,
   notice: string,
 ) uses io, alloc {
+  const _seq = stopAndInvalidateRequests(state)
   state.playback.setQueue(nextQueue)
-  Native.playerStop()
   state.playback.setPlaying(false)
   if (resetPosition) {
     state.playback.setPositionSec(0.0)
@@ -95,6 +104,7 @@ function playAtIndex(
   if (index < 0 || index >= total) {
     return
   }
+  const mySeq = stopAndInvalidateRequests(state)
   let curIdx = index
   let failedCount = resetFailed ? 0 : q.failedCount
   let skippedTitle = prevSkippedTitle
@@ -133,8 +143,6 @@ function playAtIndex(
   Cells.set(state.playback.pendingSeekSec, None)
   Cells.set(state.playback.pendingStartPaused, false)
   Cells.set(state.playback.fallbackAttempted, false)
-  Ui.resetSlot(state.playback.fallbackSearchSlot)
-  Ui.resetSlot(state.playback.lyricSlot)
   state.playback.setTempQualityOverride(None)
   state.playback.setFallbackPlatform("")
   state.playback.setActiveQuality("")
@@ -164,8 +172,6 @@ function playAtIndex(
     )
   }
 
-  const mySeq = State.bumpRequestSeq(state.playback.requestSeq)
-
   if (track.platform == LOCAL_PLATFORM) {
     // Sentinel token matched by Quality.shortQualityLabel
     state.playback.setActiveQuality("本地")
@@ -177,7 +183,6 @@ function playAtIndex(
     return
   }
 
-  Native.playerStop()
   Fallback.loadLyricsForTrack(state, copy(track), mySeq)
 
   const stMedia = copy(state)
@@ -382,10 +387,7 @@ export function moveInQueue(state: AppState, fromIndex: int, toIndex: int) uses 
 }
 
 export function clearQueue(state: AppState) uses io, alloc {
-  const _seq = State.bumpRequestSeq(state.playback.requestSeq)
-  Ui.resetSlot(state.playback.fallbackSearchSlot)
-  Ui.resetSlot(state.playback.lyricSlot)
-  Native.playerStop()
+  const _seq = stopAndInvalidateRequests(state)
   state.playback.setPlaying(false)
   state.playback.setPositionSec(0.0)
   state.playback.setDurationSec(0.0)
@@ -445,7 +447,7 @@ export function next(state: AppState, userInitiated: bool) uses io, alloc {
   if (Queue.nextIndex(state.playback.queue(), seed, userInitiated) is Some(idx)) {
     playAtIndex(state, idx, userInitiated)
   } else {
-    Native.playerStop()
+    const _seq = stopAndInvalidateRequests(state)
     state.playback.setPlaying(false)
     state.playback.setPositionSec(0.0)
     State.syncNowPlaying(state)
@@ -574,4 +576,66 @@ export function setTempQuality(state: AppState, qualityOpt: Option<string>) uses
       }
     },
   )
+}
+
+test "stale online callback is ignored after missing local track stopAfterFailure and seq is reused across skips" {
+  const tmpDir = "/tmp/unimusic_test_transport_05"
+  const _rmBefore = Fs.removeDirAll(tmpDir)
+  const _mk = Fs.createDirAll(tmpDir)
+  const rootUi = Ui.root((s) => {
+    const state = State.createState(
+      s,
+      tmpDir,
+      AppSettings { statusBarLyrics: false, defaultQuality: "flac" },
+      LibraryData { favorites: [], recent: [] },
+      PlaylistsData {},
+      systemLocale: "en",
+    )
+    const onlineA = Track { platform: "wy", id: "a1", title: "Online A", artist: "Artist" }
+    const missingLocalB = Track {
+      platform: LOCAL_PLATFORM,
+      id: "/nonexistent_unimusic_missing_b.flac",
+      title: "Missing B",
+      artist: "Artist",
+    }
+    const onlineD = Track { platform: "wy", id: "d1", title: "Online D", artist: "Artist" }
+
+    // Start online A, then switch to missing local B which stops on failure
+    playTrack(state, copy(onlineA), [copy(onlineA)])
+    const handlerA = Cells.get(s.runtime.nextHandlerId) - 1
+    assert(state.playback.isPlaying())
+    const seqAfterA = Cells.get(state.playback.requestSeq)
+
+    playTrack(state, copy(missingLocalB), [copy(missingLocalB)])
+    assert(!state.playback.isPlaying())
+    assert(Cells.get(state.playback.requestSeq) > seqAfterA)
+
+    const cachedMediaA = `{"ok":{"url":"${tmpDir}/audio-cache/a.mp3","headers":{},"userAgent":null,"quality":"320k"}}`
+    Ui.dispatchHandler(s, handlerA, cachedMediaA)
+    assert(!state.playback.isPlaying())
+    Test.eq(state.playback.activeQuality(), "")
+
+    // Skipping missingLocalB to onlineD reuses the single sequence bumped at entry
+    playTrackAt(state, [copy(missingLocalB), copy(onlineD)], 0)
+    const handlerD = Cells.get(s.runtime.nextHandlerId) - 1
+    assert(state.playback.isPlaying())
+    Test.eq(state.playback.currentQueueIndex(), 1)
+    const cachedMediaD = `{"ok":{"url":"${tmpDir}/audio-cache/d.mp3","headers":{},"userAgent":null,"quality":"320k"}}`
+    Ui.dispatchHandler(s, handlerD, cachedMediaD)
+    Test.eq(state.playback.activeQuality(), "320k")
+
+    // Direct stopAfterFailure via handleTrackFailure invalidates in-flight setTempQuality
+    setTempQuality(state, Some("128k"))
+    const handlerQ = Cells.get(s.runtime.nextHandlerId) - 1
+    handleTrackFailure(state, false, "stream failed")
+    assert(!state.playback.isPlaying())
+    const cachedMediaQ = `{"ok":{"url":"${tmpDir}/audio-cache/d_128.mp3","headers":{},"userAgent":null,"quality":"128k"}}`
+    Ui.dispatchHandler(s, handlerQ, cachedMediaQ)
+    Test.eq(state.playback.activeQuality(), "320k")
+    assert(state.playback.tempQualityOverride() is None)
+
+    clearQueue(state)
+  })
+  Ui.dispose(rootUi)
+  const _rmAfter = Fs.removeDirAll(tmpDir)
 }

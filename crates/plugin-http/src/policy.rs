@@ -9,7 +9,8 @@ pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
-pub(crate) const fn default_allow_literal_loopback() -> bool {
+#[must_use]
+pub const fn default_allow_literal_loopback() -> bool {
     // Debug test builds run local tiny_http mocks on literal 127.0.0.1 / [::1]; release builds deny loopback
     cfg!(debug_assertions)
 }
@@ -179,7 +180,7 @@ pub(crate) fn check_url_allowed_with_loopback(
     Ok(parsed)
 }
 
-pub(crate) fn validate_http_url(
+pub(crate) fn validate_http_url_with_hosts(
     raw_url: &str,
     allowed_hosts: Option<&[String]>,
     allow_literal_loopback: bool,
@@ -193,6 +194,15 @@ pub(crate) fn validate_http_url(
         validate_url_target(&parsed, allow_literal_loopback)?;
         Ok(parsed)
     }
+}
+
+/// # Errors
+///
+/// Returns an error if `raw_url` fails parsing, uses a non-HTTP(S) scheme, or targets a blocked IP/host
+pub fn validate_http_url(raw_url: &str, allow_literal_loopback: bool) -> Result<(), String> {
+    validate_http_url_with_hosts(raw_url, None, allow_literal_loopback)
+        .map(|_| ())
+        .map_err(|(msg, _)| msg)
 }
 
 pub(crate) fn origin_key(url: &Url) -> (&str, Option<&str>, Option<u16>) {

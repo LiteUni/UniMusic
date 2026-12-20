@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::hint::likely;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use plugin_http::RequestCancelHandle;
+use plugin_http::{PreflightResult, RequestCancelHandle};
 use plugin_types::MediaSourceResponse;
 
 pub(crate) const MAX_PLUGIN_FETCH_BYTES: u64 = 32 * 1024 * 1024;
@@ -99,32 +100,11 @@ fn looks_like_html(bytes: &[u8]) -> bool {
         || starts_with_ignore_ascii_case(tail, b"<html")
 }
 
-pub(crate) fn fetch_http_bytes_limited(
-    raw_url: &str,
-    bust_cache: bool,
+fn read_bounded_response_bytes(
+    mut resp: ureq::http::Response<ureq::Body>,
+    url: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let trimmed = raw_url.trim();
-    if !is_http_url(trimmed) {
-        return Err(format!("invalid HTTP URL: {trimmed}"));
-    }
-    let url = normalize_http_url(trimmed);
-    let fetch_url = if bust_cache {
-        with_cache_buster(&url)
-    } else {
-        url.clone()
-    };
-    let (mut resp, _) = plugin_http::open_safe_get(
-        &fetch_url,
-        &[
-            ("User-Agent", USER_AGENT_VALUE),
-            ("Cache-Control", "no-cache"),
-        ],
-        Duration::from_secs(30),
-        cfg!(test),
-    )
-    .map_err(|e| format!("download {url}: {e}"))?;
-
     let declared_len = resp
         .headers()
         .get("content-length")
@@ -148,10 +128,107 @@ pub(crate) fn fetch_http_bytes_limited(
     if bytes.len() as u64 > max_bytes {
         return Err(format!("response {url} exceeds maximum {max_bytes} bytes"));
     }
+    Ok(bytes)
+}
+
+pub(crate) fn fetch_http_bytes_limited(
+    raw_url: &str,
+    bust_cache: bool,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let trimmed = raw_url.trim();
+    if !is_http_url(trimmed) {
+        return Err(format!("invalid HTTP URL: {trimmed}"));
+    }
+    let url = normalize_http_url(trimmed);
+    let fetch_url = if bust_cache {
+        with_cache_buster(&url)
+    } else {
+        url.clone()
+    };
+    let (resp, _) = plugin_http::open_safe_get(
+        &fetch_url,
+        &[
+            ("User-Agent", USER_AGENT_VALUE),
+            ("Cache-Control", "no-cache"),
+        ],
+        Duration::from_secs(30),
+        plugin_http::default_allow_literal_loopback(),
+    )
+    .map_err(|e| format!("download {url}: {e}"))?;
+
+    let bytes = read_bounded_response_bytes(resp, &url, max_bytes)?;
     if looks_like_html(&bytes) {
         return Err("目标地址返回了 HTML 网页而非插件或订阅源码".to_owned());
     }
     Ok(bytes)
+}
+
+pub(crate) fn fetch_public_http_bytes_bounded(
+    raw_url: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let trimmed = raw_url.trim();
+    if !is_http_url(trimmed) || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return Err("invalid HTTP URL".to_owned());
+    }
+    let url = normalize_http_url(trimmed);
+    let (resp, _) = plugin_http::open_safe_get(
+        &url,
+        &[("User-Agent", USER_AGENT_VALUE)],
+        Duration::from_secs(30),
+        plugin_http::default_allow_literal_loopback(),
+    )?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("http status: {status}"));
+    }
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    read_bounded_response_bytes(resp, &url, limit)
+}
+
+fn has_crlf_or_nul(s: &str) -> bool {
+    s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+pub(crate) fn preflight_media_url(
+    raw_url: &str,
+    headers_json: &str,
+    user_agent: &str,
+) -> Result<PreflightResult, String> {
+    let trimmed = raw_url.trim();
+    if !is_http_url(trimmed) || trimmed.bytes().any(|b| b.is_ascii_control()) {
+        return Err("Invalid media URL".to_owned());
+    }
+    let mut header_map: HashMap<String, String> = if headers_json.trim().is_empty() {
+        HashMap::new()
+    } else {
+        serde_json::from_str(headers_json).map_err(|e| format!("invalid headers JSON: {e}"))?
+    };
+    for (k, v) in &header_map {
+        if k.trim().is_empty() || k.bytes().any(|b| b.is_ascii_control()) || has_crlf_or_nul(v) {
+            return Err(format!("invalid HTTP header: {k}"));
+        }
+    }
+    let ua = user_agent.trim();
+    if !ua.is_empty() {
+        if has_crlf_or_nul(ua) {
+            return Err("invalid User-Agent header".to_owned());
+        }
+        header_map.retain(|k, _| !k.eq_ignore_ascii_case("user-agent"));
+        header_map.insert("User-Agent".to_owned(), ua.to_owned());
+    }
+    let pairs: Vec<(&str, &str)> = header_map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let norm = normalize_http_url(trimmed);
+    plugin_http::preflight_safe_get(
+        &norm,
+        &pairs,
+        Duration::from_secs(15),
+        plugin_http::default_allow_literal_loopback(),
+    )
 }
 
 pub(crate) fn fetch_http_bytes(raw_url: &str, bust_cache: bool) -> Result<Vec<u8>, String> {
@@ -255,15 +332,16 @@ fn open_media_stream_with(
         header_pairs.push(("User-Agent", USER_AGENT_VALUE));
     }
 
+    let allow_loopback = plugin_http::default_allow_literal_loopback();
     let timeout = Duration::from_secs(120);
     let res = cancel.map_or_else(
-        || plugin_http::open_safe_get(&dl_url, &header_pairs, timeout, cfg!(test)),
+        || plugin_http::open_safe_get(&dl_url, &header_pairs, timeout, allow_loopback),
         |handle| {
             plugin_http::open_safe_get_cancellable(
                 &dl_url,
                 &header_pairs,
                 timeout,
-                cfg!(test),
+                allow_loopback,
                 handle,
             )
         },

@@ -8,8 +8,12 @@ mod pool;
 mod tests;
 
 pub use client::{
-    RequestCancelHandle, default_tls_config, execute_batch_request, open_safe_get,
-    open_safe_get_cancellable,
+    PreflightResult, RequestCancelHandle, default_tls_config, execute_batch_request, open_safe_get,
+    open_safe_get_cancellable, preflight_safe_get,
 };
-pub use policy::{check_url_allowed, is_loopback_url_str};
-pub use pool::{FetchPool, FetchReply, FetchRequest, FetchResponse, global_fetch_pool};
+pub use policy::{
+    check_url_allowed, default_allow_literal_loopback, is_loopback_url_str, validate_http_url,
+};
+pub use pool::{
+    BatchBudget, FetchPool, FetchReply, FetchRequest, FetchResponse, global_fetch_pool,
+};

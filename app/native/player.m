@@ -7,12 +7,24 @@
 #include <fcntl.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #import "sapling_bridge.h"
+
+// NOLINTBEGIN(google-objc-function-naming)
+extern bool uc_http_fetch_bounded(const char *url, size_t max_bytes, uint8_t **out_ptr,
+                                  size_t *out_len);
+extern void uc_http_free_bytes(uint8_t *ptr, size_t len);
+extern char *uc_http_preflight_media(const char *url, const char *headers_json,
+                                     const char *user_agent);
+extern void uc_http_free_cstr(char *ptr);
+// NOLINTEND(google-objc-function-naming)
 
 static const void *const kItemStatusContext = (const void *)&kItemStatusContext;
 static const double kMaxValidSeconds = 86400.0 * 365.0;
@@ -41,7 +53,7 @@ static double ValidSeconds(CMTime time) {
 }
 
 static BOOL IsHTTPURL(NSURL *url) {
-  if (url == nil || url.host.length == 0) {
+  if (url == nil || url.host.length == 0 || url.user != nil || url.password != nil) {
     return NO;
   }
   NSString *scheme = url.scheme.lowercaseString;
@@ -130,121 +142,6 @@ static NSImage *DecodeArtworkFile(NSString *path) {
   return img;
 }
 
-@interface UniArtworkDownloadEntry : NSObject
-@property(nonatomic, strong) NSMutableData *buffer;
-@property(nonatomic, copy) void (^completion)(NSData *data);
-@end
-
-@implementation UniArtworkDownloadEntry
-@end
-
-@interface UniArtworkSession : NSObject <NSURLSessionDataDelegate>
-@property(nonatomic, strong) NSURLSession *session;
-@property(nonatomic, strong) NSOperationQueue *delegateQueue;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UniArtworkDownloadEntry *> *entries;
-+ (instancetype)shared;
-- (NSURLSessionDataTask *)fetchURL:(NSURL *)url completion:(void (^)(NSData *data))completion;
-@end
-
-@implementation UniArtworkSession
-+ (instancetype)shared {
-  static UniArtworkSession *instance = nil;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    instance = [[UniArtworkSession alloc] init];
-  });
-  return instance;
-}
-
-- (instancetype)init {
-  self = [super init];
-  if (self != nil) {
-    _delegateQueue = [[NSOperationQueue alloc] init];
-    _delegateQueue.maxConcurrentOperationCount = 1;
-    _entries = [[NSMutableDictionary alloc] init];
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
-    cfg.timeoutIntervalForRequest = 15.0;
-    cfg.timeoutIntervalForResource = 30.0;
-    cfg.HTTPMaximumConnectionsPerHost = 4;
-    _session = [NSURLSession sessionWithConfiguration:cfg
-                                             delegate:self
-                                        delegateQueue:_delegateQueue];
-  }
-  return self;
-}
-
-- (NSURLSessionDataTask *)fetchURL:(NSURL *)url completion:(void (^)(NSData *data))completion {
-  if (!IsHTTPURL(url)) {
-    return nil;
-  }
-  NSURLSessionDataTask *task = [self.session dataTaskWithURL:url];
-  NSNumber *key = @(task.taskIdentifier);
-  UniArtworkDownloadEntry *entry = [[UniArtworkDownloadEntry alloc] init];
-  entry.completion = completion;
-  [self.delegateQueue addOperationWithBlock:^{
-    self.entries[key] = entry;
-    [task resume];
-  }];
-  return task;
-}
-
-- (void)URLSession:(NSURLSession *)session
-              dataTask:(NSURLSessionDataTask *)dataTask
-    didReceiveResponse:(NSURLResponse *)response
-     completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
-  (void)session;
-  UniArtworkDownloadEntry *entry = self.entries[@(dataTask.taskIdentifier)];
-  if (entry == nil || ![response isKindOfClass:[NSHTTPURLResponse class]]) {
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-  NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
-  if (http.statusCode < 200 || http.statusCode >= 300 ||
-      response.expectedContentLength > (int64_t)kMaxArtworkBytes) {
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-  NSUInteger cap =
-      response.expectedContentLength > 0 ? (NSUInteger)response.expectedContentLength : 0;
-  entry.buffer = [NSMutableData dataWithCapacity:cap];
-  completionHandler(NSURLSessionResponseAllow);
-}
-
-- (void)URLSession:(NSURLSession *)session
-          dataTask:(NSURLSessionDataTask *)dataTask
-    didReceiveData:(NSData *)data {
-  (void)session;
-  UniArtworkDownloadEntry *entry = self.entries[@(dataTask.taskIdentifier)];
-  if (entry == nil || entry.buffer == nil) {
-    return;
-  }
-  if (data.length > kMaxArtworkBytes - entry.buffer.length) {
-    entry.buffer = nil;
-    [dataTask cancel];
-    return;
-  }
-  [entry.buffer appendData:data];
-}
-
-- (void)URLSession:(NSURLSession *)session
-                    task:(NSURLSessionTask *)task
-    didCompleteWithError:(NSError *)error {
-  (void)session;
-  NSNumber *key = @(task.taskIdentifier);
-  UniArtworkDownloadEntry *entry = self.entries[key];
-  [self.entries removeObjectForKey:key];
-  if (entry == nil || error != nil || entry.buffer.length == 0 || entry.completion == nil) {
-    return;
-  }
-  NSData *data = entry.buffer;
-  entry.buffer = nil;
-  void (^completion)(NSData *) = entry.completion;
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    completion(data);
-  });
-}
-@end
-
 @interface UniPlayerController : NSObject {
  @public
   _Atomic uint64_t _artworkGen;
@@ -257,7 +154,7 @@ static NSImage *DecodeArtworkFile(NSString *path) {
 @property(nonatomic, assign) BOOL remoteInstalled;
 @property(nonatomic, copy) NSString *artworkURL;
 @property(nonatomic, strong) MPMediaItemArtwork *artworkObj;
-@property(nonatomic, strong) NSURLSessionDataTask *activeArtTask;
+@property(nonatomic, strong) id activeArtTask;
 @property(nonatomic, assign) float volume;
 @property(nonatomic, assign) int64_t lastTickPosMs;
 @property(nonatomic, assign) int64_t lastTickDurMs;
@@ -289,7 +186,7 @@ static NSImage *DecodeArtworkFile(NSString *path) {
 }
 
 - (void)dealloc {
-  [_activeArtTask cancel];
+  SPLCancelControlledHTTPTask(_activeArtTask);
   _activeArtTask = nil;
   [self detachCurrentItem];
   if (_player != nil && _timeObserver != nil) {
@@ -343,6 +240,12 @@ static NSImage *DecodeArtworkFile(NSString *path) {
   NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
   [center removeObserver:self name:AVPlayerItemDidPlayToEndTimeNotification object:oldItem];
   [center removeObserver:self name:AVPlayerItemFailedToPlayToEndTimeNotification object:oldItem];
+}
+
+- (void)stopPlayback {
+  [self.player pause];
+  [self detachCurrentItem];
+  [self.player replaceCurrentItemWithPlayerItem:nil];
 }
 
 - (void)handleStatusForItem:(AVPlayerItem *)item gen:(uint64_t)gen {
@@ -534,6 +437,7 @@ static NSImage *DecodeArtworkFile(NSString *path) {
                                         (void)sz;
                                         return image;
                                       }];
+  self.activeArtTask = nil;
   self.artworkObj = loaded;
   NSMutableDictionary *cur = [[MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo mutableCopy];
   if (cur != nil) {
@@ -630,40 +534,61 @@ static void ApplyNowPlayingDict(NSString *title, NSString *artist, NSString *alb
       playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
 }
 
-void UNIPlayerSetup(uint64_t handler) { [[UniPlayerController shared] setupWithHandler:handler]; }
-
-void UNIPlayerPlayURL(const char *url, const char *headersJson, const char *userAgent) {
-  UniPlayerController *ctrl = [UniPlayerController shared];
-  NSString *urlStr = SafeUTF8String(url);
-  NSURL *nsurl = ParseMediaURL(urlStr);
-  if (nsurl == nil) {
-    [ctrl postJSON:@{@"kind" : @"failed", @"message" : @"Invalid media URL"}];
-    return;
+static BOOL ParsePreflightResult(char *rawResult, NSURL **outURL,
+                                 NSDictionary<NSString *, NSString *> **outHeaders,
+                                 NSString **outError) {
+  if (rawResult == NULL) {
+    *outError = @"Media preflight failed";
+    return NO;
   }
-
+  NSData *data = [NSData dataWithBytes:rawResult length:strlen(rawResult)];
+  uc_http_free_cstr(rawResult);
+  id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![parsed isKindOfClass:[NSDictionary class]]) {
+    *outError = @"Media preflight failed";
+    return NO;
+  }
+  NSDictionary *dict = (NSDictionary *)parsed;
+  id okObj = dict[@"ok"];
+  if (![okObj isKindOfClass:[NSNumber class]] || !((NSNumber *)okObj).boolValue) {
+    id errObj = dict[@"error"];
+    *outError = ([errObj isKindOfClass:[NSString class]] && ((NSString *)errObj).length > 0)
+                    ? (NSString *)errObj
+                    : @"Media request blocked";
+    return NO;
+  }
+  id finalUrlObj = dict[@"url"];
+  if (![finalUrlObj isKindOfClass:[NSString class]]) {
+    *outError = @"Invalid preflight media URL";
+    return NO;
+  }
+  NSURL *finalURL = [NSURL URLWithString:(NSString *)finalUrlObj];
+  if (!IsHTTPURL(finalURL) || finalURL.isFileURL) {
+    *outError = @"Invalid preflight media URL";
+    return NO;
+  }
   NSMutableDictionary<NSString *, NSString *> *headers = [[NSMutableDictionary alloc] init];
-  if (headersJson != NULL && headersJson[0] != '\0') {
-    NSData *data = [SafeUTF8String(headersJson) dataUsingEncoding:NSUTF8StringEncoding];
-    if (data != nil) {
-      id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-      if ([parsed isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *dict = (NSDictionary *)parsed;
-        for (id key in dict) {
-          id val = dict[key];
-          if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSString class]]) {
-            headers[(NSString *)key] = (NSString *)val;
-          }
-        }
+  id hdrsObj = dict[@"headers"];
+  if ([hdrsObj isKindOfClass:[NSDictionary class]]) {
+    NSDictionary *hdrDict = (NSDictionary *)hdrsObj;
+    for (id key in hdrDict) {
+      id val = hdrDict[key];
+      if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSString class]]) {
+        headers[(NSString *)key] = (NSString *)val;
       }
     }
   }
-  if (userAgent != NULL && userAgent[0] != '\0') {
-    headers[@"User-Agent"] = SafeUTF8String(userAgent);
-  }
+  *outURL = finalURL;
+  *outHeaders = headers;
+  return YES;
+}
 
-  NSDictionary *opts =
-      (!nsurl.isFileURL && headers.count > 0) ? @{@"AVURLAssetHTTPHeaderFieldsKey" : headers} : nil;
-  AVURLAsset *asset = [AVURLAsset URLAssetWithURL:nsurl options:opts];
+static void AttachAndPlayAsset(UniPlayerController *ctrl, NSURL *assetURL,
+                               NSDictionary<NSString *, NSString *> *headers) {
+  NSDictionary *opts = (!assetURL.isFileURL && headers.count > 0)
+                           ? @{@"AVURLAssetHTTPHeaderFieldsKey" : headers}
+                           : nil;
+  AVURLAsset *asset = [AVURLAsset URLAssetWithURL:assetURL options:opts];
   AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
 
   [ctrl detachCurrentItem];
@@ -687,6 +612,61 @@ void UNIPlayerPlayURL(const char *url, const char *headersJson, const char *user
   [ctrl.player play];
 }
 
+void UNIPlayerSetup(uint64_t handler) {
+  SPLSetControlledHTTPFetcher(uc_http_fetch_bounded, uc_http_free_bytes);
+  [[UniPlayerController shared] setupWithHandler:handler];
+}
+
+void UNIPlayerPlayURL(const char *url, const char *headersJson, const char *userAgent) {
+  UniPlayerController *ctrl = [UniPlayerController shared];
+  NSString *urlStr = SafeUTF8String(url);
+  NSURL *nsurl = ParseMediaURL(urlStr);
+  if (nsurl == nil) {
+    [ctrl stopPlayback];
+    [ctrl postJSON:@{@"kind" : @"failed", @"message" : @"Invalid media URL"}];
+    return;
+  }
+
+  if (nsurl.isFileURL) {
+    AttachAndPlayAsset(ctrl, nsurl, nil);
+    return;
+  }
+
+  [ctrl stopPlayback];
+  uint64_t gen = [ctrl currentPlaybackGen];
+
+  NSString *urlCopy = [nsurl.absoluteString copy];
+  NSString *headersCopy = SafeUTF8String(headersJson);
+  NSString *uaCopy = SafeUTF8String(userAgent);
+
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @autoreleasepool {
+      if ([ctrl currentPlaybackGen] != gen) {
+        return;
+      }
+      char *rawResult = uc_http_preflight_media(
+          urlCopy.UTF8String, headersCopy.length > 0 ? headersCopy.UTF8String : NULL,
+          uaCopy.length > 0 ? uaCopy.UTF8String : NULL);
+      NSURL *finalURL = nil;
+      NSDictionary<NSString *, NSString *> *sanitizedHeaders = nil;
+      NSString *errMsg = nil;
+      BOOL ok = ParsePreflightResult(rawResult, &finalURL, &sanitizedHeaders, &errMsg);
+
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if ([ctrl currentPlaybackGen] != gen) {
+          return;
+        }
+        if (!ok || finalURL == nil) {
+          NSString *msg = errMsg.length > 0 ? errMsg : @"Media request blocked";
+          [ctrl postJSON:@{@"kind" : @"failed", @"message" : msg}];
+          return;
+        }
+        AttachAndPlayAsset(ctrl, finalURL, sanitizedHeaders);
+      });
+    }
+  });
+}
+
 void UNIPlayerSetPaused(bool paused) {
   UniPlayerController *ctrl = [UniPlayerController shared];
   if (paused) {
@@ -696,12 +676,7 @@ void UNIPlayerSetPaused(bool paused) {
   }
 }
 
-void UNIPlayerStop(void) {
-  UniPlayerController *ctrl = [UniPlayerController shared];
-  [ctrl.player pause];
-  [ctrl detachCurrentItem];
-  [ctrl.player replaceCurrentItemWithPlayerItem:nil];
-}
+void UNIPlayerStop(void) { [[UniPlayerController shared] stopPlayback]; }
 
 void UNIPlayerSeek(double seconds) { [[UniPlayerController shared] requestSeek:seconds]; }
 
@@ -740,7 +715,7 @@ void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *a
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     center.nowPlayingInfo = nil;
     center.playbackState = MPNowPlayingPlaybackStateStopped;
-    [ctrl.activeArtTask cancel];
+    SPLCancelControlledHTTPTask(ctrl.activeArtTask);
     ctrl.activeArtTask = nil;
     ctrl.artworkURL = nil;
     ctrl.artworkObj = nil;
@@ -753,7 +728,7 @@ void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *a
   ApplyNowPlayingDict(titleStr, artistStr, albumStr, duration, elapsed, playing ? YES : NO, art);
 
   if (artURL.length == 0) {
-    [ctrl.activeArtTask cancel];
+    SPLCancelControlledHTTPTask(ctrl.activeArtTask);
     ctrl.activeArtTask = nil;
     ctrl.artworkURL = nil;
     ctrl.artworkObj = nil;
@@ -763,7 +738,7 @@ void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *a
   if ([artURL isEqualToString:ctrl.artworkURL]) {
     return;
   }
-  [ctrl.activeArtTask cancel];
+  SPLCancelControlledHTTPTask(ctrl.activeArtTask);
   ctrl.activeArtTask = nil;
   ctrl.artworkURL = artURL;
   ctrl.artworkObj = nil;
@@ -793,11 +768,14 @@ void UNIPlayerSetNowPlaying(const char *title, const char *artist, const char *a
   if (!IsHTTPURL(nsurl)) {
     return;
   }
-  ctrl.activeArtTask =
-      [[UniArtworkSession shared] fetchURL:nsurl
-                                completion:^(NSData *data) {
-                                  @autoreleasepool {
-                                    DispatchArtworkIfCurrent(ctrl, data, nil, artURL, artGen);
-                                  }
-                                }];
+  __weak UniPlayerController *weakCtrl = ctrl;
+  ctrl.activeArtTask = SPLFetchControlledHTTPData(nsurl, kMaxArtworkBytes, ^(NSData *data) {
+    @autoreleasepool {
+      UniPlayerController *strongCtrl = weakCtrl;
+      if (strongCtrl == nil || data == nil) {
+        return;
+      }
+      DispatchArtworkIfCurrent(strongCtrl, data, nil, artURL, artGen);
+    }
+  });
 }

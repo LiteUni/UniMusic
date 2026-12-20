@@ -1,22 +1,14 @@
 import * as Arrays from "std/array"
+import * as Build from "std/build"
 import * as Path from "std/path"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
-import * as Url from "std/url"
 import { LOCAL_PLATFORM, TopListGroup, TopListItem, Track } from "app/types"
+import * as Controls from "sapling/views/controls"
 
 export function hasAsciiControlChars(text: string): bool {
-  const len = Str.length(text)
-  let i = 0
-  while (i < len) {
-    const b = Str.byteAt(text, i)
-    if (b < 32 || b == 127) {
-      return true
-    }
-    i = i + 1
-  }
-  return false
+  return Controls.hasAsciiControlChars(text)
 }
 
 function asciiLowerPrefix(text: string, count: int): string uses alloc {
@@ -26,31 +18,15 @@ function asciiLowerPrefix(text: string, count: int): string uses alloc {
   }
 }
 
+export function normalizeHttpUrlWithLoopback(
+  raw: string,
+  allowLiteralLoopback: bool,
+): Option<string> uses alloc {
+  return Controls.parseAllowedHttpUrl(raw, allowLiteralLoopback, true)
+}
+
 export function normalizeHttpUrl(raw: string): Option<string> uses alloc {
-  const trimmed = Str.trim(raw)
-  if (trimmed == "" || hasAsciiControlChars(trimmed)) {
-    return None
-  }
-  let normalized = trimmed
-  const len = Str.length(trimmed)
-  if (len >= 7 && asciiLowerPrefix(trimmed, 7) == "http://") {
-    normalized = `http://${Str.sliceFrom(trimmed, 7)}`
-  } else if (len >= 8 && asciiLowerPrefix(trimmed, 8) == "https://") {
-    normalized = `https://${Str.sliceFrom(trimmed, 8)}`
-  } else {
-    return None
-  }
-  const probe = Str.contains(normalized, " ") ? Str.replace(normalized, " ", "%20") : normalized
-  if (Url.parse(probe) is Ok(parsed)) {
-    if (parsed.scheme is Some(scheme)) {
-      if (parsed.host is Some(host)) {
-        if ((scheme == "http" || scheme == "https") && host != "" && !Str.contains(host, "%20")) {
-          return Some(normalized)
-        }
-      }
-    }
-  }
-  return None
+  return normalizeHttpUrlWithLoopback(raw, Build.debug)
 }
 
 function isSchemeByte(b: int, first: bool): bool {
@@ -208,6 +184,71 @@ test "normalizeHttpUrl enforces http(s) allowlist and handles non-ascii paths" {
   assert(normalizeHttpUrl("/Users/test/plugin.js") is None)
   assert(normalizeHttpUrl("https:///etc/passwd") is None)
   assert(normalizeHttpUrl("https://example.com/a\r\nb") is None)
+}
+
+test "normalizeHttpUrl rejects userinfo, private IPs, and disallowed hosts while respecting debug loopback" {
+  assert(normalizeHttpUrl("https://user:pass@example.com/a.mp3") is None)
+  assert(normalizeHttpUrl("https://user@example.com/a.mp3") is None)
+  assert(normalizeHttpUrl("https://@example.com/a.mp3") is None)
+  assert(normalizeHttpUrl("https://127.0.0.1\\@example.com/a.mp3") is None)
+  assert(normalizeHttpUrl("https://localhost\\example.com/a.mp3") is None)
+
+  assert(normalizeHttpUrl("http://localhost/a.mp3") is None)
+  assert(normalizeHttpUrl("https://sub.localhost./a.mp3") is None)
+  assert(normalizeHttpUrl("http://printer.local/a.mp3") is None)
+  assert(normalizeHttpUrl("http://metadata.internal/a.mp3") is None)
+  assert(normalizeHttpUrl("http://1.0.0.127.in-addr.arpa/a.mp3") is None)
+  assert(normalizeHttpUrl("http://home.arpa/a.mp3") is None)
+
+  assert(normalizeHttpUrl("http://0.0.0.0/a.mp3") is None)
+  assert(normalizeHttpUrl("http://169.254.169.254/latest/meta-data") is None)
+  assert(normalizeHttpUrl("http://10.0.0.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://172.16.0.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://172.31.255.255/a.mp3") is None)
+  assert(normalizeHttpUrl("http://192.168.1.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://100.64.0.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://100.127.255.255/a.mp3") is None)
+  assert(normalizeHttpUrl("http://224.0.0.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://127.0.0.2/a.mp3") is None)
+  assert(normalizeHttpUrl("http://2130706433/a.mp3") is None)
+  assert(normalizeHttpUrl("http://0x7f000001/a.mp3") is None)
+  assert(normalizeHttpUrl("http://0177.0.0.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://127.1/a.mp3") is None)
+  assert(normalizeHttpUrl("http://0/a.mp3") is None)
+
+  assert(normalizeHttpUrl("http://[::]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[fe80::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[fe80::1%25en0]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[fc00::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[fd12:3456::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[fec0::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[ff02::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[::ffff:127.0.0.1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[::ffff:7f00:1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[::ffff:169.254.169.254]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[2001:db8::1]/a.mp3") is None)
+  assert(normalizeHttpUrl("http://[2002:7f00:1::]/a.mp3") is None)
+
+  Test.eq(normalizeHttpUrl("https://172.15.255.255/a.mp3"), Some("https://172.15.255.255/a.mp3"))
+  Test.eq(normalizeHttpUrl("https://172.32.0.1/a.mp3"), Some("https://172.32.0.1/a.mp3"))
+  Test.eq(normalizeHttpUrl("https://100.63.255.255/a.mp3"), Some("https://100.63.255.255/a.mp3"))
+  Test.eq(normalizeHttpUrl("https://100.128.0.1/a.mp3"), Some("https://100.128.0.1/a.mp3"))
+  Test.eq(normalizeHttpUrl("https://192.169.0.1/a.mp3"), Some("https://192.169.0.1/a.mp3"))
+  Test.eq(normalizeHttpUrl("https://8.8.8.8/a.mp3"), Some("https://8.8.8.8/a.mp3"))
+  Test.eq(
+    normalizeHttpUrl("https://[2001:4860:4860::8888]/a.mp3"),
+    Some("https://[2001:4860:4860::8888]/a.mp3"),
+  )
+  Test.eq(normalizeHttpUrl("https://123.com/a.mp3"), Some("https://123.com/a.mp3"))
+
+  Test.eq(normalizeHttpUrl("http://127.0.0.1:8080/a.mp3"), Some("http://127.0.0.1:8080/a.mp3"))
+  Test.eq(normalizeHttpUrl("http://[::1]:8080/a.mp3"), Some("http://[::1]:8080/a.mp3"))
+  assert(normalizeHttpUrlWithLoopback("http://127.0.0.1:8080/a.mp3", false) is None)
+  assert(normalizeHttpUrlWithLoopback("http://[::1]:8080/a.mp3", false) is None)
+
+  assert(!isAllowedMediaUrl("http://169.254.169.254/latest/a.mp3", "wy", "/data"))
+  assert(!isAllowedMediaUrl("https://user:pass@cdn.example.com/1.mp3", "wy", "/data"))
+  Test.eq(sanitizeArtworkUrl("http://10.0.0.1/cover.jpg", "wy", "/data"), "")
 }
 
 test "hasDisallowedScheme distinguishes non-http schemes from local paths" {

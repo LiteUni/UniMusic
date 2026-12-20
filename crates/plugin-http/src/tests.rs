@@ -10,10 +10,10 @@ use plugin_types::HttpBatchRequest;
 use tiny_http::{Header, Response, Server, StatusCode};
 
 use crate::client::execute_batch_request_with_policy;
-use crate::policy::validate_http_url;
+use crate::policy::validate_http_url_with_hosts;
 use crate::{
-    FetchPool, FetchReply, FetchRequest, RequestCancelHandle, check_url_allowed,
-    execute_batch_request, open_safe_get_cancellable,
+    BatchBudget, FetchPool, FetchReply, FetchRequest, RequestCancelHandle, check_url_allowed,
+    execute_batch_request, open_safe_get_cancellable, preflight_safe_get, validate_http_url,
 };
 
 struct MockServer {
@@ -198,7 +198,11 @@ fn ssrf_blocks_private_metadata_obfuscated_and_strict_loopback_targets() {
     ];
     for url in blocked_always {
         assert!(
-            validate_http_url(url, None, true).is_err(),
+            validate_http_url(url, true).is_err(),
+            "expected SSRF target to be blocked: {url}"
+        );
+        assert!(
+            validate_http_url_with_hosts(url, None, true).is_err(),
             "expected SSRF target to be blocked: {url}"
         );
         assert!(
@@ -207,10 +211,10 @@ fn ssrf_blocks_private_metadata_obfuscated_and_strict_loopback_targets() {
         );
     }
 
-    assert!(validate_http_url("http://127.0.0.1:8080/ok", None, false).is_err());
-    assert!(validate_http_url("http://[::1]:8080/ok", None, false).is_err());
-    assert!(validate_http_url("http://127.0.0.1:8080/ok", None, true).is_ok());
-    assert!(validate_http_url("https://93.184.216.34/ok", None, false).is_ok());
+    assert!(validate_http_url("http://127.0.0.1:8080/ok", false).is_err());
+    assert!(validate_http_url("http://[::1]:8080/ok", false).is_err());
+    assert!(validate_http_url("http://127.0.0.1:8080/ok", true).is_ok());
+    assert!(validate_http_url("https://93.184.216.34/ok", false).is_ok());
 }
 
 #[test]
@@ -387,5 +391,292 @@ fn cancel_handle_aborts_stalled_stream_and_fetch_encodes_chunked_base64() {
     assert_eq!(req_id, 42);
     assert_eq!(response.error, None);
     assert_eq!(response.body_base64, "aGVsbG8gd29ybGQ=");
+    let _ = srv_handle.join();
+}
+
+fn batch_get(url: String, timeout_ms: Option<u64>) -> HttpBatchRequest {
+    HttpBatchRequest {
+        method: "GET".to_owned(),
+        url,
+        headers: HashMap::new(),
+        body: None,
+        body_base64: None,
+        timeout_ms,
+        follow_redirects: true,
+    }
+}
+
+#[test]
+fn batch_budget_enforces_shared_deadline_without_padding() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let handled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handled_srv = Arc::clone(&handled);
+    let _ = listener.set_nonblocking(true);
+
+    let srv_handle = std::thread::spawn(move || {
+        let mut children = Vec::new();
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let count = Arc::clone(&handled_srv);
+                    children.push(std::thread::spawn(move || {
+                        let mut buf = [0_u8; 512];
+                        let _ = stream.read(&mut buf);
+                        count.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(160));
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    }));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        for child in children {
+            let _ = child.join();
+        }
+    });
+
+    let pool = FetchPool::new(4);
+    let reqs: Vec<HttpBatchRequest> = (0..12)
+        .map(|i| batch_get(format!("http://{addr}/slow/{i}"), None))
+        .collect();
+    let started = std::time::Instant::now();
+    let resps = pool
+        .execute_batch_with_budget(
+            reqs,
+            Some(vec!["127.0.0.1".to_owned()]),
+            BatchBudget {
+                deadline: Some(started + Duration::from_millis(250)),
+                max_output_bytes: None,
+            },
+        )
+        .expect("deadline does not fail batch");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(380),
+        "expected batch deadline near 250ms, took {elapsed:?}"
+    );
+    assert_eq!(resps.len(), 12);
+    assert!(
+        resps
+            .iter()
+            .filter(|r| r.code.as_deref() == Some("ECONNABORTED"))
+            .count()
+            >= 4
+    );
+
+    let sub100_start = std::time::Instant::now();
+    let sub100 = pool
+        .execute_batch_with_budget(
+            vec![batch_get(format!("http://{addr}/sub100"), Some(30))],
+            Some(vec!["127.0.0.1".to_owned()]),
+            BatchBudget {
+                deadline: Some(sub100_start + Duration::from_millis(30)),
+                max_output_bytes: None,
+            },
+        )
+        .expect("sub-100ms timeout returns error response");
+    assert!(
+        sub100_start.elapsed() < Duration::from_millis(90),
+        "expected sub-100ms timeout without 100ms padding"
+    );
+    assert_eq!(sub100[0].code.as_deref(), Some("ECONNABORTED"));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv_handle.join();
+}
+
+#[test]
+fn batch_budget_enforces_deadline_across_body_chunks_and_output_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let _ = listener.set_nonblocking(true);
+
+    let srv_handle = std::thread::spawn(move || {
+        let mut children = Vec::new();
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    children.push(std::thread::spawn(move || {
+                        let mut buf = [0_u8; 512];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.contains("GET /dribble ") {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n",
+                            );
+                            for _ in 0..10 {
+                                if stream.write_all(b"12345").is_err() {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                        } else {
+                            let body = vec![b'A'; 32 * 1024];
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(hdr.as_bytes());
+                            let _ = stream.write_all(&body);
+                        }
+                    }));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        for child in children {
+            let _ = child.join();
+        }
+    });
+
+    let pool = FetchPool::new(2);
+    let started = std::time::Instant::now();
+    let dribble = pool
+        .execute_batch_with_budget(
+            vec![batch_get(format!("http://{addr}/dribble"), None)],
+            Some(vec!["127.0.0.1".to_owned()]),
+            BatchBudget {
+                deadline: Some(started + Duration::from_millis(80)),
+                max_output_bytes: None,
+            },
+        )
+        .expect("dribble timeout returns response");
+    assert_eq!(dribble[0].code.as_deref(), Some("ECONNABORTED"));
+    assert!(started.elapsed() < Duration::from_millis(200));
+
+    let big_reqs = vec![
+        batch_get(format!("http://{addr}/big/1"), None),
+        batch_get(format!("http://{addr}/big/2"), None),
+    ];
+    let err = pool
+        .execute_batch_with_budget(
+            big_reqs,
+            Some(vec!["127.0.0.1".to_owned()]),
+            BatchBudget {
+                deadline: None,
+                max_output_bytes: Some(24 * 1024),
+            },
+        )
+        .expect_err("cumulative output exceeding max_output_bytes must fail early");
+    assert!(err.contains("exceeds maximum size"));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv_handle.join();
+}
+
+#[test]
+fn preflight_safe_get_validates_status_range_redirects_and_closes_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let _ = listener.set_nonblocking(true);
+
+    let srv_handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0_u8; 1024];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let has_range = req
+                        .lines()
+                        .any(|l| l.eq_ignore_ascii_case("range: bytes=0-0"));
+                    if req.contains("GET /redir-ok ") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /audio.mp3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    } else if req.contains("GET /redir-ssrf ") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    } else if req.contains("GET /status-416 ") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    } else if req.contains("GET /status-404 ") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    } else if has_range {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx",
+                        );
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let res = preflight_safe_get(
+        &format!("http://{addr}/redir-ok"),
+        &[("Authorization", "Bearer tok"), ("Referer", "https://ex")],
+        Duration::from_secs(2),
+        true,
+    )
+    .expect("same-origin redirect to 206 must succeed");
+    assert_eq!(res.url, format!("http://{addr}/audio.mp3"));
+    assert_eq!(
+        res.headers.get("Authorization").map(String::as_str),
+        Some("Bearer tok")
+    );
+    assert_eq!(
+        res.headers.get("Referer").map(String::as_str),
+        Some("https://ex")
+    );
+
+    assert!(
+        preflight_safe_get(
+            &format!("http://{addr}/status-416"),
+            &[],
+            Duration::from_secs(2),
+            true,
+        )
+        .is_ok()
+    );
+    assert!(
+        preflight_safe_get(
+            &format!("http://{addr}/status-404"),
+            &[],
+            Duration::from_secs(2),
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        preflight_safe_get(
+            &format!("http://{addr}/redir-ssrf"),
+            &[],
+            Duration::from_secs(2),
+            true,
+        )
+        .is_err()
+    );
+
+    stop.store(true, Ordering::Relaxed);
     let _ = srv_handle.join();
 }

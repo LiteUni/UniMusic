@@ -75,8 +75,10 @@ write_info_plist() {
   <true/>
   <key>NSAppTransportSecurity</key>
   <dict>
-    <key>NSAllowsArbitraryLoads</key>
+    <key>NSAllowsArbitraryLoadsInMedia</key>
     <true/>
+    <key>NSAllowsLocalNetworking</key>
+    <false/>
   </dict>
 </dict>
 </plist>

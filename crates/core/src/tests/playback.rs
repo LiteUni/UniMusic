@@ -494,3 +494,78 @@ fn cache_rejects_traversal_index_and_symlinks_without_touching_external_files() 
     assert_eq!(track.duration, 0);
     assert_eq!(crate::storage::sanitize_track_stem(".."), "track");
 }
+
+#[test]
+fn media_source_rejects_ssrf_and_non_http_urls() {
+    let dir = TempDir::new("media-ssrf");
+    let core = Core::open(&dir.0);
+    let src = dir.0.join("ssrf_media.js");
+    fs::write(
+        &src,
+        r"module.exports = {
+            platform: 'SsrfMedia',
+            async getMediaSource(item) {
+                return { url: item.id };
+            },
+        };",
+    )
+    .expect("write plugin");
+    core.install(src.to_str().expect("utf8")).expect("install");
+
+    let blocked = [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal.mp3",
+        "http://localhost/admin.mp3",
+        "http://127.0.0.2/song.mp3",
+        "file:///etc/passwd",
+        "ftp://example.com/song.mp3",
+    ];
+    for url in blocked {
+        let raw_item = serde_json::json!({ "id": url, "title": "T" }).to_string();
+        assert!(
+            core.media_source("SsrfMedia", &raw_item, "320k").is_err(),
+            "expected media_source to reject {url}"
+        );
+    }
+}
+
+#[test]
+fn clear_cache_cancels_queued_and_inflight_ingests_while_track_switch_keeps_them() {
+    use crate::cache::AudioCache;
+
+    let dir = TempDir::new("cache-clear-ingest");
+    let cache = AudioCache::open(&dir.0);
+    let dl_file = dir.0.join("downloaded.flac");
+    fs::write(&dl_file, b"FLAC_TEST_DATA_12345").expect("write downloaded file");
+
+    // Normal track switch (next_stream_gen) must not cancel download ingests
+    cache.enqueue_ingest("Mock", "t1", "flac", None, "flac", dl_file);
+    let _ = cache.next_stream_gen();
+    cache.wait_idle();
+    assert_eq!(cache.stats().entry_count, 1);
+
+    // Clear must drain queued ingests and block stale clear_gen writes
+    cache.clear().expect("clear 1");
+    assert_eq!(cache.stats().entry_count, 0);
+
+    let big_file = dir.0.join("big.flac");
+    fs::write(&big_file, vec![b'Z'; 512 * 1024]).expect("write big file");
+    for i in 0..8 {
+        cache.enqueue_ingest(
+            "Mock",
+            &format!("queued-{i}"),
+            "flac",
+            None,
+            "flac",
+            big_file.clone(),
+        );
+    }
+    cache.clear().expect("clear during queued/inflight ingests");
+    cache.wait_idle();
+    assert_eq!(cache.stats().entry_count, 0);
+
+    cache.shutdown();
+    let reopened = AudioCache::open(&dir.0);
+    assert_eq!(reopened.stats().entry_count, 0);
+    reopened.shutdown();
+}

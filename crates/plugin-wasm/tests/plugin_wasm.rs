@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use plugin_wasm::WasmPlugin;
+use plugin_wasm::{FetchPool, WasmPlugin};
 use tiny_http::{Header, Response, Server, StatusCode};
 
 const ARCHIVE_ORG_WASM: &[u8] = include_bytes!(concat!(
@@ -385,5 +387,205 @@ fn wasm_enforces_kv_key_validation_and_extism_http_redirect_policy() {
     assert!(
         redir_err.contains("not allowed"),
         "unexpected redirect error: {redir_err}"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum BatchResponseMode {
+    Delay(Duration),
+    StreamBytes(usize),
+}
+
+struct ConcurrentBatchServer {
+    base_url: String,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    accept_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+fn handle_batch_connection(mut stream: TcpStream, mode: BatchResponseMode, stop: &AtomicBool) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+    let mut req_buf = [0_u8; 1024];
+    let mut filled = 0_usize;
+    while filled < req_buf.len() {
+        match stream.read(&mut req_buf[filled..]) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                filled += n;
+                if req_buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+
+    match mode {
+        BatchResponseMode::Delay(delay) => {
+            std::thread::sleep(delay);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+        BatchResponseMode::StreamBytes(total_bytes) => {
+            if stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                )
+                .is_err()
+            {
+                return;
+            }
+            let chunk = [b'a'; 16 * 1024];
+            let mut sent = 0_usize;
+            while sent < total_bytes && !stop.load(Ordering::Relaxed) {
+                let to_send = (total_bytes - sent).min(chunk.len());
+                if stream.write_all(&chunk[..to_send]).is_err() {
+                    break;
+                }
+                sent += to_send;
+            }
+        }
+    }
+}
+
+impl ConcurrentBatchServer {
+    fn start(mode: BatchResponseMode) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind TcpListener");
+        let addr = listener.local_addr().expect("local_addr");
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let base_url = format!("http://{addr}");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_ref = Arc::clone(&hits);
+        let stop_ref = Arc::clone(&stop);
+
+        let accept_handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_ref.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        hits_ref.fetch_add(1, Ordering::Relaxed);
+                        let worker_stop = Arc::clone(&stop_ref);
+                        workers.push(std::thread::spawn(move || {
+                            handle_batch_connection(stream, mode, &worker_stop);
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for worker in workers {
+                let _ = worker.join();
+            }
+        });
+
+        Self {
+            base_url,
+            hits,
+            stop,
+            accept_handle: Some(accept_handle),
+        }
+    }
+}
+
+impl Drop for ConcurrentBatchServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.accept_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn wat_http_batch_module(batch_json: &str) -> Vec<u8> {
+    let batch_escaped = batch_json.replace('"', r#"\""#);
+    let batch_len = batch_json.len();
+    wat_info_module(
+        r#"{"platform":"BatchTest","allowedHosts":["127.0.0.1"]}"#,
+        r#"(import "unimusic" "http_batch" (func $http_batch (param i64) (result i64)))"#,
+        &format!(r#"(data (i32.const 128) "{batch_escaped}")"#),
+        &format!(
+            r#"
+  (func (export "batch") (result i32)
+    (drop (call $http_batch (call $write_extism (i32.const 128) (i32.const {batch_len}))))
+    (i32.const 0))
+"#
+        ),
+    )
+}
+
+#[test]
+fn wasm_http_batch_enforces_shared_deadline_without_queuing_past_timeout() {
+    let srv = ConcurrentBatchServer::start(BatchResponseMode::Delay(Duration::from_millis(160)));
+    let reqs: Vec<_> = (0..12)
+        .map(|idx| serde_json::json!({ "url": format!("{}/slow-{idx}", srv.base_url) }))
+        .collect();
+    let wasm = wat_http_batch_module(&serde_json::to_string(&reqs).expect("serialize batch"));
+    let plugin = WasmPlugin::load_with_pool(
+        &wasm,
+        HashMap::new(),
+        None,
+        FetchPool::new(4),
+        Duration::from_millis(250),
+    )
+    .expect("load batch timeout plugin");
+
+    let started = Instant::now();
+    let err = plugin
+        .call_raw("batch", serde_json::json!({}))
+        .expect_err("12x160ms batch on 4-worker pool must abort at 250ms deadline");
+    let elapsed = started.elapsed();
+
+    assert!(
+        err.contains("timeout") || err.contains("Interrupt"),
+        "unexpected timeout error: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(450),
+        "batch queued past deadline: elapsed {elapsed:?}"
+    );
+
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        srv.hits.load(Ordering::Relaxed) < 12,
+        "queued requests past deadline should not hit server (hits={})",
+        srv.hits.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn wasm_http_batch_aborts_early_when_output_exceeds_budget() {
+    // 18 MiB raw (< 32 MiB single response cap) encodes to ~24 MiB Base64, so 10 requests exceed 64 MiB
+    let srv = ConcurrentBatchServer::start(BatchResponseMode::StreamBytes(18 * 1024 * 1024));
+    let reqs: Vec<_> = (0..10)
+        .map(|idx| serde_json::json!({ "url": format!("{}/big-{idx}", srv.base_url) }))
+        .collect();
+    let wasm = wat_http_batch_module(&serde_json::to_string(&reqs).expect("serialize batch"));
+    let plugin = WasmPlugin::load_with_pool(
+        &wasm,
+        HashMap::new(),
+        None,
+        FetchPool::new(2),
+        Duration::from_secs(10),
+    )
+    .expect("load batch budget plugin");
+
+    let err = plugin
+        .call_raw("batch", serde_json::json!({}))
+        .expect_err("batch exceeding 64 MiB must abort early via BatchBudget");
+
+    assert!(
+        err.contains("http_batch response exceeds maximum size"),
+        "unexpected output budget error: {err}"
+    );
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        srv.hits.load(Ordering::Relaxed) < 10,
+        "BatchBudget should abort queued requests early (hits={})",
+        srv.hits.load(Ordering::Relaxed)
     );
 }

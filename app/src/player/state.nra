@@ -78,6 +78,7 @@ export struct LibraryState {
   cacheStats: Accessor<CacheStats>
   setCacheStats: Setter<CacheStats>
   localScanSlot: ScopeSlot
+  localHydrateSeq: Cell<int>
   hydratingLocalPaths: Cell<Map<string, bool>>
   hydratedLocalTracks: Cell<Map<string, Track>>
   queuedHydratePaths: Cell<Array<string>>
@@ -332,6 +333,7 @@ function buildLibraryState(
     cacheStats,
     setCacheStats,
     localScanSlot: Ui.createSlot(ui),
+    localHydrateSeq: Cells.create(0),
     hydratingLocalPaths: Cells.create(Map<string, bool> {}),
     hydratedLocalTracks: Cells.create(Map<string, Track> {}),
     queuedHydratePaths: Cells.create(emptyHydrateQueue),

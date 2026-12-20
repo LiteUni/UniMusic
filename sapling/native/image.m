@@ -42,12 +42,13 @@ static const NSUInteger kImageCacheCostLimit = 64UL * 1024UL * 1024UL;
 @property(nonatomic, strong) NSURL *remoteURL;
 @property(nonatomic, assign) CGFloat maxPx;
 @property(nonatomic, strong) NSMutableArray<SaplingImageSubscriber *> *subscribers;
-@property(nonatomic, strong) NSURLSessionDataTask *task;
+@property(nonatomic, strong) id httpTask;
 @property(nonatomic, strong) NSBlockOperation *decodeOp;
-@property(nonatomic, strong) NSMutableData *buffer;
+@property(nonatomic, strong) NSData *buffer;
 @property(nonatomic, assign) NSUInteger reservedBytes;
 @property(nonatomic, assign) BOOL started;
 @property(nonatomic, assign) BOOL cancelled;
+@property(nonatomic, assign) BOOL completed;
 @property(nonatomic, assign) BOOL visiblePriority;
 @end
 
@@ -70,7 +71,7 @@ static const NSUInteger kImageCacheCostLimit = 64UL * 1024UL * 1024UL;
 @end
 
 static BOOL IsHTTPURL(NSURL *url) {
-  if (url == nil || url.host.length == 0) {
+  if (url == nil || url.host.length == 0 || url.user != nil || url.password != nil) {
     return NO;
   }
   NSString *scheme = url.scheme.lowercaseString;
@@ -186,16 +187,13 @@ static SaplingCachedImage *DecodeThumbnailData(NSData *data, CGFloat maxPx) {
   return entry;
 }
 
-@interface SaplingImageCoordinator : NSObject <NSURLSessionDataDelegate> {
+@interface SaplingImageCoordinator : NSObject {
   os_unfair_lock _lock;
   NSUInteger _pendingCompressedBytes;
 }
-@property(nonatomic, strong) NSURLSession *session;
-@property(nonatomic, strong) NSOperationQueue *delegateQueue;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, SaplingImageLoadJob *> *jobsByKey;
 @property(nonatomic, strong) NSMutableArray<SaplingImageLoadJob *> *activeJobs;
 @property(nonatomic, strong) NSMutableArray<SaplingImageLoadJob *> *pendingJobs;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, SaplingImageLoadJob *> *jobsByTaskId;
 + (instancetype)shared;
 - (void)enqueueView:(SaplingImageView *)view
                 seq:(uint64_t)seq
@@ -221,19 +219,9 @@ static SaplingCachedImage *DecodeThumbnailData(NSData *data, CGFloat maxPx) {
   self = [super init];
   if (self != nil) {
     _lock = OS_UNFAIR_LOCK_INIT;
-    _delegateQueue = [[NSOperationQueue alloc] init];
-    _delegateQueue.maxConcurrentOperationCount = 1;
     _jobsByKey = [[NSMutableDictionary alloc] init];
     _activeJobs = [[NSMutableArray alloc] init];
     _pendingJobs = [[NSMutableArray alloc] init];
-    _jobsByTaskId = [[NSMutableDictionary alloc] init];
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
-    cfg.timeoutIntervalForRequest = 15.0;
-    cfg.timeoutIntervalForResource = 30.0;
-    cfg.HTTPMaximumConnectionsPerHost = 6;
-    _session = [NSURLSession sessionWithConfiguration:cfg
-                                             delegate:self
-                                        delegateQueue:_delegateQueue];
   }
   return self;
 }
@@ -296,6 +284,8 @@ static SaplingCachedImage *DecodeThumbnailData(NSData *data, CGFloat maxPx) {
                subListOut:(NSArray<SaplingImageSubscriber *> **)outSubs {
   NSArray<SaplingImageLoadJob *> *toStart = nil;
   os_unfair_lock_lock(&_lock);
+  job.completed = YES;
+  job.httpTask = nil;
   [self releaseJobBufferLocked:job];
   [_activeJobs removeObjectIdenticalTo:job];
   [_pendingJobs removeObjectIdenticalTo:job];
@@ -385,36 +375,62 @@ static void AddImageFadeTransition(NSView *view) {
   [ImageDecodeQueue() addOperation:op];
 }
 
+- (void)handleRemoteData:(NSData *)data forJob:(SaplingImageLoadJob *)job {
+  BOOL shouldDecode = NO;
+  os_unfair_lock_lock(&_lock);
+  job.httpTask = nil;
+  [self pruneDeadSubscribersLocked:job];
+  if (!job.cancelled && !job.completed && job.subscribers.count > 0 && data.length > 0 &&
+      data.length <= kMaxRemoteImageBytes &&
+      data.length <= kMaxPendingCompressedBytes - _pendingCompressedBytes) {
+    job.buffer = data;
+    job.reservedBytes = data.length;
+    _pendingCompressedBytes += data.length;
+    shouldDecode = YES;
+  }
+  os_unfair_lock_unlock(&_lock);
+
+  if (!shouldDecode) {
+    [self finishAndDrainJob:job subListOut:NULL];
+    return;
+  }
+  [self scheduleDecodeForJob:job isLocal:NO];
+}
+
 - (void)startJob:(SaplingImageLoadJob *)job {
   if (job.localPath != nil) {
     [self scheduleDecodeForJob:job isLocal:YES];
     return;
   }
-  NSURLSessionDataTask *task = [self.session dataTaskWithURL:job.remoteURL];
-  NSNumber *taskKey = @(task.taskIdentifier);
   os_unfair_lock_lock(&_lock);
-  if (job.cancelled || job.subscribers.count == 0) {
-    os_unfair_lock_unlock(&_lock);
+  BOOL abortJob = job.cancelled || job.completed || job.subscribers.count == 0;
+  os_unfair_lock_unlock(&_lock);
+  if (abortJob) {
     [self finishAndDrainJob:job subListOut:NULL];
     return;
   }
-  job.task = task;
-  os_unfair_lock_unlock(&_lock);
 
-  [self.delegateQueue addOperationWithBlock:^{
-    os_unfair_lock_lock(&self->_lock);
-    BOOL shouldCancel = job.cancelled || job.subscribers.count == 0;
-    if (!shouldCancel) {
-      self.jobsByTaskId[taskKey] = job;
+  __weak SaplingImageCoordinator *weakSelf = self;
+  id httpTask = SPLFetchControlledHTTPData(job.remoteURL, kMaxRemoteImageBytes, ^(NSData *data) {
+    SaplingImageCoordinator *strongSelf = weakSelf;
+    if (strongSelf == nil) {
+      return;
     }
-    os_unfair_lock_unlock(&self->_lock);
-    if (shouldCancel) {
-      [task cancel];
+    [strongSelf handleRemoteData:data forJob:job];
+  });
+
+  os_unfair_lock_lock(&_lock);
+  if (job.cancelled || job.completed || job.subscribers.count == 0) {
+    BOOL needsDrain = !job.completed;
+    os_unfair_lock_unlock(&_lock);
+    SPLCancelControlledHTTPTask(httpTask);
+    if (needsDrain) {
       [self finishAndDrainJob:job subListOut:NULL];
-    } else {
-      [task resume];
     }
-  }];
+    return;
+  }
+  job.httpTask = httpTask;
+  os_unfair_lock_unlock(&_lock);
 }
 
 - (void)enqueueView:(SaplingImageView *)view
@@ -476,17 +492,17 @@ static void AddImageFadeTransition(NSView *view) {
 
 - (void)unsubscribeSubscriber:(SaplingImageSubscriber *)sub fromJob:(SaplingImageLoadJob *)job {
   sub.unsubscribed = YES;
-  NSURLSessionDataTask *taskToCancel = nil;
+  id taskToCancel = nil;
   NSBlockOperation *opToCancel = nil;
   NSArray<SaplingImageLoadJob *> *toStart = nil;
 
   os_unfair_lock_lock(&_lock);
   [job.subscribers removeObjectIdenticalTo:sub];
   [self pruneDeadSubscribersLocked:job];
-  if (job.subscribers.count == 0 && !job.cancelled) {
+  if (job.subscribers.count == 0 && !job.cancelled && !job.completed) {
     job.cancelled = YES;
-    taskToCancel = job.task;
-    job.task = nil;
+    taskToCancel = job.httpTask;
+    job.httpTask = nil;
     opToCancel = job.decodeOp;
     job.decodeOp = nil;
     [self releaseJobBufferLocked:job];
@@ -499,99 +515,11 @@ static void AddImageFadeTransition(NSView *view) {
   }
   os_unfair_lock_unlock(&_lock);
 
-  [taskToCancel cancel];
+  SPLCancelControlledHTTPTask(taskToCancel);
   [opToCancel cancel];
   for (SaplingImageLoadJob *nextJob in toStart) {
     [self startJob:nextJob];
   }
-}
-
-- (void)URLSession:(NSURLSession *)session
-              dataTask:(NSURLSessionDataTask *)dataTask
-    didReceiveResponse:(NSURLResponse *)response
-     completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
-  (void)session;
-  NSNumber *taskKey = @(dataTask.taskIdentifier);
-  if (![response isKindOfClass:[NSHTTPURLResponse class]]) {
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-  NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
-  int64_t expected = response.expectedContentLength;
-  if (http.statusCode < 200 || http.statusCode >= 300 || expected > (int64_t)kMaxRemoteImageBytes) {
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-
-  os_unfair_lock_lock(&_lock);
-  SaplingImageLoadJob *job = _jobsByTaskId[taskKey];
-  if (job == nil || job.cancelled || job.subscribers.count == 0) {
-    os_unfair_lock_unlock(&_lock);
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-  if (expected > 0 && (NSUInteger)expected > kMaxPendingCompressedBytes - _pendingCompressedBytes) {
-    [self releaseJobBufferLocked:job];
-    os_unfair_lock_unlock(&_lock);
-    completionHandler(NSURLSessionResponseCancel);
-    return;
-  }
-  NSUInteger cap = expected > 0 ? (NSUInteger)expected : 0;
-  job.buffer = [NSMutableData dataWithCapacity:cap];
-  os_unfair_lock_unlock(&_lock);
-  completionHandler(NSURLSessionResponseAllow);
-}
-
-- (void)URLSession:(NSURLSession *)session
-          dataTask:(NSURLSessionDataTask *)dataTask
-    didReceiveData:(NSData *)data {
-  (void)session;
-  NSNumber *taskKey = @(dataTask.taskIdentifier);
-  BOOL cancelTask = NO;
-
-  os_unfair_lock_lock(&_lock);
-  SaplingImageLoadJob *job = _jobsByTaskId[taskKey];
-  if (job == nil || job.cancelled || job.subscribers.count == 0 || job.buffer == nil) {
-    if (job != nil) {
-      [self releaseJobBufferLocked:job];
-    }
-    cancelTask = YES;
-  } else if (data.length > kMaxRemoteImageBytes - job.buffer.length ||
-             data.length > kMaxPendingCompressedBytes - _pendingCompressedBytes) {
-    [self releaseJobBufferLocked:job];
-    cancelTask = YES;
-  } else {
-    [job.buffer appendData:data];
-    job.reservedBytes += data.length;
-    _pendingCompressedBytes += data.length;
-  }
-  os_unfair_lock_unlock(&_lock);
-
-  if (cancelTask) {
-    [dataTask cancel];
-  }
-}
-
-- (void)URLSession:(NSURLSession *)session
-                    task:(NSURLSessionTask *)task
-    didCompleteWithError:(NSError *)error {
-  (void)session;
-  NSNumber *taskKey = @(task.taskIdentifier);
-  os_unfair_lock_lock(&_lock);
-  SaplingImageLoadJob *job = _jobsByTaskId[taskKey];
-  [_jobsByTaskId removeObjectForKey:taskKey];
-  BOOL shouldDecode = (job != nil && !job.cancelled && error == nil && job.buffer.length > 0 &&
-                       job.subscribers.count > 0);
-  os_unfair_lock_unlock(&_lock);
-
-  if (job == nil) {
-    return;
-  }
-  if (!shouldDecode) {
-    [self finishAndDrainJob:job subListOut:NULL];
-    return;
-  }
-  [self scheduleDecodeForJob:job isLocal:NO];
 }
 @end
 

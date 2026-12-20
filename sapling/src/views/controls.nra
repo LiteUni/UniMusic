@@ -1,3 +1,5 @@
+import * as Arrays from "std/array"
+import * as Build from "std/build"
 import * as Str from "std/string"
 import * as Test from "std/test"
 import * as Unicode from "std/unicode"
@@ -41,7 +43,7 @@ export function setTextColor(
   ))
 }
 
-function hasAsciiControlChars(text: string): bool {
+export function hasAsciiControlChars(text: string): bool {
   const len = Str.length(text)
   let i = 0
   while (i < len) {
@@ -52,6 +54,421 @@ function hasAsciiControlChars(text: string): bool {
     i = i + 1
   }
   return false
+}
+
+function parseDigitValue(b: int, base: int): int {
+  if (b >= 48 && b <= 57) {
+    const v = b - 48
+    return v < base ? v : -1
+  }
+  if (base == 16) {
+    if (b >= 65 && b <= 70) {
+      return b - 55
+    }
+    if (b >= 97 && b <= 102) {
+      return b - 87
+    }
+  }
+  return -1
+}
+
+function parseRadixUint32(text: string, base: int): Option<int> {
+  const len = Str.length(text)
+  if (len == 0) {
+    return None
+  }
+  let val = 0
+  let i = 0
+  while (i < len) {
+    const d = parseDigitValue(Str.byteAt(text, i), base)
+    if (d < 0) {
+      return None
+    }
+    val = val * base + d
+    if (val > 0xFFFFFFFF) {
+      return None
+    }
+    i = i + 1
+  }
+  return Some(val)
+}
+
+function parseStrictDecOctet(seg: string): Option<int> {
+  const len = Str.length(seg)
+  if (len == 0 || (len > 1 && Str.byteAt(seg, 0) == 48)) {
+    return None
+  }
+  if (parseRadixUint32(seg, 10) is Some(v)) {
+    if (v <= 255) {
+      return Some(v)
+    }
+  }
+  return None
+}
+
+function parseStrictIpv4Dotted(text: string): Option<Array<int>> uses alloc {
+  if (Str.split(text, ".") is Some(parts)) {
+    if (Arrays.length(parts) != 4) {
+      return None
+    }
+    let out: Array<int> = Arrays.withCapacity(4)
+    for (const seg of parts) {
+      if (parseStrictDecOctet(seg) is Some(v)) {
+        Arrays.push(mutable out, v)
+      } else {
+        return None
+      }
+    }
+    return Some(out)
+  }
+  return None
+}
+
+function parseIpv4Part(seg: string): #[Option<int>, bool] uses alloc {
+  if (seg == "") {
+    return #[None, false]
+  }
+  if (Str.startsWith(seg, "0x")) {
+    return #[parseRadixUint32(Str.sliceFrom(seg, 2), 16), false]
+  }
+  if (Str.length(seg) > 1 && Str.byteAt(seg, 0) == 48) {
+    return #[parseRadixUint32(seg, 8), false]
+  }
+  return #[parseRadixUint32(seg, 10), true]
+}
+
+function isAsciiDigits(seg: string): bool {
+  const len = Str.length(seg)
+  if (len == 0) {
+    return false
+  }
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(seg, i)
+    if (b < 48 || b > 57) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function isNumericIpv4Label(seg: string): bool uses alloc {
+  if (isAsciiDigits(seg)) {
+    return true
+  }
+  const #[parsed, _canonical] = parseIpv4Part(seg)
+  return parsed is Some
+}
+
+function isDisallowedIpv4(a: int, b: int, c: int, d: int, allowLoopbackExact: bool): bool {
+  if (allowLoopbackExact && a == 127 && b == 0 && c == 0 && d == 1) {
+    return false
+  }
+  return a == 0 ||
+    a == 10 ||
+    (a == 100 && b >= 64 && b <= 127) ||
+    a == 127 ||
+    (a == 169 && b == 254) ||
+    (a == 172 && b >= 16 && b <= 31) ||
+    (a == 192 && b == 0 && (c == 0 || c == 2)) ||
+    (a == 192 && b == 168) ||
+    (a == 198 && (b == 18 || b == 19)) ||
+    (a == 198 && b == 51 && c == 100) ||
+    (a == 203 && b == 0 && c == 113) ||
+    a >= 224
+}
+
+function parseIpv6GroupList(part: string, allowIpv4Tail: bool): Option<Array<int>> uses alloc {
+  if (part == "") {
+    return Some([])
+  }
+  const pieces = match (Str.split(part, ":")) { Some(list) => list, None => [] }
+  const count = Arrays.length(pieces)
+  let out: Array<int> = []
+  let idx = 0
+  while (idx < count) {
+    const piece = pieces[idx]
+    if (piece == "") {
+      return None
+    }
+    if (Str.contains(piece, ".")) {
+      if (!allowIpv4Tail || idx != count - 1) {
+        return None
+      }
+      if (parseStrictIpv4Dotted(piece) is Some(v4)) {
+        Arrays.push(mutable out, (v4[0] << 8) | v4[1])
+        Arrays.push(mutable out, (v4[2] << 8) | v4[3])
+      } else {
+        return None
+      }
+    } else if (Str.length(piece) <= 4) {
+      if (parseRadixUint32(piece, 16) is Some(word)) {
+        Arrays.push(mutable out, word)
+      } else {
+        return None
+      }
+    } else {
+      return None
+    }
+    idx = idx + 1
+  }
+  return Some(out)
+}
+
+function parseIpv6Segments(inner: string): Option<Array<int>> uses alloc {
+  if (inner == "") {
+    return None
+  }
+  if (Str.indexOf(inner, "::") is Some(gapIdx)) {
+    const leftStr = match (Str.slice(inner, 0, gapIdx)) { Some(s) => s, None => "" }
+    const rightStr = Str.sliceFrom(inner, gapIdx + 2)
+    if (Str.contains(rightStr, "::")) {
+      return None
+    }
+    if (parseIpv6GroupList(leftStr, rightStr == "") is Some(left)) {
+      if (parseIpv6GroupList(rightStr, true) is Some(right)) {
+        const total = Arrays.length(left) + Arrays.length(right)
+        if (total >= 8) {
+          return None
+        }
+        let out: Array<int> = Arrays.withCapacity(8)
+        for (const s of left) {
+          Arrays.push(mutable out, s)
+        }
+        let zeros = 8 - total
+        while (zeros > 0) {
+          Arrays.push(mutable out, 0)
+          zeros = zeros - 1
+        }
+        for (const s of right) {
+          Arrays.push(mutable out, s)
+        }
+        return Some(out)
+      }
+    }
+    return None
+  }
+  if (parseIpv6GroupList(inner, true) is Some(segs)) {
+    if (Arrays.length(segs) == 8) {
+      return Some(segs)
+    }
+  }
+  return None
+}
+
+function isDisallowedEmbeddedIpv4(hi: int, lo: int): bool {
+  return isDisallowedIpv4((hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255, false)
+}
+
+function isDisallowedIpv6(s: Array<int>, allowLoopbackExact: bool): bool {
+  const allLowZero = s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0
+  if (allLowZero && s[5] == 0 && s[6] == 0 && s[7] == 0) {
+    return true
+  }
+  if (allLowZero && s[5] == 0 && s[6] == 0 && s[7] == 1) {
+    return !allowLoopbackExact
+  }
+  if (allLowZero && (s[5] == 0xffff || s[5] == 0)) {
+    return isDisallowedEmbeddedIpv4(s[6], s[7])
+  }
+  if (
+    (s[0] & 0xff00) == 0xff00 ||
+      (s[0] & 0xfe00) == 0xfc00 ||
+      (s[0] & 0xffc0) == 0xfe80 ||
+      (s[0] & 0xffc0) == 0xfec0 ||
+      (s[0] == 0x2001 && (s[1] == 0x0db8 || s[1] == 0)) ||
+      (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) ||
+      (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
+  ) {
+    return true
+  }
+  if (s[0] == 0x2002) {
+    return isDisallowedEmbeddedIpv4(s[1], s[2])
+  }
+  if (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) {
+    return isDisallowedEmbeddedIpv4(s[6], s[7])
+  }
+  return false
+}
+
+function hasDisallowedDomainSuffix(host: string): bool {
+  return host == "localhost" ||
+    Str.endsWith(host, ".localhost") ||
+    host == "local" ||
+    Str.endsWith(host, ".local") ||
+    host == "internal" ||
+    Str.endsWith(host, ".internal") ||
+    host == "arpa" ||
+    Str.endsWith(host, ".arpa")
+}
+
+function isAllowedNumericIpv4(parts: Array<string>, allowLiteralLoopback: bool): bool uses alloc {
+  const count = Arrays.length(parts)
+  if (count < 1 || count > 4) {
+    return false
+  }
+  let nums: Array<int> = Arrays.withCapacity(count)
+  let allCanonical = count == 4
+  for (const seg of parts) {
+    const #[parsed, canonical] = parseIpv4Part(seg)
+    if (parsed is Some(n)) {
+      Arrays.push(mutable nums, n)
+      if (!canonical) {
+        allCanonical = false
+      }
+    } else {
+      return false
+    }
+  }
+  let a = 0
+  let b = 0
+  let c = 0
+  let d = 0
+  if (count == 1) {
+    const n = nums[0]
+    a = (n >> 24) & 255
+    b = (n >> 16) & 255
+    c = (n >> 8) & 255
+    d = n & 255
+  } else if (count == 2) {
+    if (nums[0] > 255 || nums[1] > 0xFFFFFF) {
+      return false
+    }
+    a = nums[0]
+    b = (nums[1] >> 16) & 255
+    c = (nums[1] >> 8) & 255
+    d = nums[1] & 255
+  } else if (count == 3) {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 0xFFFF) {
+      return false
+    }
+    a = nums[0]
+    b = nums[1]
+    c = (nums[2] >> 8) & 255
+    d = nums[2] & 255
+  } else {
+    if (nums[0] > 255 || nums[1] > 255 || nums[2] > 255 || nums[3] > 255) {
+      return false
+    }
+    a = nums[0]
+    b = nums[1]
+    c = nums[2]
+    d = nums[3]
+  }
+  return !isDisallowedIpv4(a, b, c, d, allowLiteralLoopback && allCanonical)
+}
+
+function isAllowedRemoteHost(rawHost: string, allowLiteralLoopback: bool): bool uses alloc {
+  if (
+    rawHost == "" ||
+      Str.contains(rawHost, "%") ||
+      Str.contains(rawHost, "\\") ||
+      Str.contains(rawHost, "@")
+  ) {
+    return false
+  }
+  if (Str.startsWith(rawHost, "[")) {
+    if (!Str.endsWith(rawHost, "]") || Str.length(rawHost) < 4) {
+      return false
+    }
+    const inner = match (Str.slice(rawHost, 1, Str.length(rawHost) - 1)) {
+      Some(s) => s
+      None => ""
+    }
+    if (Str.contains(inner, "[") || Str.contains(inner, "]")) {
+      return false
+    }
+    if (parseIpv6Segments(inner) is Some(segs)) {
+      return !isDisallowedIpv6(segs, allowLiteralLoopback)
+    }
+    return false
+  }
+  if (Str.contains(rawHost, "[") || Str.contains(rawHost, "]")) {
+    return false
+  }
+  let clean = Unicode.toLowerCase(rawHost)
+  while (Str.endsWith(clean, ".")) {
+    clean = match (Str.slice(clean, 0, Str.length(clean) - 1)) { Some(s) => s, None => "" }
+  }
+  if (clean == "" || Str.contains(clean, "..")) {
+    return false
+  }
+  const parts = match (Str.split(clean, ".")) { Some(list) => list, None => [] }
+  const count = Arrays.length(parts)
+  if (count == 0) {
+    return false
+  }
+  if (isNumericIpv4Label(parts[count - 1])) {
+    return isAllowedNumericIpv4(parts, allowLiteralLoopback)
+  }
+  return !hasDisallowedDomainSuffix(clean)
+}
+
+function extractRawAuthority(trimmedUrl: string, schemeLen: int): string uses alloc {
+  const afterScheme = Str.sliceFrom(trimmedUrl, schemeLen + 3)
+  const len = Str.length(afterScheme)
+  let i = 0
+  while (i < len) {
+    const b = Str.byteAt(afterScheme, i)
+    if (b == 47 || b == 63 || b == 35) {
+      return match (Str.slice(afterScheme, 0, i)) { Some(s) => s, None => "" }
+    }
+    i = i + 1
+  }
+  return afterScheme
+}
+
+export function parseAllowedHttpUrl(
+  raw: string,
+  allowLiteralLoopback: bool,
+  normalizeScheme: bool,
+): Option<string> uses alloc {
+  const trimmed = Str.trim(raw)
+  if (trimmed == "" || hasAsciiControlChars(trimmed)) {
+    return None
+  }
+  const probe = Str.contains(trimmed, " ") ? Str.replace(trimmed, " ", "%20") : trimmed
+  if (Url.parse(probe) is Ok(parsed)) {
+    if (parsed.userInfo is Some) {
+      return None
+    }
+    if (parsed.scheme is Some(scheme)) {
+      if (parsed.host is Some(host)) {
+        const lowerScheme = Unicode.toLowerCase(scheme)
+        if (lowerScheme != "http" && lowerScheme != "https") {
+          return None
+        }
+        const prefixLen = Str.length(lowerScheme)
+        if (Str.length(trimmed) < prefixLen + 3) {
+          return None
+        }
+        const sep = match (Str.slice(trimmed, prefixLen, prefixLen + 3)) {
+          Some(s) => s
+          None => ""
+        }
+        if (sep != "://") {
+          return None
+        }
+        const rawAuthority = extractRawAuthority(trimmed, prefixLen)
+        if (
+          rawAuthority == "" ||
+            Str.contains(rawAuthority, "@") ||
+            Str.contains(rawAuthority, "\\") ||
+            Str.contains(rawAuthority, " ")
+        ) {
+          return None
+        }
+        if (isAllowedRemoteHost(host, allowLiteralLoopback)) {
+          if (normalizeScheme) {
+            return Some(`${lowerScheme}://${Str.sliceFrom(trimmed, prefixLen + 3)}`)
+          }
+          return Some(trimmed)
+        }
+      }
+    }
+  }
+  return None
 }
 
 function hasParentTraversal(path: string): bool uses alloc {
@@ -65,30 +482,22 @@ function hasParentTraversal(path: string): bool uses alloc {
   return false
 }
 
-export function sanitizeImageUrl(raw: string): string uses alloc {
+export function sanitizeImageUrlWithLoopback(
+  raw: string,
+  allowLiteralLoopback: bool,
+): string uses alloc {
   const trimmed = Str.trim(raw)
-  if (trimmed == "" || hasAsciiControlChars(trimmed)) {
-    return ""
-  }
   if (Str.startsWith(trimmed, "/")) {
-    return hasParentTraversal(trimmed) ? "" : trimmed
+    return hasAsciiControlChars(trimmed) || hasParentTraversal(trimmed) ? "" : trimmed
   }
-  const probe = Str.contains(trimmed, " ") ? Str.replace(trimmed, " ", "%20") : trimmed
-  if (Url.parse(probe) is Ok(parsed)) {
-    if (parsed.scheme is Some(scheme)) {
-      if (parsed.host is Some(host)) {
-        const lowerScheme = Unicode.toLowerCase(scheme)
-        if (
-          (lowerScheme == "http" || lowerScheme == "https") &&
-            host != "" &&
-            !Str.contains(host, "%20")
-        ) {
-          return trimmed
-        }
-      }
-    }
+  return match (parseAllowedHttpUrl(trimmed, allowLiteralLoopback, false)) {
+    Some(cleanUrl) => cleanUrl
+    None => ""
   }
-  return ""
+}
+
+export function sanitizeImageUrl(raw: string): string uses alloc {
+  return sanitizeImageUrlWithLoopback(raw, Build.debug)
 }
 
 export function imageUrl(
@@ -322,4 +731,17 @@ test "sanitizeImageUrl allows http(s) and safe local paths while blocking danger
   Test.eq(sanitizeImageUrl("/Users/test/../secret.jpg"), "")
   Test.eq(sanitizeImageUrl("https:///etc/passwd"), "")
   Test.eq(sanitizeImageUrl("https://example.com/a\nb.jpg"), "")
+  Test.eq(sanitizeImageUrl("https://user:pass@cdn.example.com/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("https://@cdn.example.com/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://localhost/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://api.local/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://metadata.internal/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://169.254.169.254/latest/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://192.168.1.10/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://[fe80::1]/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://[fc00::1]/a.jpg"), "")
+  Test.eq(sanitizeImageUrl("http://127.0.0.1:8080/a.jpg"), "http://127.0.0.1:8080/a.jpg")
+  Test.eq(sanitizeImageUrl("http://[::1]:8080/a.jpg"), "http://[::1]:8080/a.jpg")
+  Test.eq(sanitizeImageUrlWithLoopback("http://127.0.0.1:8080/a.jpg", false), "")
+  Test.eq(sanitizeImageUrlWithLoopback("http://[::1]:8080/a.jpg", false), "")
 }
